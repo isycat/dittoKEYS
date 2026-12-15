@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "build-vm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[test]]
+name = "process"
+path = "tests/process.rs"
+harness = false
