@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["firmware-image"]
 members = ["samd51j18a", "is31fl3733", "usb2422", "keyboard-config", "keyboard-core", "drop-ctrl-v1", "isycat", "configurator"]
 
 [profile.dev]
