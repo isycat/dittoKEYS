@@ -1113,6 +1113,7 @@ dependencies = [
  "js-sys",
  "keyboard-core",
  "pollster 0.4.0",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

@@ -8,6 +8,8 @@ publish = false
 build-guest = { path = "../build-guest" }
 firmware-image = { path = "../firmware-image" }
 yaml-rust = "0.4.5"
+# Read machine-exported VIA layouts. Editable profiles stay in YAML.
+serde_json = "1"
 keyboard-core = {path="../keyboard-core"}
 compost-ui = "0.1.4"
 compost-components = { package = "compost-ui-components", version = "0.1.2", default-features = false }

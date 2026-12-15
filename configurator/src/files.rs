@@ -12,11 +12,12 @@ enum Kind {
     Profile,
     Firmware,
     Recovery,
+    ViaLayout,
 }
 impl Kind {
     fn limit(self) -> usize {
         match self {
-            Self::Profile => 64 * 1024,
+            Self::Profile | Self::ViaLayout => 64 * 1024,
             Self::Firmware => 16 * 1024 * 1024,
             Self::Recovery => board::APPLICATION.len(),
         }
@@ -30,8 +31,8 @@ pub struct Files {
     defaults: Option<Prepared>,
     exported: Option<Result<String>>,
     #[cfg(not(any(windows, target_family = "wasm")))]
-    paths: [String; 3],
-    result: [Option<Result<String>>; 3],
+    paths: [String; 4],
+    result: [Option<Result<String>>; 4],
 }
 /// Retain the exact (possibly failed) preparation for this editor revision.
 /// A failed preparation must never turn into an export of the stock image.
@@ -433,12 +434,140 @@ fn inspect(kind: Kind, data: Vec<u8>) -> Result<(Arc<[u8]>, String)> {
         ),
     ))
 }
+fn stage_via(editor: &mut Editor, name: &str, data: &[u8]) -> Result<String> {
+    if editor.busy {
+        return Err("Wait for the keyboard transfer to finish.".into());
+    }
+    if data.len() > Kind::ViaLayout.limit() {
+        return Err("VIA layout exceeds 64 KiB.".into());
+    }
+    let text = std::str::from_utf8(data).map_err(|_| "Expected a UTF-8 VIA layout export.")?;
+    let imported = crate::via_layout::import(text.trim_start_matches('\u{feff}'), &editor.config)?;
+    let changed = editor
+        .config
+        .map
+        .keys
+        .iter()
+        .flatten()
+        .zip(imported.map.keys.iter().flatten())
+        .filter(|(old, new)| old.code != new.code)
+        .count();
+    if changed == 0 {
+        return Ok(format!(
+            "{name} matches the current key bindings. No edits were made."
+        ));
+    }
+    let lost_boot = editor
+        .config
+        .map
+        .layers
+        .iter()
+        .position(|l| l.name == "fn")
+        .zip(KEYS.iter().find(|k| k.id == "esc"))
+        .filter(|(layer, key)| {
+            matches!(
+                editor.config.map.keys[*layer][key.index].code,
+                0x7c00 | 0x7e06
+            ) && imported.map.keys[*layer][key.index].code == 1
+        });
+    // Keep all non-binding state, including local text slots, native layer
+    // parents, pending LED edits, and live Game mode, intact.
+    editor.edit(|c| c.map.keys = imported.map.keys);
+    if let Some((layer, key)) = lost_boot {
+        editor.layer = layer;
+        editor.key = key.index;
+        editor.status="Fn + Esc becomes transparent and loses its direct bootloader binding. Review this key before applying.".into();
+    }
+    let noun = if changed == 1 { "binding" } else { "bindings" };
+    Ok(format!(
+        "{name} changed {changed} {noun} in the editor. Review the keymap before selecting Apply."
+    ))
+}
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+    #[test]
+    fn layout_is_one_edit_while_the_keyboard_snapshot_stays_intact() {
+        let mut editor = Editor::default();
+        editor.connected = true;
+        editor.edit(|c| {
+            c.texts[14] = isycat::Text::new("Hej", "HEJ").unwrap();
+            c.game.active = true;
+            c.paint[4] = Some([25, 180, 120]);
+            c.fps = 55;
+            c.map.keys[1][10] = isycat::binding(72);
+            assert!(c.macros.replace(0, b"existing"));
+        });
+        let before = editor.config.clone();
+        let saved = editor.saved.clone();
+        let backup = crate::via_layout::test_layout();
+        stage_via(&mut editor, "layout.layout.json", backup.as_bytes()).unwrap();
+        assert!(Arc::ptr_eq(&saved, &editor.saved));
+        assert!(editor.connected && !editor.busy && editor.changed());
+        assert_ne!(
+            before.map.keys[0][0].code,
+            editor.config.map.keys[0][0].code
+        );
+        assert!(before.map.keys[1] == editor.config.map.keys[1]);
+        let mut expected = before.as_ref().clone();
+        expected.map.keys = editor.config.map.keys;
+        assert!(*editor.config == expected);
+        let again = stage_via(&mut editor, "layout.layout.json", backup.as_bytes()).unwrap();
+        assert!(again.contains("No edits"));
+        editor.history(true);
+        assert!(*editor.config == *before);
+        editor.history(false);
+        assert!(*editor.config == expected);
+    }
+    #[test]
+    fn transparent_fn_escape_warns_and_focuses_the_affected_binding() {
+        let mut editor = Editor::default();
+        let mut backup: serde_json::Value =
+            serde_json::from_str(&crate::via_layout::test_layout()).unwrap();
+        backup["layers"][1][0] = "KC_TRNS".into();
+        stage_via(
+            &mut editor,
+            "layout.layout.json",
+            backup.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert!(editor.status.contains("Fn + Esc") && editor.status.contains("bootloader"));
+        assert_eq!(editor.config.map.layers[editor.layer].name, "fn");
+        assert_eq!(editor.config.map.keys[editor.layer][editor.key].code, 1);
+        editor.history(true);
+        assert_eq!(
+            editor.config.map.keys[editor.layer][editor.key].code,
+            0x7c00
+        );
+        assert!(editor.status.is_empty());
+    }
+    #[test]
+    fn via_layout_import_rejects_bad_input_without_changes() {
+        let mut editor = Editor::default();
+        let before = editor.config.clone();
+        assert_eq!(Kind::ViaLayout.limit(), 65536);
+        for data in [vec![0xff], b"{}".to_vec(), vec![b' '; 65537]] {
+            assert!(stage_via(&mut editor, "invalid.layout.json", &data).is_err());
+        }
+        editor.busy = true;
+        assert!(
+            stage_via(
+                &mut editor,
+                "busy.layout.json",
+                crate::via_layout::test_layout().as_bytes()
+            )
+            .is_err()
+        );
+        assert!(Arc::ptr_eq(&before, &editor.config) && !editor.has(true));
+    }
+}
 fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
     let result = file.and_then(|(name, data)| {
         if data.len() > kind.limit() {
             return Err("File is too large.".into());
         }
         match kind {
+            Kind::ViaLayout => ui.with_mut(|s| stage_via(s, &name, &data)),
             Kind::Firmware | Kind::Recovery => {
                 let (bytes, facts) = inspect(kind, data)?;
                 ui.with_mut(|s| s.files.simulation.load(kind, bytes));
@@ -503,6 +632,9 @@ mod platform {
         }
         let filter = match (kind, extension) {
             (Kind::Profile, _) => "dittoKEYS profile (*.yaml)\0*.yaml\0\0",
+            (Kind::ViaLayout, _) => {
+                "VIA layout (*.layout.json)\0*.layout.json\0JSON files (*.json)\0*.json\0\0"
+            }
             (Kind::Recovery, _) => "Recovery application (*.bin)\0*.bin\0\0",
             (_, Some("json")) => "VIA definition (*.json)\0*.json\0\0",
             (_, Some("bin")) => "Firmware (*.bin)\0*.bin\0\0",
@@ -625,6 +757,8 @@ mod platform {
         input.set_type("file");
         input.set_accept(if kind == Kind::Profile {
             ".yaml"
+        } else if kind == Kind::ViaLayout {
+            ".layout.json,.json,application/json"
         } else if kind == Kind::Recovery {
             ".bin,application/octet-stream"
         } else {
@@ -679,6 +813,8 @@ fn file_controls(ui: Ui, kind: Kind) {
     field(
         if kind == Kind::Profile {
             "Full path to .yaml file"
+        } else if kind == Kind::ViaLayout {
+            "Full path to VIA .layout.json export"
         } else if kind == Kind::Recovery {
             "Full path to recovery .bin"
         } else {
@@ -697,6 +833,8 @@ fn file_controls(ui: Ui, kind: Kind) {
         button(
             if kind == Kind::Profile {
                 "Load YAML"
+            } else if kind == Kind::ViaLayout {
+                "Import VIA layout"
             } else if kind == Kind::Recovery {
                 "Choose recovery .bin"
             } else {
@@ -715,6 +853,10 @@ fn file_controls(ui: Ui, kind: Kind) {
                     let result = platform::save(ui, "drop-ctrl-v1.yaml", data.as_bytes());
                     ui.with_mut(|s| s.files.result[i] = Some(result));
                 });
+            });
+        } else if kind == Kind::ViaLayout && ui.with(|s| matches!(s.files.result[i], Some(Ok(_)))) {
+            chip("Review keymap", false, move || {
+                ui.with_mut(|s| s.navigate(Page::Keymap))
             });
         }
     });
@@ -747,6 +889,18 @@ pub fn profile(ui: Ui, width: f64) {
             MUTED,
         );
         file_controls(ui, Kind::Profile);
+    });
+    card(width, PANEL, move || {
+        group_title("VIA layout", Some("drop-ctrl-v1"));
+        note(
+            "Choose a Drop CTRL .layout.json backup exported by VIA (up to 64 KiB). Only key bindings change, in one undoable edit.",
+            MUTED,
+        );
+        file_controls(ui, Kind::ViaLayout);
+        note(
+            "Four-layer v12 backups keep your native AltGr layer. Macros, text and settings stay as they are. Use YAML for full profiles.",
+            MUTED,
+        );
     })
 }
 

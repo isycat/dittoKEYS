@@ -127,6 +127,8 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 
 The generated CTRL VIA definition preserves v12 channel 0 IDs 1–68. IDs 69–74 set the host input method, AltGr tap action, LED refresh (10–100 fps), extra port, power limiting and NKRO. Additional remap groups use IDs from 128 in sorted name order. Export a matching definition after changing the remap set.
 
+The configurator can read a machine-exported CTRL VIA layout as a staged keymap edit. The four-layer v12 format maps into layers 0, 2, 3 and 4, preserving the editor's AltGr layer. The five-layer format uses native layer numbers. The import leaves macro contents, timing and lighting unchanged, rejects unrecognized bindings and does not apply the edit automatically. Editable profiles remain YAML.
+
 #### Native HID v1
 
 The CTRL uses 32-byte reports on usage page `0xff60`, usage `0x61`. Each command gets one reply. Byte 0 echoes the command on success. A rejected request returns `ff`. Storage failure returns `fe` and leaves the running configuration intact. Offsets below count from byte 0.
@@ -148,6 +150,8 @@ D0 and D6 byte 28 advertises macros (bit 0) and compare-before-commit (bit 1). D
 ## 6. Acceptance: owner's Drop CTRL v1 (first target)
 
 Everything below works today in the QMK fork and must work in the new firmware, configurable from the app. Values are current defaults.
+
+The owner's saved `drop_ctrl_v1_isycat.layout.json` agrees with 351 of the 352 compiled v12 positions after layer translation. The backup has transparent Fn+Esc. The binary has Bootloader. The backup does not establish current EEPROM contents.
 
 - **Keymap**. Defaults checked against `massdrop_ctrl_isycat_v12_emdash.bin` in the owner's `keyboard-firmware/isycat` directory. Caps = F24, Left Win = Tap/Hold 1 (tap Alt+F23, hold LGui), Right Alt = AltGr layer, Menu = RGui, Pause = tap dance. Fn+Esc enters the bootloader, Fn+B requires a 500 ms hold, Fn+G toggles game mode, Fn+Z cycles zones, Fn+N toggles NKRO, Fn+M toggles debug, Fn+P sends Ctrl+Keypad5 and Fn+L adds Ctrl to the inherited key. Preserve the media and RGB bindings. Layer 2 is transparent. Layer 3 blocks F3–F7, Grave and 1–3 and otherwise falls through to Base.
 - **AltGr layer** maps A/[ to å/Å, O/; to ö/Ö, E/' to ä/Ä and - to —/–. The owner's v12 image passes / and 1 through as Right Alt combinations. Inverted punctuation stays available in the Spanish pack.
