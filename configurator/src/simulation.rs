@@ -1,0 +1,488 @@
+//! Offline only. The simulator owns synthetic flash and cannot open a port.
+use super::*;
+use firmware_image::update::{Phase, Progress, Simulator};
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Source {
+    #[default]
+    Bundle,
+    Imported,
+    Custom,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Simulation {
+    source: Source,
+    imported: Option<Arc<[u8]>>,
+    backup: Option<Arc<[u8]>>,
+    // The editor is snapshotted for rendering. Keep the flash buffers out of
+    // both the snapshots and the undo history.
+    machine: Option<Arc<Mutex<Simulator>>>,
+    error: Option<String>,
+    epoch: u32,
+}
+impl Simulation {
+    fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.machine = None;
+        self.error = None;
+    }
+    pub(super) fn bundle_changed(&mut self) {
+        if self.source == Source::Bundle {
+            self.reset()
+        }
+    }
+    pub(super) fn custom_changed(&mut self) {
+        if self.source == Source::Custom {
+            self.reset()
+        }
+    }
+    pub(super) fn clear(&mut self, kind: Kind) {
+        match kind {
+            Kind::Profile => return,
+            Kind::Recovery => self.backup = None,
+            Kind::Firmware => {
+                self.imported = None;
+                if self.source != Source::Imported {
+                    return;
+                }
+            }
+        }
+        self.reset();
+    }
+    pub(super) fn load(&mut self, kind: Kind, bytes: Arc<[u8]>) {
+        match kind {
+            Kind::Profile => return,
+            Kind::Recovery => self.backup = Some(bytes),
+            Kind::Firmware => {
+                self.imported = Some(bytes);
+                self.source = Source::Imported;
+            }
+        }
+        self.reset();
+    }
+    fn begin(&mut self, candidate: &[u8]) {
+        self.reset();
+        let Some(recovery) = &self.backup else {
+            self.error = Some("Choose a recovery binary first.".into());
+            return;
+        };
+        match Simulator::new(candidate, recovery, 1) {
+            Ok(machine) => self.machine = Some(Arc::new(Mutex::new(machine))),
+            Err(error) => self.error = Some(format!("Simulation refused. {error}")),
+        }
+    }
+    fn advance(&mut self, epoch: u32) -> bool {
+        if epoch != self.epoch || self.error.is_some() {
+            return false;
+        }
+        let Some(machine) = &self.machine else {
+            return false;
+        };
+        let mut machine = machine.lock().unwrap();
+        let phase = machine.progress().phase;
+        if !running(phase) {
+            return false;
+        }
+        // Process a bounded amount per frame and render every phase boundary.
+        for _ in 0..8 {
+            match machine.step() {
+                Ok(next) if next.phase != phase => return running(next.phase),
+                Ok(_) => {}
+                Err(e) => {
+                    self.error = Some(format!("Simulation stopped. {e}"));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    fn recover(&mut self) {
+        let Some(machine) = &self.machine else {
+            return;
+        };
+        self.epoch = self.epoch.wrapping_add(1);
+        self.error = machine
+            .lock()
+            .unwrap()
+            .recover()
+            .err()
+            .map(|e| format!("Cannot simulate recovery. {e}"));
+    }
+}
+impl Files {
+    fn candidate(&self) -> Option<&[u8]> {
+        match self.simulation.source {
+            Source::Bundle => self.protocol.image().map(|p| p.0),
+            Source::Imported => self.simulation.imported.as_deref(),
+            Source::Custom => self
+                .build
+                .outcome
+                .as_ref()?
+                .as_ref()
+                .ok()
+                .map(|a| &*a.bytes),
+        }
+    }
+    fn start_simulation(&mut self) {
+        // No source remains borrowed across frames. Re-check the exact inputs
+        // when starting, so an earlier successful check cannot be reused.
+        let mut next = self.simulation.clone();
+        if let Some(bytes) = self.candidate() {
+            next.begin(bytes);
+        } else {
+            next.reset();
+            next.error = Some("Choose an available image.".into());
+        }
+        self.simulation = next;
+    }
+}
+
+fn running(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Erase | Phase::Program | Phase::Verify | Phase::Activate
+    )
+}
+fn render_progress(ui: Ui, width: f64, p: Progress, protected: bool, v12: bool) {
+    let action = if p.recovering { "Recovery" } else { "Update" };
+    let phase = match p.phase {
+        Phase::Erase => "Erase application blocks",
+        Phase::Program => "Write application pages",
+        Phase::Verify => "Verify application bytes",
+        Phase::Activate => "Activate image",
+        Phase::Complete => "Complete",
+        Phase::Interrupted => "Interrupted",
+        Phase::Failed => "Failed",
+    };
+    note(format!("{action} simulation · {phase}"), INK);
+    note(
+        format!("{} erase blocks   ·   {} program pages", p.blocks, p.pages),
+        MUTED,
+    );
+    if running(p.phase) {
+        let fraction = if p.total == 0 {
+            0.
+        } else {
+            p.done.min(p.total) as f64 / p.total as f64
+        };
+        surface()
+            .modifier(Modifier::new().fill_max_width().height(Dp(8.)))
+            .style(fill(CHIP))
+            .shape(rounded(4.))
+            .content_alignment(Alignment::CenterStart)
+            .child(move || {
+                if fraction > 0. {
+                    surface()
+                        .modifier(size((width - 36.).max(1.) * fraction, 8.))
+                        .shape(rounded(4.))
+                        .style(fill(ACCENT));
+                }
+            });
+        note(format!("{} / {}", p.done, p.total), MUTED);
+        chip("Interrupt simulation", false, move || {
+            ui.with_mut(|s| {
+                if let Some(m) = &s.files.simulation.machine {
+                    m.lock().unwrap().interrupt();
+                }
+            })
+        });
+    } else if p.phase == Phase::Complete {
+        note(
+            if p.recovering {
+                "The model restored the recovery image."
+            } else {
+                "The model verified the candidate image."
+            },
+            TEAL,
+        );
+    } else {
+        note(
+            "The modeled application may be incomplete. Test recovery using the selected backup.",
+            WARN,
+        );
+    }
+    note(
+        if v12 {
+            "Recovery matches the known v12 QMK SHA-256 digest."
+        } else {
+            "Recovery passed the model’s image checks. It is not the known v12 QMK binary."
+        },
+        MUTED,
+    );
+    if protected {
+        note("Protected regions unchanged in simulated memory.", TEAL);
+    } else {
+        note("Protected regions changed in simulated memory.", WARN);
+    }
+    if !running(p.phase) && !(p.phase == Phase::Complete && p.recovering) {
+        chip("Simulate recovery", true, move || {
+            ui.with_mut(|s| s.files.simulation.recover())
+        });
+    }
+}
+pub(super) fn panel(ui: Ui, width: f64) {
+    card(width, PANEL, move || {
+        group_title("Offline update simulation", Some("drop-ctrl-v1"));
+        note(
+            "This test uses simulated flash with one SmartEEPROM block per sector. It never writes to the keyboard.",
+            TEAL,
+        );
+        note(
+            "It cannot verify physical recovery, bootloader access, device identity or whether the firmware runs. A passing result does not establish that flashing is safe.",
+            WARN,
+        );
+        let files = ui.with(|s| s.files.clone());
+        let simulation = &files.simulation;
+        let progress = simulation.machine.as_ref().map(|m| {
+            let m = m.lock().unwrap();
+            (m.progress(), m.protected_unchanged(), m.recovery_is_v12())
+        });
+        let busy = progress.as_ref().is_some_and(|(p, _, _)| running(p.phase))
+            && simulation.error.is_none();
+        let epoch = simulation.epoch;
+        compost_ui::launch((epoch, busy), async move {
+            if !busy {
+                return;
+            }
+            loop {
+                compost_ui::with_frame_time(|_| ()).await;
+                if !ui.with_mut(|s| s.files.simulation.advance(epoch)) {
+                    break;
+                }
+            }
+        });
+        let selected = simulation.source;
+        let protocol = files.protocol;
+        let custom = files.build.outcome.as_ref().is_some_and(|b| b.is_ok());
+        wrap(move || {
+            for (source, label, available) in [
+                (Source::Bundle, "Bundled", protocol.image().is_some()),
+                (
+                    Source::Imported,
+                    "Imported",
+                    ui.with(|s| s.files.simulation.imported.is_some()),
+                ),
+                (Source::Custom, "Custom build", custom),
+            ] {
+                button(label, selected == source, !busy && available, move || {
+                    ui.with_mut(|s| {
+                        let sim = &mut s.files.simulation;
+                        if sim.source != source {
+                            sim.reset();
+                            sim.source = source;
+                        }
+                    })
+                });
+            }
+        });
+        if selected == Source::Bundle && protocol.image().is_some() && !busy {
+            select_protocol(ui, protocol);
+        }
+        let candidate = files.candidate();
+        if let Some(bytes) = candidate {
+            let protocol = match selected {
+                Source::Imported => "Imported application",
+                Source::Bundle => protocol.label(),
+                Source::Custom if files.build.via => "Custom native HID + VIA",
+                Source::Custom => "Custom native HID",
+            };
+            note(format!("{protocol} · {} bytes", bytes.len()), INK);
+        } else {
+            note(
+                "Check a firmware file above or select a bundled or custom build.",
+                MUTED,
+            );
+        }
+        note(
+            "For recovery, use a separate known-good application .bin such as your original v12 QMK file. Keep a copy outside the app.",
+            MUTED,
+        );
+        if !busy {
+            file_controls(ui, Kind::Recovery);
+            button(
+                "Simulate update",
+                true,
+                candidate.is_some() && simulation.backup.is_some(),
+                move || ui.with_mut(|s| s.files.start_simulation()),
+            );
+        } else if let Some(Ok(info)) = &files.result[Kind::Recovery as usize] {
+            note(info, TEAL);
+        }
+        if let Some(error) = &simulation.error {
+            note(error, WARN);
+        }
+        if let Some((p, protected, v12)) = progress {
+            render_progress(ui, width, p, protected, v12);
+        }
+    });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(all(bundled, not(target_family = "wasm")))]
+    #[compost]
+    fn preview() {
+        let ui = remember(|| {
+            let mut editor = Editor::default();
+            let (bytes, summary) =
+                inspect(Kind::Recovery, bundle::get(true).unwrap().0.to_vec()).unwrap();
+            editor.files.simulation.load(Kind::Recovery, bytes);
+            editor.files.result[Kind::Recovery as usize] =
+                Some(Ok(format!("both-isycat.bin\n{summary}")));
+            editor
+        });
+        material_theme().child(move || panel(ui, 530.));
+    }
+
+    #[cfg(all(bundled, not(target_family = "wasm")))]
+    #[test]
+    #[ignore = "Requires a graphics adapter and bundled firmware"]
+    fn interrupt_and_restore_from_panel() {
+        use compost_ui::{
+            MOUSE_POINTER_ID, PressKeyEventType, PxPosition,
+            headless::{HeadlessConfig, write_png_file},
+        };
+        let (width, height) = (530, 1200);
+        let mut renderer = EntryPoint::new(preview)
+            .package(ComponentsPackage)
+            .into_headless(HeadlessConfig {
+                width,
+                height,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.render_frames(3);
+        for (action, after, expected, file) in [
+            (
+                "Simulate update",
+                2,
+                "Interrupt simulation",
+                "offline-update",
+            ),
+            (
+                "Interrupt simulation",
+                2,
+                "Simulate recovery",
+                "offline-interrupted",
+            ),
+            (
+                "Simulate recovery",
+                150,
+                "The model restored the recovery image.",
+                "offline-restored",
+            ),
+        ] {
+            let node = renderer
+                .inspect_components()
+                .matching_label(action)
+                .filter_map(|n| n.bounds())
+                .next()
+                .unwrap();
+            let point =
+                PxPosition::from_f32_xy(node.x + node.width / 2., node.y + node.height / 2.);
+            renderer.pointer_move(MOUSE_POINTER_ID, point);
+            renderer.pointer_press(MOUSE_POINTER_ID, point, PressKeyEventType::Left);
+            renderer.step_frame();
+            renderer.pointer_release(MOUSE_POINTER_ID, point, PressKeyEventType::Left);
+            renderer.render_frames(after);
+            let pixels = renderer.read_pixels().unwrap();
+            write_png_file(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../target")
+                    .join(format!("{file}.png")),
+                width,
+                height,
+                &pixels,
+            )
+            .unwrap();
+            assert!(
+                renderer
+                    .inspect_components()
+                    .matching_label(expected)
+                    .next()
+                    .is_some(),
+                "missing {expected}"
+            );
+        }
+    }
+    #[test]
+    fn refuses_missing_or_invalid_inputs_and_clears_stale_state() {
+        let mut files = Files::default();
+        files.simulation.load(Kind::Firmware, Arc::from([0u8; 32]));
+        files.start_simulation();
+        assert!(
+            files
+                .simulation
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("recovery")
+        );
+        files.simulation.load(Kind::Recovery, Arc::from([0u8; 32]));
+        assert!(files.simulation.error.is_none());
+        files.start_simulation();
+        assert!(files.simulation.machine.is_none() && files.simulation.error.is_some());
+        files.simulation.clear(Kind::Firmware);
+        assert!(files.candidate().is_none());
+        assert!(inspect(Kind::Recovery, b"\x7fELF".to_vec()).is_err());
+    }
+
+    #[cfg(bundled)]
+    #[test]
+    fn protocol_options_reach_separate_validated_images() {
+        let mut files = Files::default();
+        let backup = Arc::from(bundle::get(false).unwrap().0);
+        files.simulation.load(Kind::Recovery, backup);
+        for protocol in [Protocol::Both, Protocol::Via] {
+            files.protocol = protocol;
+            files.simulation.bundle_changed();
+            let expected = protocol.image().unwrap();
+            assert!(expected.1.is_some());
+            assert_eq!(files.candidate().unwrap().len(), expected.0.len());
+            files.start_simulation();
+            let s = &mut files.simulation;
+            assert!(s.error.is_none(), "{:?}", s.error);
+            for _ in 0..1024 {
+                if !s.advance(s.epoch) {
+                    break;
+                }
+            }
+            let m = s.machine.as_ref().unwrap().lock().unwrap();
+            assert_eq!(m.progress().phase, Phase::Complete);
+            let start = board::APPLICATION.start as usize;
+            assert!(&m.flash()[start..start + expected.0.len()] == expected.0);
+        }
+    }
+
+    #[cfg(bundled)]
+    #[test]
+    fn bundled_simulation_interrupt_and_recovery() {
+        let mut files = Files::default();
+        let (backup, _) = inspect(Kind::Recovery, bundle::get(true).unwrap().0.to_vec()).unwrap();
+        files.simulation.load(Kind::Recovery, backup);
+        files.start_simulation();
+        let s = &mut files.simulation;
+        assert!(s.error.is_none(), "{:?}", s.error);
+        assert!(s.advance(s.epoch));
+        let original = s.epoch;
+        s.machine.as_ref().unwrap().lock().unwrap().interrupt();
+        assert!(!s.advance(original));
+        s.recover();
+        assert!(!s.advance(original));
+        for _ in 0..1024 {
+            if !s.advance(s.epoch) {
+                break;
+            }
+        }
+        {
+            let machine = s.machine.as_ref().unwrap().lock().unwrap();
+            assert_eq!(machine.progress().phase, Phase::Complete);
+            assert!(machine.progress().recovering && machine.protected_unchanged());
+        }
+        s.bundle_changed();
+        assert!(s.machine.is_none());
+    }
+}

@@ -506,6 +506,7 @@ pub struct Device {
     pub game: Group,
     pub usb: Group,
     pub remaps: Vec<String>,
+    pub remap_names: Vec<String>,
 }
 impl Device {
     pub fn custom_key(&self, code: u16) -> Option<&CustomKey> {
@@ -550,8 +551,10 @@ impl Device {
         let led_count = keys.values().filter(|k| !k["led"].is_badvalue()).count()
             + layout["underglow"].as_vec().map_or(0, Vec::len);
         let mut remaps = Vec::new();
+        let mut remap_names = Vec::new();
         if let Some(rules) = personal["remaps"]["groups"].as_hash() {
-            for g in rules.values() {
+            for (name, g) in rules {
+                remap_names.push(label(name, "remap name")?);
                 remaps.push(label(&g["setting"]["label"], "remap label")?)
             }
         }
@@ -579,6 +582,7 @@ impl Device {
             usb: Group::parse(&features["custom"]["settings"]["usb"])?,
             game: Group::parse(&personal["custom"]["settings"]["game"])?,
             remaps,
+            remap_names,
         })
     }
 }

@@ -4,7 +4,7 @@ use crate::{Config, REMAP_IDS, RENAMES, SETTINGS_SCHEMA, SIZE};
 
 // Hash switch IDs in electrical order. YAML formatting, key order and
 // geometry edits should never invalidate saved settings.
-const LAYOUT: u32 = {
+pub const LAYOUT: u32 = {
     let mut ids = [0u32; crate::ROWS * crate::COLS];
     let mut i = 0;
     while i < crate::KEYS.len() {
