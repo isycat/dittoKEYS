@@ -1,0 +1,10 @@
+[package]
+name = "usb2422"
+version = "0.1.0"
+edition = "2024"
+description = "Microchip USB2422 2-port USB 2.0 hub configuration over SMBus/I2C"
+license = "MIT OR Apache-2.0"
+keywords = ["usb", "hub", "i2c", "embedded-hal", "no-std"]
+
+[dependencies]
+embedded-hal = "1"
