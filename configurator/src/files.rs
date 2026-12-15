@@ -18,7 +18,7 @@ impl Kind {
 }
 #[derive(Clone, Default)]
 pub struct Files {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(windows, target_family = "wasm")))]
     paths: [String; 2],
     result: [Option<Result<String>>; 2],
 }
@@ -76,7 +76,8 @@ mod platform {
         io::{Read, Write},
         path::PathBuf,
     };
-    fn path(ui: Ui, kind: Kind) -> Result<PathBuf> {
+    #[cfg(not(windows))]
+    fn path(ui: Ui, kind: Kind, _save: bool) -> Result<PathBuf> {
         let path =
             ui.with(|s| PathBuf::from(s.files.paths[kind as usize].trim().trim_matches('"')));
         if !path.is_absolute() {
@@ -84,8 +85,63 @@ mod platform {
         }
         Ok(path)
     }
+    #[cfg(windows)]
+    fn path(_: Ui, kind: Kind, save: bool) -> Result<PathBuf> {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        use windows_sys::Win32::UI::Controls::Dialogs::*;
+        let mut path = vec![0u16; 32768];
+        let filter = match kind {
+            Kind::Profile => "dittoKEYS profile (*.yaml)\0*.yaml\0\0",
+            Kind::Firmware => "Firmware (*.bin, *.elf)\0*.bin;*.elf\0All files\0*.*\0\0",
+        }
+        .encode_utf16()
+        .collect::<Vec<_>>();
+        let suffix = "yaml\0".encode_utf16().collect::<Vec<_>>();
+        let mut dialog = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            lpstrFile: path.as_mut_ptr(),
+            nMaxFile: path.len() as u32,
+            lpstrFilter: filter.as_ptr(),
+            nFilterIndex: 1,
+            lpstrDefExt: if save {
+                suffix.as_ptr()
+            } else {
+                std::ptr::null()
+            },
+            Flags: OFN_EXPLORER
+                | OFN_NOCHANGEDIR
+                | OFN_DONTADDTORECENT
+                | OFN_HIDEREADONLY
+                | OFN_PATHMUSTEXIST
+                | if save { 0 } else { OFN_FILEMUSTEXIST },
+            ..Default::default()
+        };
+        // SAFETY: the UTF-16 strings are NUL-terminated, the filter is double-terminated,
+        // and all buffers outlive this synchronous call. nMaxFile is in UTF-16 units.
+        let chosen = unsafe {
+            if save {
+                GetSaveFileNameW(&mut dialog)
+            } else {
+                GetOpenFileNameW(&mut dialog)
+            }
+        };
+        if chosen == 0 {
+            // SAFETY: no preconditions, reads this thread's most recent common-dialog error.
+            let code = unsafe { CommDlgExtendedError() };
+            return Err(if code == 0 {
+                "No file selected.".into()
+            } else {
+                format!("Windows dialog failed (0x{code:X}).")
+            });
+        }
+        let len = path
+            .iter()
+            .position(|&v| v == 0)
+            .ok_or("Path is too long.")?;
+        Ok(PathBuf::from(OsString::from_wide(&path[..len])))
+    }
     pub fn open(ui: Ui, kind: Kind) {
-        let data = path(ui, kind).and_then(|path| {
+        let data = path(ui, kind, false).and_then(|path| {
             let file = File::open(&path).map_err(|e| e.to_string())?;
             if !file.metadata().is_ok_and(|m| m.is_file()) {
                 return Err("Select a regular file.".into());
@@ -105,7 +161,7 @@ mod platform {
         stage(ui, kind, data);
     }
     pub fn save(ui: Ui, data: &str) -> Result<String> {
-        let path = path(ui, Kind::Profile)?;
+        let path = path(ui, Kind::Profile, true)?;
         if path
             .extension()
             .is_none_or(|s| !s.eq_ignore_ascii_case("yaml"))
@@ -189,7 +245,7 @@ mod platform {
 
 fn file_controls(ui: Ui, kind: Kind) {
     let i = kind as usize;
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(windows, target_family = "wasm")))]
     field(
         if kind == Kind::Profile {
             "Full path to .yaml file"
@@ -213,13 +269,17 @@ fn file_controls(ui: Ui, kind: Kind) {
             },
             true,
             ui.with(|s| !s.busy),
-            move || platform::open(ui, kind),
+            move || {
+                run_file_action(move || platform::open(ui, kind));
+            },
         );
         if kind == Kind::Profile {
             chip("Export YAML", false, move || {
                 let data = ui.with(|s| profiles::export(&s.config));
-                let result = platform::save(ui, &data);
-                ui.with_mut(|s| s.files.result[i] = Some(result));
+                run_file_action(move || {
+                    let result = platform::save(ui, &data);
+                    ui.with_mut(|s| s.files.result[i] = Some(result));
+                });
             });
         }
     });
@@ -229,6 +289,14 @@ fn file_controls(ui: Ui, kind: Kind) {
             Err(error) => note(error, WARN),
         }
     }
+}
+fn run_file_action(action: impl FnOnce() + Send + 'static) {
+    // Keep the Compost event loop responsive while the native picker is open.
+    // Browser file dialogs require the originating user activation.
+    #[cfg(not(target_family = "wasm"))]
+    std::thread::spawn(action);
+    #[cfg(target_family = "wasm")]
+    action();
 }
 
 pub fn profile(ui: Ui, width: f64) {

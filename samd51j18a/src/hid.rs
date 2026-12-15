@@ -30,6 +30,7 @@ pub struct Hid<'a, B: UsbBus> {
     boot: bool,
     protocol: u8,
     idle: u8,
+    last_sent: u32,
     pub lights: Option<u8>,
     pub pending: Option<[u8; 32]>,
     last: [u8; 32],
@@ -46,6 +47,7 @@ impl<'a, B: UsbBus> Hid<'a, B> {
             boot,
             protocol: 1,
             idle: 0,
+            last_sent: 0,
             lights: None,
             pending: None,
             last: [0; 32],
@@ -61,6 +63,24 @@ impl<'a, B: UsbBus> Hid<'a, B> {
             true
         } else {
             false
+        }
+    }
+    pub fn boot_protocol(&self) -> bool {
+        self.boot && self.protocol == 0
+    }
+    pub fn report(&mut self, now: u32, bytes: &[u8]) -> bool {
+        if self.send(bytes) {
+            self.last_sent = now;
+            true
+        } else {
+            false
+        }
+    }
+    /// HID Set_Idle uses four-millisecond units. Zero means changes only.
+    pub fn repeat_if_due(&mut self, now: u32) {
+        if self.idle != 0 && now.wrapping_sub(self.last_sent) >= u32::from(self.idle) * 4 {
+            let last = self.last;
+            self.report(now, &last[..self.len]);
         }
     }
     pub fn service(&mut self, mut handle: impl FnMut(&mut [u8; 32])) {
@@ -102,6 +122,7 @@ impl<B: UsbBus> UsbClass<B> for Hid<'_, B> {
         self.pending = None;
         self.protocol = 1;
         self.idle = 0;
+        self.last_sent = 0;
         self.last.fill(0);
         self.lights = None;
     }
