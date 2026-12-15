@@ -2,29 +2,90 @@
 use super::*;
 use firmware_image::drop_ctrl_v1 as board;
 use std::sync::Arc;
+#[path = "simulation.rs"]
+mod simulation;
 
 type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Profile,
     Firmware,
+    Recovery,
 }
 impl Kind {
     fn limit(self) -> usize {
         match self {
             Self::Profile => 64 * 1024,
             Self::Firmware => 16 * 1024 * 1024,
+            Self::Recovery => board::APPLICATION.len(),
         }
     }
 }
 #[derive(Clone, Default)]
 pub struct Files {
+    simulation: simulation::Simulation,
     build: Build,
-    via: bool,
+    protocol: Protocol,
     exported: Option<Result<String>>,
     #[cfg(not(any(windows, target_family = "wasm")))]
-    paths: [String; 2],
-    result: [Option<Result<String>>; 2],
+    paths: [String; 3],
+    result: [Option<Result<String>>; 3],
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Protocol {
+    #[default]
+    Native,
+    Both,
+    Via,
+}
+impl Protocol {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Native => "Native HID",
+            Self::Both => "Native HID + VIA",
+            Self::Via => "VIA only",
+        }
+    }
+    fn image(self) -> Option<(&'static [u8], Option<&'static str>)> {
+        match self {
+            Self::Native => bundle::get(false),
+            Self::Both => bundle::get(true),
+            Self::Via => bundle::via_only().map(|(bytes, definition)| (bytes, Some(definition))),
+        }
+    }
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Native => "drop-ctrl-v1.bin",
+            Self::Both => "drop-ctrl-v1-native-via.bin",
+            Self::Via => "drop-ctrl-v1-via-only.bin",
+        }
+    }
+}
+fn select_protocol(ui: Ui, protocol: Protocol) {
+    wrap(move || {
+        for value in [Protocol::Native, Protocol::Both, Protocol::Via] {
+            button(
+                value.label(),
+                value == protocol,
+                value.image().is_some(),
+                move || {
+                    ui.with_mut(|s| {
+                        if s.files.protocol != value {
+                            s.files.protocol = value;
+                            s.files.exported = None;
+                            s.files.simulation.bundle_changed();
+                        }
+                    })
+                },
+            );
+        }
+    });
+    if protocol == Protocol::Via {
+        note(
+            "VIA only disables native connectivity. Use VIA to configure this image. This app cannot read it or apply edits.",
+            WARN,
+        );
+    }
 }
 #[derive(Clone, Default)]
 struct Build {
@@ -67,6 +128,7 @@ fn start_build(ui: Ui) {
         if b.running || !builder::available() {
             return None;
         }
+        s.files.simulation.custom_changed();
         b.invalidate();
         b.running = true;
         Some((
@@ -144,6 +206,7 @@ pub fn custom(ui: Ui, width: f64, full: bool) {
                 ui.with_mut(|s| {
                     s.files.build.via = value;
                     s.files.build.invalidate();
+                    s.files.simulation.custom_changed();
                 })
             });
         }
@@ -169,6 +232,7 @@ pub fn custom(ui: Ui, width: f64, full: bool) {
                         let b = &mut s.files.build;
                         b.source = Some(Arc::from(value.as_str()));
                         b.invalidate();
+                        s.files.simulation.custom_changed();
                     });
                     value
                 });
@@ -200,6 +264,7 @@ pub fn custom(ui: Ui, width: f64, full: bool) {
                     b.source = None;
                     b.epoch = b.epoch.wrapping_add(1);
                     b.invalidate();
+                    s.files.simulation.custom_changed();
                 })
             });
             if ready {
@@ -240,22 +305,23 @@ fn malformed_build_output_cannot_be_saved() {
     b.invalidate();
     assert!(b.outcome.is_none());
 }
-fn inspect(data: &[u8]) -> Result<String> {
-    let (format, len, v) = if data.starts_with(b"\x7fELF") {
-        let image = board::from_elf(data).map_err(|e| e.to_string())?;
-        ("ELF", image.bytes.len(), image.vectors)
+fn inspect(kind: Kind, data: Vec<u8>) -> Result<(Arc<[u8]>, String)> {
+    let (format, bytes, v) = if kind == Kind::Firmware && data.starts_with(b"\x7fELF") {
+        let image = board::from_elf(&data).map_err(|e| e.to_string())?;
+        ("ELF", image.bytes, image.vectors)
     } else {
-        (
-            "Binary",
-            data.len(),
-            board::check_binary(data).map_err(|e| e.to_string())?,
-        )
+        let vectors = board::check_binary(&data).map_err(|e| e.to_string())?;
+        ("Binary", data, vectors)
     };
-    Ok(format!(
-        "{format} · {len} bytes at 0x{:04X}\nInitial stack 0x{:08X} · Reset 0x{:08X}\nPassed address and vector checks. Device identity and reserved flash space remain unverified.",
-        board::APPLICATION.start,
-        v.stack,
-        v.reset
+    let len = bytes.len();
+    Ok((
+        bytes.into(),
+        format!(
+            "{format} · {len} bytes at 0x{:04X}\nInitial stack 0x{:08X} · Reset 0x{:08X}\nPassed address and vector checks. Device identity and reserved flash space remain unverified.",
+            board::APPLICATION.start,
+            v.stack,
+            v.reset
+        ),
     ))
 }
 fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
@@ -264,15 +330,19 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
             return Err("File is too large.".into());
         }
         match kind {
-            Kind::Firmware => inspect(&data).map(|facts| format!("{name}\n{facts}")),
+            Kind::Firmware | Kind::Recovery => {
+                let (bytes, facts) = inspect(kind, data)?;
+                ui.with_mut(|s| s.files.simulation.load(kind, bytes));
+                Ok(format!("{name}\n{facts}"))
+            }
             Kind::Profile => {
-                let mut c = profiles::import(
-                    std::str::from_utf8(&data).map_err(|_| "Expected a UTF-8 YAML profile.")?,
-                )?;
+                let text =
+                    std::str::from_utf8(&data).map_err(|_| "Expected a UTF-8 YAML profile.")?;
                 ui.with_mut(|s| {
                     if s.busy {
                         return Err("Wait for the keyboard transfer to finish.".into());
                     }
+                    let mut c = profiles::import_for(text, s.info())?;
                     c.game.active = s.config.game.active;
                     s.edit(|old| *old = c);
                     s.load_text(s.text_slot);
@@ -283,7 +353,12 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
             }
         }
     });
-    ui.with_mut(|s| s.files.result[kind as usize] = Some(result));
+    ui.with_mut(|s| {
+        if result.is_err() {
+            s.files.simulation.clear(kind);
+        }
+        s.files.result[kind as usize] = Some(result)
+    });
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -319,6 +394,7 @@ mod platform {
         }
         let filter = match (kind, extension) {
             (Kind::Profile, _) => "dittoKEYS profile (*.yaml)\0*.yaml\0\0",
+            (Kind::Recovery, _) => "Recovery application (*.bin)\0*.bin\0\0",
             (_, Some("json")) => "VIA definition (*.json)\0*.json\0\0",
             (_, Some("bin")) => "Firmware (*.bin)\0*.bin\0\0",
             _ => "Firmware (*.bin, *.elf)\0*.bin;*.elf\0All files\0*.*\0\0",
@@ -440,6 +516,8 @@ mod platform {
         input.set_type("file");
         input.set_accept(if kind == Kind::Profile {
             ".yaml"
+        } else if kind == Kind::Recovery {
+            ".bin,application/octet-stream"
         } else {
             ".bin,.elf,application/octet-stream"
         });
@@ -492,6 +570,8 @@ fn file_controls(ui: Ui, kind: Kind) {
     field(
         if kind == Kind::Profile {
             "Full path to .yaml file"
+        } else if kind == Kind::Recovery {
+            "Full path to recovery .bin"
         } else {
             "Full path to firmware or export file"
         },
@@ -500,6 +580,7 @@ fn file_controls(ui: Ui, kind: Kind) {
             ui.with_mut(|s| {
                 s.files.paths[i] = v;
                 s.files.result[i] = None;
+                s.files.simulation.clear(kind);
             })
         },
     );
@@ -507,6 +588,8 @@ fn file_controls(ui: Ui, kind: Kind) {
         button(
             if kind == Kind::Profile {
                 "Load YAML"
+            } else if kind == Kind::Recovery {
+                "Choose recovery .bin"
             } else {
                 "Check firmware"
             },
@@ -518,7 +601,7 @@ fn file_controls(ui: Ui, kind: Kind) {
         );
         if kind == Kind::Profile {
             chip("Export YAML", false, move || {
-                let data = ui.with(|s| profiles::export(&s.config));
+                let data = ui.with(|s| profiles::export_for(&s.config, s.info()));
                 run_file_action(move || {
                     let result = platform::save(ui, "drop-ctrl-v1.yaml", data.as_bytes());
                     ui.with_mut(|s| s.files.result[i] = Some(result));
@@ -567,16 +650,12 @@ pub fn firmware(ui: Ui, width: f64) {
         );
         file_controls(ui, Kind::Firmware);
     });
+    simulation::panel(ui, width);
     card(width, PANEL, move || {
         heading("Firmware export", false);
-        let via = ui.with(|s| s.files.via);
-        toggle("Include VIA compatibility", via, move |v| {
-            ui.with_mut(|s| {
-                s.files.via = v;
-                s.files.exported = None;
-            })
-        });
-        let Some((bytes, definition)) = bundle::get(via) else {
+        let protocol = ui.with(|s| s.files.protocol);
+        select_protocol(ui, protocol);
+        let Some((bytes, definition)) = protocol.image() else {
             note(
                 "No firmware is bundled with this build of the configurator.",
                 MUTED,
@@ -588,38 +667,34 @@ pub fn firmware(ui: Ui, width: f64) {
             return;
         }
         note(
-            format!(
-                "{}   ·   {} bytes",
-                if via {
-                    "Native HID + VIA"
-                } else {
-                    "Native HID"
-                },
-                bytes.len()
-            ),
+            format!("{}   ·   {} bytes", protocol.label(), bytes.len()),
             TEAL,
         );
         note(
-            "Firmware uses the built-in defaults. Send your edits separately with Apply after connecting. These development images still need hardware verification.",
+            if protocol == Protocol::Via {
+                "Firmware uses the built-in defaults. This development image still needs hardware verification."
+            } else {
+                "Firmware uses the built-in defaults. Send your edits separately with Apply after connecting. These development images still need hardware verification."
+            },
             MUTED,
         );
         #[cfg(not(any(windows, target_family = "wasm")))]
         note("Enter a new export path in the file field above.", MUTED);
         wrap(move || {
             chip("Save firmware", true, move || {
-                save_bundle(
-                    ui,
-                    if via {
-                        "drop-ctrl-v1-via.bin"
-                    } else {
-                        "drop-ctrl-v1.bin"
-                    },
-                    bytes,
-                )
+                save_bundle(ui, protocol.filename(), bytes)
             });
             if let Some(definition) = definition {
                 chip("Save VIA definition", false, move || {
-                    save_bundle(ui, "drop-ctrl-v1-via.json", definition.as_bytes())
+                    save_bundle(
+                        ui,
+                        if protocol == Protocol::Via {
+                            "drop-ctrl-v1-via-only.json"
+                        } else {
+                            "drop-ctrl-v1-native-via.json"
+                        },
+                        definition.as_bytes(),
+                    )
                 });
             }
         });

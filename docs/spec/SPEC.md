@@ -107,6 +107,7 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 - New settings get their default on boards that saved before them; no migration needed.
 - Changing an existing setting's meaning bumps the schema and adds a migration (rename/convert in YAML).
 - Live keymap + settings edited from the app are stored on the keyboard; YAML keymap is only the default.
+- Exported YAML profiles use the matrix and layer fingerprint so LED coordinate edits leave them usable. Remap switches are keyed by the names from the connected device. Earlier CTRL exports with numeric masks import using the original group order.
 - The CTRL storage record appends remap name keys and a matrix and layer fingerprint to the USB snapshot. Remap keys use the low 16 bits of FNV-1a over the UTF-8 group name. The generator rejects collisions within the declared names and rename history. Preserve historical names when renaming. Each migration in `settings.migrations` uses its destination schema number and a `rename` map from `remaps.groups.old` to `remaps.groups.new`. The loader accepts the original v1 order, starts new groups at their YAML defaults and leaves newer schemas or incompatible matrices read-only. General conversions and named storage for other settings remain open.
 
 ### Lighting
@@ -238,6 +239,8 @@ Shipping still requires prepared toolchain images, repeatable snapshots, runtime
 - **Never require shorting pins.** Enter the bootloader from running firmware (key, or protocol command) or the stock firmware's own entry method.
 - Settings survive flashing (see storage). Show steps: restart into bootloader, erase, write, verify, restart and reconnect.
 - Before a first flash, warn about which stock firmware can be restored and where to get it.
+
+The current Device screen simulates updates offline with 256 KiB of synthetic flash and one SmartEEPROM block per sector. It uses a separately selected recovery file and lets the user interrupt, restore and compare the memory contents. The exact v12 backup is recognized by SHA-256. Candidate image checks cannot authenticate code. No device erase, write or restart command is issued by the simulator.
 
 ## 12. OPEN questions (decide, document, keep swappable)
 

@@ -1,5 +1,9 @@
 //! Transfer editable profiles between desktop and web. Volatile device state stays local.
+use crate::descriptor::Device;
 use isycat::{Config, KEYS, Text, protocol::LAYOUT_ID};
+// Full YAML digest before v12 LED coordinates were added. Key IDs, layer
+// names and matrix positions did not change.
+const BEFORE_PIXELS: u32 = 2_702_821_852;
 use yaml_rust::{Yaml, YamlEmitter, yaml::Hash};
 type Result<T> = std::result::Result<T, String>;
 
@@ -142,14 +146,20 @@ impl<'a> Section<'a> {
     }
 }
 
-fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
+fn profile(c: &mut Config, source: Option<&Yaml>, device: &Device) -> Result<Yaml> {
     let mut doc = Section {
         source,
         ..Default::default()
     };
     doc.put("profile", Yaml::Integer(1));
     doc.put("board", Yaml::String("drop-ctrl-v1".into()));
-    doc.put("layout", LAYOUT_ID.yaml());
+    doc.put(
+        "layout",
+        source.map_or_else(
+            || isycat::persistence::LAYOUT.yaml(),
+            |src| src["layout"].clone(),
+        ),
+    );
     doc.put("firmware", Yaml::String("isycat".into()));
     doc.child("layers", |d| {
         for (i, info) in c.map.layers.iter_mut().enumerate() {
@@ -198,7 +208,47 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
     })?;
     doc.child("behaviours", |d| {
         let s = &mut c.settings;
-        d.value("groups", &mut s.groups)?;
+        if let Some(mask) = d.source.and_then(|src| src["groups"].as_i64()) {
+            // Legacy profiles stored switches in v12 YAML order.
+            if !(0..32).contains(&mask) {
+                return Err("Invalid legacy remap mask".into());
+            }
+            d.put("groups", Yaml::Integer(mask));
+            let original = [
+                "ctrl_pgup_pgdn",
+                "home_end",
+                "ctrl_arrows",
+                "alt_arrows",
+                "tab_arrows",
+            ];
+            s.groups = device.behaviour.groups;
+            for (i, key) in device.remap_names.iter().enumerate() {
+                if let Some(old) = original.iter().position(|&n| n == key) {
+                    s.groups = (s.groups & !(1 << i)) | (((mask as u32 >> old) & 1) << i);
+                }
+            }
+        } else {
+            d.child("groups", |groups| {
+                if let Some(source) = groups.source {
+                    if source.as_hash().is_none() {
+                        return Err("Expected named remap switches".into());
+                    }
+                    s.groups = device.behaviour.groups;
+                }
+                for (i, key) in device.remap_names.iter().enumerate() {
+                    if groups
+                        .source
+                        .is_some_and(|src| src[key.as_str()].is_badvalue())
+                    {
+                        continue;
+                    }
+                    let mut enabled = s.groups & (1 << i) != 0;
+                    groups.value(key, &mut enabled)?;
+                    s.groups = (s.groups & !(1 << i)) | (u32::from(enabled) << i);
+                }
+                Ok(())
+            })?;
+        }
         d.value("mask", &mut s.mask)?;
         d.value("hide", &mut s.hide)?;
         d.value("add_first", &mut s.add_first)?;
@@ -285,25 +335,35 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
     Ok(Yaml::Hash(doc.entries))
 }
 
+#[cfg(test)]
 pub fn export(c: &Config) -> String {
-    let value = profile(&mut c.clone(), None).unwrap();
+    export_for(c, Device::offline())
+}
+pub fn export_for(c: &Config, device: &Device) -> String {
+    let value = profile(&mut c.clone(), None, device).unwrap();
     let mut result = String::new();
     YamlEmitter::new(&mut result).dump(&value).unwrap();
     result.push_str("\n...\n");
     result
 }
+#[cfg(test)]
 pub fn import(content: &str) -> Result<Config> {
+    import_for(content, Device::offline())
+}
+pub fn import_for(content: &str, device: &Device) -> Result<Config> {
     let src = &crate::descriptor::document(content)?;
     if src["board"].as_str() != Some("drop-ctrl-v1")
-        || src["layout"] != LAYOUT_ID.yaml()
+        || ![isycat::persistence::LAYOUT, LAYOUT_ID, BEFORE_PIXELS]
+            .iter()
+            .any(|id| src["layout"] == id.yaml())
         || src["firmware"].as_str() != Some("isycat")
         || src["profile"].as_i64() != Some(1)
     {
         return Err("This profile is for a different board, layout, firmware or version.".into());
     }
     let mut c = Config::default();
-    let known = profile(&mut c, Some(src))?;
-    if &known != src {
+    let known = profile(&mut c, Some(src), device)?;
+    if !matches_profile(&known, src) {
         return Err("Unknown field in the profile.".into());
     }
     let bytes = c
@@ -312,9 +372,47 @@ pub fn import(content: &str) -> Result<Config> {
     Config::decode(&bytes).ok_or("Invalid parent, timing or lighting setting.".into())
 }
 
+// LinkedHashMap equality includes insertion order. YAML mapping order does
+// not identify a key, a remap switch, or any other profile field.
+fn matches_profile(a: &Yaml, b: &Yaml) -> bool {
+    match (a, b) {
+        (Yaml::Hash(a), Yaml::Hash(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|other| matches_profile(v, other)))
+        }
+        (Yaml::Array(a), Yaml::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| matches_profile(x, y))
+        }
+        _ => a == b,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn groups_follow_names_across_reordering_and_pixel_changes() {
+        let mut c = Config::default();
+        c.settings.groups = 2;
+        let mut text = export(&c);
+        assert!(text.contains("home_end: true"));
+        let mut device = Device::parse(&std::array::from_fn(|i| {
+            isycat::descriptor(i as u8).unwrap().to_string()
+        }))
+        .unwrap();
+        device.remap_names.swap(0, 1);
+        assert_eq!(import_for(&text, &device).unwrap().settings.groups, 1);
+        text = text.replace(
+            &format!("layout: {}", isycat::persistence::LAYOUT),
+            &format!("layout: {BEFORE_PIXELS}"),
+        );
+        let start = text.find("groups:").unwrap();
+        let end = text.find("  mask:").unwrap();
+        text.replace_range(start..end, "groups: 2\n");
+        assert_eq!(import_for(&text, &device).unwrap().settings.groups, 1);
+        assert!(import(&text.replace("groups: 2", "groups: 32")).is_err());
+    }
     #[test]
     fn profile_round_trip() {
         let mut c = Config::default();
