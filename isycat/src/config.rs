@@ -1,0 +1,314 @@
+use crate::{
+    Binding, DEFAULT, GAME, Map, SETTINGS, TIMING,
+    game_mode::GameMode,
+    lighting::{Light, Rgb},
+    typing::Timing,
+};
+use keyboard_core::engine::Settings;
+pub const SIZE: usize = 1952;
+pub const VERSION: u8 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Text {
+    bytes: [u8; 510],
+    a: u8,
+    b: u8,
+}
+impl Text {
+    pub const EMPTY: Self = Self {
+        bytes: [0; 510],
+        a: 0,
+        b: 0,
+    };
+    pub fn new(plain: &str, shift: &str) -> Option<Self> {
+        let mut t = Self::EMPTY;
+        t.a = plain.len().try_into().ok()?;
+        t.b = shift.len().try_into().ok()?;
+        t.bytes[..plain.len()].copy_from_slice(plain.as_bytes());
+        t.bytes[255..255 + shift.len()].copy_from_slice(shift.as_bytes());
+        Some(t)
+    }
+    pub fn plain(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.a as usize]).unwrap()
+    }
+    pub fn shift(&self) -> &str {
+        core::str::from_utf8(&self.bytes[255..255 + self.b as usize]).unwrap()
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub map: Map,
+    pub light: Light,
+    pub paint: [Option<Rgb>; 88],
+    pub settings: Settings,
+    pub timing: Timing,
+    pub game: GameMode,
+    pub extra_port: bool,
+    pub power_limit: bool,
+    pub nkro: bool,
+    pub texts: [Text; 16],
+}
+impl Default for Config {
+    fn default() -> Self {
+        let mut texts = [Text::EMPTY; 16];
+        for b in DEFAULT.keys.iter().flatten() {
+            if let Some(shift) = b.shift {
+                texts[(b.code - 0x7e10) as usize] =
+                    Text::new(b.name, if shift == b.name { "" } else { shift }).unwrap()
+            }
+        }
+        Self {
+            map: DEFAULT,
+            settings: SETTINGS,
+            timing: TIMING,
+            game: GAME,
+            light: Light {
+                scroll: Some([0, 255, 255]),
+                game: Some([85, 255, 255]),
+                ..Light::default()
+            },
+            paint: [None; 88],
+            extra_port: false,
+            power_limit: true,
+            nkro: false,
+            texts,
+        }
+    }
+}
+pub fn binding(code: u16) -> Binding {
+    DEFAULT
+        .keys
+        .iter()
+        .flatten()
+        .chain(crate::board::DEFAULT.keys.iter().flatten())
+        .find(|b| b.code == code)
+        .copied()
+        .unwrap_or(Binding {
+            code,
+            name: match code {
+                0x7e0b => "TapHold(2)",
+                0x7e0c => "TapHold(3)",
+                0x7e0d => "TapHold(4)",
+                0x7e10..=0x7e1f => "Text",
+                0x71 => "F22",
+                0x72 => "F23",
+                _ => "VIA",
+            },
+            shift: None,
+        })
+}
+
+struct Writer<'a> {
+    data: &'a mut [u8],
+    pos: usize,
+}
+impl Writer<'_> {
+    fn put(&mut self, bytes: &[u8]) {
+        let end = self.pos + bytes.len();
+        self.data[self.pos..end].copy_from_slice(bytes);
+        self.pos = end;
+    }
+    fn word(&mut self, n: u16) {
+        self.put(&n.to_le_bytes())
+    }
+    fn colour(&mut self, c: Option<Rgb>) {
+        self.put(&[u8::from(c.is_some())]);
+        self.put(&c.unwrap_or_default());
+    }
+}
+struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (part, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(part)
+    }
+    fn byte(&mut self) -> Option<u8> {
+        Some(self.bytes(1)?[0])
+    }
+    fn flag(&mut self) -> Option<bool> {
+        match self.byte()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+    fn word(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.bytes(2)?.try_into().ok()?))
+    }
+    fn rgb(&mut self) -> Option<Rgb> {
+        self.bytes(3)?.try_into().ok()
+    }
+    fn colour(&mut self) -> Option<Option<Rgb>> {
+        let enabled = self.flag()?;
+        let rgb = self.rgb()?;
+        Some(enabled.then_some(rgb))
+    }
+    fn text(&mut self) -> Option<&'a str> {
+        let n = self.byte()?;
+        core::str::from_utf8(self.bytes(n as usize)?).ok()
+    }
+}
+impl Config {
+    pub fn text_bytes(&self) -> usize {
+        self.texts.iter().map(|t| t.a as usize + t.b as usize).sum()
+    }
+    /// Persisted format and native snapshot share the same schema. The live game flag is separate.
+    pub fn encode(&self) -> Option<[u8; SIZE]> {
+        if self.text_bytes() > 480 {
+            return None;
+        }
+        let mut bytes = [0; SIZE];
+        let mut w = Writer {
+            data: &mut bytes,
+            pos: 0,
+        };
+        w.put(b"DK");
+        w.put(&[VERSION]);
+        for layer in self.map.layers {
+            w.put(&[layer.parent as u8, layer.fallback_mods]);
+        }
+        for b in self.map.keys.iter().flatten() {
+            w.word(b.code)
+        }
+        let s = self.settings;
+        w.put(&s.groups.to_le_bytes());
+        for n in [
+            s.debounce,
+            s.hold_ms,
+            s.dance_ms,
+            self.timing.key_ms,
+            self.timing.confirm_ms,
+            self.timing.restore_ms,
+        ] {
+            w.word(n.try_into().ok()?)
+        }
+        for (tap, hold) in s.tap_hold {
+            w.word(tap);
+            w.word(hold)
+        }
+        for c in s.dance {
+            w.word(c)
+        }
+        w.word(self.game.target);
+        let g = self.game;
+        let l = self.light;
+        w.put(&[s.mask, l.effect, l.speed, l.zone, l.under]);
+        for flag in [
+            s.interrupt_hold,
+            s.hide,
+            s.add_first,
+            self.extra_port,
+            self.power_limit,
+            self.nkro,
+            g.follow,
+            g.swap,
+            g.bypass,
+            g.led,
+            l.indicators_over_off,
+            l.show_paint,
+        ] {
+            w.put(&[flag as u8])
+        }
+        w.put(&l.hsv);
+        w.put(&l.under_hsv);
+        for c in [l.caps, l.scroll, l.game].into_iter().chain(self.paint) {
+            w.colour(c)
+        }
+        for text in &self.texts {
+            for s in [text.plain(), text.shift()] {
+                w.put(&[s.len() as u8]);
+                w.put(s.as_bytes())
+            }
+        }
+        Some(bytes)
+    }
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != SIZE {
+            return None;
+        }
+        let mut r = Reader(bytes);
+        if r.bytes(2)? != b"DK" || r.byte()? != VERSION {
+            return None;
+        }
+        let mut c = Self::default();
+        for i in 0..c.map.layers.len() {
+            let parent = r.byte()? as usize;
+            if (i == 0 && parent != 0) || (i != 0 && !c.map.set_parent(i, parent)) {
+                return None;
+            }
+            c.map.layers[i].fallback_mods = r.byte()?;
+        }
+        for b in c.map.keys.iter_mut().flatten() {
+            *b = binding(r.word()?);
+        }
+        let s = &mut c.settings;
+        s.groups = u32::from_le_bytes(r.bytes(4)?.try_into().ok()?);
+        s.debounce = r.word()?.into();
+        s.hold_ms = r.word()?.into();
+        s.dance_ms = r.word()?.into();
+        c.timing.key_ms = r.word()?.into();
+        c.timing.confirm_ms = r.word()?.into();
+        c.timing.restore_ms = r.word()?.into();
+        if s.debounce > 100
+            || !(50..=2550).contains(&s.hold_ms)
+            || !(100..=2550).contains(&s.dance_ms)
+        {
+            return None;
+        }
+        for slot in &mut s.tap_hold {
+            *slot = (r.word()?, r.word()?)
+        }
+        s.dance = [r.word()?, r.word()?];
+        c.game.target = r.word()?;
+        s.mask = r.byte()?;
+        let l = &mut c.light;
+        l.effect = r.byte()?;
+        l.speed = r.byte()?;
+        l.zone = r.byte()?;
+        l.under = r.byte()?;
+        if l.effect >= 10 || l.zone >= 4 || l.under >= 5 {
+            return None;
+        }
+        s.interrupt_hold = r.flag()?;
+        s.hide = r.flag()?;
+        s.add_first = r.flag()?;
+        c.extra_port = r.flag()?;
+        c.power_limit = r.flag()?;
+        c.nkro = r.flag()?;
+        c.game.follow = r.flag()?;
+        c.game.swap = r.flag()?;
+        c.game.bypass = r.flag()?;
+        c.game.led = r.flag()?;
+        l.indicators_over_off = r.flag()?;
+        l.show_paint = r.flag()?;
+        l.hsv = r.rgb()?;
+        l.under_hsv = r.rgb()?;
+        l.caps = r.colour()?;
+        l.scroll = r.colour()?;
+        l.game = r.colour()?;
+        for p in &mut c.paint {
+            *p = r.colour()?
+        }
+        for t in &mut c.texts {
+            *t = Text::new(r.text()?, r.text()?)?
+        }
+        if c.text_bytes() > 480 {
+            return None;
+        }
+        Some(c)
+    }
+}
+#[test]
+fn round_trip() {
+    let mut c = Config::default();
+    c.map.set_parent(4, 2);
+    c.paint[10] = Some([2, 44, 55]);
+    c.texts[6] = Text::new("Hej!", "HEY").unwrap();
+    let b = c.encode().unwrap();
+    assert_eq!(Config::decode(&b), Some(c));
+    assert!(Config::decode(&b[..100]).is_none());
+    let mut b = b;
+    b[5] = 1;
+    assert!(Config::decode(&b).is_none());
+}
