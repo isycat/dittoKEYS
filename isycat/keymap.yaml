@@ -9,6 +9,23 @@
 # `keys:` is either rows (physical rows in hardware_layout.yaml, left to right)
 # or a map of hardware_layout.yaml key ids. Unlisted keys are transparent.
 ---
+# Preserve custom key slots from the v12 VIA map. Null slots remain reserved.
+custom_keycodes:
+  - Custom(usb_extra_port)
+  - Custom(usb_power_limit)
+  - DebugToggle
+  - null
+  - null
+  - null
+  - Hold(500ms, Bootloader)
+  - TapDance(pause)
+  - null
+  - null
+  - TapHold(1)
+  - TapHold(2)
+  - TapHold(3)
+  - TapHold(4)
+  - Custom(game_toggle)
 layers:
   base:
     keys:

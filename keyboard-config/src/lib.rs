@@ -34,6 +34,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         string(&board["name"]),
         keys.len()
     );
+    let mut widths = vec![1.0; count];
     let mut positions = Vec::new();
     let mut ids = std::collections::BTreeMap::new();
     let mut used = vec![false; count];
@@ -51,11 +52,19 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         } else {
             number(&key["w"])
         };
+        widths[i] = w;
         positions.push((y, x, i));
         out += &format!("keyboard_core::Key{{id:{id:?},index:{i},x:{x:?},y:{y:?},width:{w:?}}},");
     }
     positions.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let map = parse(map);
+    let custom: Vec<_> = map["custom_keycodes"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .map(|v| if v.is_null() { "" } else { string(v) })
+        .collect();
+    assert!(custom.len() <= 16, "too many legacy keycodes");
     let layers = map["layers"].as_hash().unwrap();
     let names: Vec<_> = layers.keys().map(string).collect();
     assert_eq!(names.first(), Some(&"base"));
@@ -144,7 +153,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
                     {
                         0x5220 + layer_id(n) as u16
                     } else {
-                        keycode(label)
+                        keycode(label, &custom)
                     };
                     (label, code, None)
                 }
@@ -154,6 +163,10 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         }
         out += "],";
     }
+    #[cfg(feature = "via")]
+    if env::var_os("CARGO_FEATURE_VIA").is_some() {
+        via::export(&board, &positions, &widths, &texts, &custom, rows, cols);
+    }
     out += "]};";
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("map.rs"),
@@ -162,7 +175,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
     .unwrap();
 }
 
-fn keycode(name: &str) -> u16 {
+fn keycode(name: &str, custom: &[&str]) -> u16 {
     for (start, list) in [
         (0, "None Transparent"),
         (
@@ -190,13 +203,15 @@ fn keycode(name: &str) -> u16 {
         "Ctrl+Keypad5" => 0x15d,
         "Bootloader" => 0x7c00,
         "NkroToggle" => 0x7013,
-        "Custom(usb_extra_port)" => 0x7e00,
-        "Custom(usb_power_limit)" => 0x7e01,
-        "DebugToggle" => 0x7e02,
-        "Hold(500ms, Bootloader)" => 0x7e06,
-        "TapDance(pause)" => 0x7e07,
-        "TapHold(1)" => 0x7e0a,
-        "Custom(game_toggle)" => 0x7e0e,
-        _ => panic!("unknown action {name}"),
+        _ => {
+            0x7e00
+                + custom
+                    .iter()
+                    .position(|&s| !s.is_empty() && s == name)
+                    .unwrap_or_else(|| panic!("unknown action {name}")) as u16
+        }
     }
 }
+
+#[cfg(feature = "via")]
+mod via;
