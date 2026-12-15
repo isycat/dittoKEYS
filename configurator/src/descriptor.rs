@@ -116,6 +116,7 @@ pub struct Defaults {
     pub methods: Vec<String>,
     pub hsv: Rgb,
     pub speed: u8,
+    pub fps: u8,
     pub effect: u8,
     pub under_name: String,
     pub under: u8,
@@ -172,7 +173,7 @@ fn under(v: &Yaml) -> Option<u8> {
         .map(|n| n as u8)
 }
 impl Defaults {
-    fn parse(board: &Yaml, personal: &Yaml) -> Self {
+    fn parse(board: &Yaml, personal: &Yaml, leds: &Yaml) -> Self {
         let text = &personal["type_text"];
         let host = title_or(&text["host"], "windows");
         let params = &text[host.as_str()];
@@ -242,6 +243,7 @@ impl Defaults {
             timing,
             effect,
             speed: byte(&defaults["speed"], base.speed),
+            fps: byte(&leds["fps"], isycat::board::LED_FPS).clamp(10, 90),
             hsv: hsv(&defaults["color"], &defaults["brightness"], base.hsv),
             under_name: title_or(&choices["label"], "Underglow"),
             under: under(&choices["default"]).unwrap_or(base.under),
@@ -339,7 +341,7 @@ impl Device {
         }
         let usb = &board["usb"];
         Ok(Self {
-            defaults: Defaults::parse(&features, &personal),
+            defaults: Defaults::parse(&features, &personal, &board["leds"]),
             id: label(&board["id"], "board ID")?,
             name: label(&board["name"], "name")?,
             chip: label(&board["chip"], "chip")?,
@@ -371,12 +373,14 @@ mod tests {
     #[test]
     fn defaults_come_from_both_feature_documents() {
         let mut docs = docs();
+        docs[0] = docs[0].replace("fps: 90", "fps: 55");
         docs[3] = docs[3].replace("speed: 128", "speed: 17");
         docs[4] = docs[4]
             .replace("key_delay: 5ms", "key_delay: 12ms")
             .replace("170, s: 255", "42, s: 255");
         let d = Device::parse(&docs).unwrap();
         assert_eq!(d.defaults.speed, 17);
+        assert_eq!(d.defaults.fps, 55);
         assert_eq!(d.defaults.timing.key_ms, 12);
         assert_eq!(d.defaults.under_hsv, [42, 255, 128]);
         assert_eq!(d.defaults.locks[1].key, key("scrl"));

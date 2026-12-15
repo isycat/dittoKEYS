@@ -200,6 +200,13 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
         let l = &mut c.light;
         d.value("effect", &mut l.effect)?;
         d.value("speed", &mut l.speed)?;
+        // Version 1 profiles saved before the refresh slider used the board rate.
+        if !d.source.is_some_and(|s| s["fps"].is_badvalue()) {
+            d.value("fps", &mut c.fps)?;
+            if !(10..=90).contains(&c.fps) {
+                return Err("LED refresh must be 10 to 90 fps.".into());
+            }
+        }
         d.value("zone", &mut l.zone)?;
         d.value("hsv", &mut l.hsv)?;
         d.value("underglow", &mut l.under)?;
@@ -286,6 +293,7 @@ mod tests {
         c.paint_slots[26] = 2;
         c.paint[10] = Some([7, 9, 13]);
         c.timing.key_ms = 17;
+        c.fps = 52;
         c.settings.altgr_enabled = false;
         c.settings.plain_ralt = false;
         c.settings.altgr_extra = false;
@@ -293,6 +301,17 @@ mod tests {
         let s = export(&c);
         assert!(s.ends_with("...\n"));
         assert_eq!(import(&s).unwrap(), c)
+    }
+    #[test]
+    fn profile_legacy_refresh_and_bounds() {
+        let c = Config::default();
+        let s = export(&c);
+        let field = format!("fps: {}", c.fps);
+        assert!(s.contains(&field));
+        assert_eq!(import(&s.replace(&field, "")).unwrap().fps, c.fps);
+        for invalid in [0, 9, 91] {
+            assert!(import(&s.replace(&field, &format!("fps: {invalid}"))).is_err());
+        }
     }
     #[test]
     fn reject_other_board_cycles_unknown_fields_and_aliases() {
