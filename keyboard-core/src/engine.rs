@@ -28,6 +28,27 @@ pub struct Settings {
     pub hide: bool,
     pub add_first: bool,
 }
+impl Settings {
+    pub fn resolve<const L: usize, const N: usize>(
+        &self,
+        map: &Keymap<L, N>,
+        layer: usize,
+        key: usize,
+    ) -> Option<crate::Resolved> {
+        let mut action = map.resolve(layer, key)?;
+        if action.source == 1
+            && (0x7e10..=0x7e1f).contains(&action.binding.code)
+            && (!self.altgr_enabled
+                || (!self.altgr_extra && self.extra_keys.contains(&map.keys[0][key].code)))
+        {
+            let parent = map.resolve(map.layers[1].parent, key)?;
+            action.binding = parent.binding;
+            action.source = parent.source;
+            action.mods |= map.layers[1].fallback_mods | parent.mods;
+        }
+        Some(action)
+    }
+}
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Report {
     pub mods: u8,
@@ -253,21 +274,9 @@ impl<const N: usize> Engine<N> {
             return;
         }
         self.altgr_tap = None;
-        let Some(mut action) = map.resolve(self.layer, i) else {
+        let Some(action) = self.settings.resolve(map, self.layer, i) else {
             return;
         };
-        if action.source == 1
-            && (0x7e10..=0x7e1f).contains(&action.binding.code)
-            && (!self.settings.altgr_enabled
-                || (!self.settings.altgr_extra
-                    && self.settings.extra_keys.contains(&map.keys[0][i].code)))
-        {
-            let Some(parent) = map.resolve(map.layers[1].parent, i) else {
-                return;
-            };
-            action.binding = parent.binding;
-            action.mods |= map.layers[1].fallback_mods | parent.mods;
-        }
         let Binding { mut code, .. } = action.binding;
         if L > 1
             && (code == 0x7e08

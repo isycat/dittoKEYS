@@ -45,6 +45,8 @@ fn main() -> ! {
     let mut engine = Engine::new(config.settings);
     let mut queue = [Event::Hid(Report::default()); 64];
     let mut typing = isycat::typing::Typing::new(config.timing);
+    let mut player = keyboard_core::macros::Player::default();
+    let mut resume = None;
     let mut game = config.game;
     let mut locks = 0;
     let mut toggle_num = false;
@@ -82,6 +84,8 @@ fn main() -> ! {
             session = Session::default();
             locks = 0;
             typing = isycat::typing::Typing::new(config.timing);
+            player = Default::default();
+            resume = None;
             toggle_num = false;
         }
         raw.service(|p| {
@@ -119,7 +123,7 @@ fn main() -> ! {
                 hw.leds.limit = config.power_limit;
             }
         });
-        if last == Report::default() && len == 0 && !typing.busy() {
+        if last == Report::default() && len == 0 && !typing.busy() && resume.is_none() {
             use_nkro = config.nkro && !keyboard.boot_protocol()
         }
         if let Some(bits) = keyboard.lights.take().or(nkro.lights.take()) {
@@ -137,6 +141,7 @@ fn main() -> ! {
                 && last == Report::default()
                 && len == 0
                 && !typing.busy()
+                && resume.is_none()
             {
                 dirty = None;
                 if let Some(bytes) = config.encode() {
@@ -176,7 +181,10 @@ fn main() -> ! {
             }
             let mods = engine.report().mods;
             engine.scan_micros(&config.map, &rows, COLS, now, micros, |event| match event {
-                event @ (Event::Hid(_) | Event::Text(..) | Event::TapDelay) => {
+                event @ (Event::Hid(_)
+                | Event::Text(..)
+                | Event::TapDelay
+                | Event::Action(0x7700..=0x7707)) => {
                     // When a burst exceeds capacity, retain the final key state.
                     if len == queue.len() && !matches!(event, Event::Hid(_)) {
                         return;
@@ -222,6 +230,7 @@ fn main() -> ! {
                 }
             }
         }
+        let before = last;
         let mut send = |r: Report| {
             if r.consumer != last.consumer && consumer.report(now, &r.consumer.to_le_bytes()) {
                 last.consumer = r.consumer
@@ -242,11 +251,26 @@ fn main() -> ! {
             }
             last == r
         };
-        if typing.busy() || len == 0 {
+        if player.busy() {
+            player.poll(now, config.timing.key_ms, &mut send);
+        } else if let Some(report) = resume {
+            if send(report) {
+                resume = None;
+            }
+        } else if typing.busy() || len == 0 {
             typing.poll(now, locks, engine.report(), &mut send);
         }
-        if !typing.busy() && len > 0 {
+        if !typing.busy() && resume.is_none() && len > 0 {
             let done = match queue[head] {
+                Event::Action(code @ 0x7700..=0x7707) => {
+                    if send(Report::default()) {
+                        resume = Some(before);
+                        player.start(&config.macros, usize::from(code - 0x7700));
+                        true
+                    } else {
+                        false
+                    }
+                }
                 Event::Text(slot, shift) => {
                     let t = &config.texts[slot];
                     let text = if shift && !t.shift().is_empty() {
@@ -286,7 +310,12 @@ fn main() -> ! {
             }
             consumer.repeat_if_due(now);
         }
-        if toggle_num && len == 0 && !typing.busy() && engine.report() == Report::default() {
+        if toggle_num
+            && len == 0
+            && !typing.busy()
+            && resume.is_none()
+            && engine.report() == Report::default()
+        {
             let mut r = Report::default();
             r.add(0x53);
             queue[head] = Event::Hid(r);

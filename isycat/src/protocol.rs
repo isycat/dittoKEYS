@@ -14,21 +14,26 @@ pub const fn digest(bytes: &[u8]) -> u32 {
 }
 #[cfg(feature = "native")]
 pub const LAYOUT_ID: u32 = digest(crate::board::LAYOUT.as_bytes());
-#[derive(Default)]
-#[cfg(not(feature = "native"))]
-pub struct Session;
-#[cfg(feature = "native")]
 pub struct Session {
+    #[cfg(feature = "via")]
+    upload: crate::via_macros::Upload,
+    #[cfg(feature = "native")]
     bytes: [u8; SIZE],
+    #[cfg(feature = "native")]
     next: usize,
+    #[cfg(feature = "native")]
     snapshot: u8,
 }
-#[cfg(feature = "native")]
 impl Default for Session {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "via")]
+            upload: Default::default(),
+            #[cfg(feature = "native")]
             bytes: [0; SIZE],
+            #[cfg(feature = "native")]
             next: 0,
+            #[cfg(feature = "native")]
             snapshot: 0,
         }
     }
@@ -62,6 +67,7 @@ impl Session {
                 p[18..20].copy_from_slice(&(SIZE as u16).to_le_bytes());
                 p[20..24].copy_from_slice(&LAYOUT_ID.to_le_bytes());
                 p[24..28].copy_from_slice(&status.uptime.to_le_bytes());
+                p[28] = 3; // Macro extension and optional compare-before-commit
                 if p[0] == 0xd0 {
                     self.next = 0;
                     self.snapshot = 0;
@@ -69,6 +75,8 @@ impl Session {
                 return false;
             }
             0xd2 => {
+                #[cfg(feature = "via")]
+                self.upload.cancel();
                 self.next = 0;
                 self.snapshot = 0;
                 if p[1] == 0 {
@@ -113,6 +121,14 @@ impl Session {
                     && p[5] <= 2
                     && p[1..5] == digest(&self.bytes).to_le_bytes();
                 self.snapshot = 0;
+                if valid
+                    && p[6] == 1
+                    && c.encode()
+                        .is_none_or(|current| digest(&current).to_le_bytes() != p[7..11])
+                {
+                    p[0] = 0xfd;
+                    return false;
+                }
                 if valid && let Some(mut candidate) = Config::decode(&self.bytes) {
                     candidate.game.active = match p[5] {
                         1 | 2 if !candidate.game.follow => p[5] == 2,
@@ -132,6 +148,14 @@ impl Session {
         }
         #[cfg(not(feature = "native"))]
         let _ = (&status, &mut persist);
+        #[cfg(feature = "via")]
+        if matches!(p[0], 0x0c..=0x10) {
+            #[cfg(feature = "native")]
+            if matches!(p[0], 0x0f | 0x10) {
+                self.snapshot = 0;
+            }
+            return self.upload.handle(c, p);
+        }
         #[cfg(feature = "via")]
         if p[0] == 2 {
             match p[1] {

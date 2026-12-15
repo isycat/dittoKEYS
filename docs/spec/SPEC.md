@@ -78,7 +78,11 @@ OPEN: exact YAML schema names (mockup is a sketch), how macros parse YAML (proc 
 - Mockup layers: Base, AltGr, Fn, Layer 2, Layer 3.
 
 ### Actions (all assignable per key per layer)
-Basic HID keys with modifiers (`Ctrl+Home`), consumer keys, layer (momentary/toggle), transparent, none, type text, tap dance, tap/hold, hold-for-duration (`Hold(500ms, Bootloader)`), bootloader, NKRO toggle, debug toggle, lighting keys (effect next/prev, hue/sat/brightness/speed up/down, next zone), custom keys declared in YAML and implemented in Rust. Macros (sequences): required by core, design OPEN.
+Basic HID keys with modifiers (`Ctrl+Home`), consumer keys, layer (momentary/toggle/switch), transparent, none, type text, tap dance, tap/hold, hold-for-duration (`Hold(500ms, Bootloader)`), bootloader, NKRO toggle, debug toggle, lighting keys (effect next/prev, hue/sat/brightness/speed up/down, next zone), custom keys declared in YAML and implemented in Rust.
+
+### Macros
+
+The CTRL supports eight key sequences on VIA keycodes `0x7700` through `0x7707`. Each sequence combines plain US ASCII, tap, down, up and delay steps. Playback yields to scanning and waits for HID acceptance. It ends with a release and restores held keys. Native and VIA share the same NUL-separated macro buffer. The editor and firmware share a 488-byte budget for UTF-8 text and encoded macros, with a maximum of 480 bytes per group and eight required macro terminators. A VIA write with a nonzero final-byte marker stays staged until the client clears the marker.
 
 ### Type text (DECIDED)
 - Generic action: any text the user pastes (one character, a word, `¯\_(ツ)_/¯`), optional separate text with Shift held.
@@ -128,10 +132,10 @@ The CTRL uses 32-byte reports on usage page `0xff60`, usage `0x61`. Each command
 | D1 | Read a YAML document. Byte 1 selects board, layout, default keymap, board features or personal features (0–4). Bytes 2–3 give a big-endian byte offset. Byte 4 returns the length of the following data (0–27) or 255 on error. Concatenate bytes before decoding UTF-8. |
 | D2 | Begin an immutable read (byte 1 = 0, reply digest at 2–5) or a staged write (byte 1 = 1, signature at 2–13). |
 | D3 / D4 | Read or write 1–28 bytes at a time. Bytes 1–2 hold the little-endian offset, byte 3 gives the size. Chunks must be consecutive from offset zero. |
-| D5 | Commit a complete upload. Bytes 1–4 carry its little-endian digest. Byte 5 keeps the live Game mode state (0), disables it (1) or enables it (2) when Num Lock tracking is off. Validate and persist before activation. Read back the entire snapshot to verify. |
+| D5 | Commit a complete upload. Bytes 1–4 carry its little-endian digest. Byte 5 keeps the live Game mode state (0), disables it (1) or enables it (2) when Num Lock tracking is off. The app sets byte 6 to 1 and includes the digest of the last read at bytes 7–10. If settings have changed since that read, return FD without saving. Validate and persist before activation. Read back the entire snapshot to verify. |
 | D6 | Return the D0 status fields without disturbing transfers. |
 
-Digests use 32-bit FNV-1a. They detect transfer errors and incompatible layout data. They provide no authentication. The CTRL v1 snapshot is 1,952 bytes. The current editor requires a matching layout digest and schema before sending edits. The packed snapshot still needs named setting migration for cross-schema upgrades.
+D0 and D6 byte 28 advertises macros (bit 0) and compare-before-commit (bit 1). Digests use 32-bit FNV-1a. They detect transfer errors and incompatible layout data. They provide no authentication. The CTRL v1 snapshot is 1,952 bytes. The current editor requires both capabilities, a matching layout digest and schema before sending edits. The packed snapshot still needs named setting migration for cross-schema upgrades.
 
 ## 6. Acceptance: owner's Drop CTRL v1 (first target)
 
@@ -225,7 +229,6 @@ Keep the architecture open for an **optional** per-board custom UI component for
 
 - Embedded runtime model (async or not), exact trait set and signatures.
 - Migration between native settings schemas.
-- Macro (key sequence) design.
 - macOS/Linux type-text methods.
 - Desktop USB/HID libraries; WebHID vs WebUSB per feature.
 - VM technology and image for desktop builds; how the fallback emulator is bundled.
