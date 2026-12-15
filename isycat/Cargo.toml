@@ -16,3 +16,7 @@ drop-ctrl-v1 = { path = "../drop-ctrl-v1" }
 [build-dependencies]
 keyboard-config = { path = "../keyboard-config", version = "0.1.0" }
 drop-ctrl-v1 = { path = "../drop-ctrl-v1" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+# The entry point macro sets the Cortex-M reset handler.
+cortex-m-rt = "0.7"

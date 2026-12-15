@@ -2140,6 +2140,7 @@ dependencies = [
 name = "isycat"
 version = "0.1.0"
 dependencies = [
+ "cortex-m-rt",
  "drop-ctrl-v1",
  "keyboard-config",
  "keyboard-core",

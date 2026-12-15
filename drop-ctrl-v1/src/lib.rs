@@ -3,3 +3,7 @@ pub const BOARD: &str = include_str!("../board.yaml");
 pub const LAYOUT: &str = include_str!("../hardware_layout.yaml");
 include!(concat!(env!("OUT_DIR"), "/map.rs"));
 pub const FEATURES: &str = include_str!("../features.yaml");
+#[cfg(target_os = "none")]
+pub use samd51j18a as mcu;
+#[cfg(target_os = "none")]
+pub mod hardware;

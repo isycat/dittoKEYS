@@ -13,8 +13,12 @@ struct Trace {
 }
 fn main() {
     let path = env::args_os().nth(1).expect("path to application .bin");
-    let image = fs::read(path).unwrap();
-    samd51j18a::check_image(&image, 0x4000, 0x40000).expect("invalid CTRL application");
+    let file = fs::read(path).unwrap();
+    let elf = file.starts_with(b"\x7fELF");
+    let image = if elf { load_elf(&file) } else { file };
+    println!("{} application bytes", image.len());
+    samd51j18a::check_image(&image, 0x4000, if elf { 0x3c000 } else { 0x40000 })
+        .expect("invalid CTRL application");
     let word = |i: usize| u32::from_le_bytes(image[i..i + 4].try_into().unwrap()) as u64;
     let v12 = image.get(0x6784..0x6790)
         == Some(&[1, 0x4b, 0xd3, 0xe9, 0, 1, 0x70, 0x47, 0xb0, 0x29, 0, 0x20]);
@@ -100,6 +104,10 @@ fn main() {
                 }
             }
             if kind == MemType::READ {
+                if address == 0xe0001004 {
+                    let ticks = cpu.get_data().count as u32 * 120;
+                    cpu.mem_write(address, &ticks.to_le_bytes()).unwrap();
+                }
                 let v = match address {
                     0x43001c2e => Some(1u16),
                     0x43001c40 => Some(match cpu.mem_read_as_vec(0x43001c04, 1).unwrap()[0] & 31 {
@@ -124,7 +132,7 @@ fn main() {
             }
             let pc = cpu.reg_read(Reg::PC).unwrap();
             let data = cpu.get_data_mut();
-            if address == 0x41008088 && kind == MemType::WRITE && value == 16 {
+            if address == 0x41008094 && kind == MemType::WRITE && value == 16 {
                 data.scans.push(data.count);
             }
             let item = (pc, address, value, kind == MemType::WRITE);
@@ -139,7 +147,7 @@ fn main() {
     )
     .unwrap();
     let result = cpu.emu_start(word(4), 0, 5_000_000, 2_000_000);
-    if v12 {
+    if v12 || elf {
         let hub = usb2422::Config {
             ids: [0x04d8, 0xeec5, 0x0101],
             strings: ["Massdrop Inc.", "Massdrop Hub", "Unavailable"],
@@ -163,6 +171,7 @@ fn main() {
         .windows(2)
         .map(|p| p[1] - p[0])
         .collect();
+    assert!(!scans.is_empty(), "no complete scan");
     if !scans.is_empty() {
         scans.sort_unstable();
         println!(
@@ -186,4 +195,27 @@ fn main() {
     if result.is_err() {
         std::process::exit(1)
     }
+}
+
+/// Collect initialized flash segments only. An ELF file may contain debug and symbol data.
+fn load_elf(data: &[u8]) -> Vec<u8> {
+    let u32at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap()) as usize;
+    let u16at = |i: usize| u16::from_le_bytes(data[i..i + 2].try_into().unwrap()) as usize;
+    assert_eq!(&data[4..6], &[1, 1]);
+    assert_eq!(u16at(18), 40);
+    let mut result = vec![];
+    for i in 0..u16at(44) {
+        let ph = u32at(28) + i * u16at(42);
+        let size = u32at(ph + 16);
+        if u32at(ph) != 1 || size == 0 {
+            continue;
+        }
+        let offset = u32at(ph + 4);
+        let address = u32at(ph + 12);
+        assert!(address >= 0x4000 && address + size <= 0x3c000);
+        let dest = address - 0x4000;
+        result.resize(result.len().max(dest + size), 255);
+        result[dest..dest + size].copy_from_slice(&data[offset..offset + size]);
+    }
+    result
 }
