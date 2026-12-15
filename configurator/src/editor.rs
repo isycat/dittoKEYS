@@ -79,6 +79,7 @@ pub enum Page {
     Lighting,
     Game,
     Device,
+    Update,
     Macros,
     Layout,
     #[cfg(not(target_family = "wasm"))]
@@ -98,9 +99,9 @@ pub struct Editor {
     adjusting: Option<Arc<()>>,
     redo: Vec<Arc<Config>>,
     pub key: usize,
-    pub zoom: usize,
     pub layer: usize,
     pub page: Page,
+    pub behaviour: u8,
     pub target: Target,
     pub query: String,
     pub category: usize,
@@ -147,16 +148,16 @@ impl Default for Editor {
                 [compost_ui::PxRect::ZERO; isycat::ROWS * isycat::COLS],
             )),
             drop_target: None,
-            zoom: 0,
             drag: None,
             saved: config.clone(),
             config,
             undo: vec![],
             adjusting: None,
             redo: vec![],
-            key: KEYS.iter().find(|k| k.id == "a").unwrap().index,
+            key: KEYS.iter().find(|k| k.id == "paus").unwrap().index,
             layer: 0,
             page: Page::Keymap,
+            behaviour: 0,
             target: Target::Key,
             query: String::new(),
             category: 0,
@@ -339,6 +340,14 @@ impl Editor {
             self.painting = false
         }
         self.status.clear();
+    }
+
+    pub fn game_active(&self) -> bool {
+        if self.config.game.follow && !self.connected {
+            self.locks & 1 != 0
+        } else {
+            self.config.game.active
+        }
     }
     pub fn pick(&mut self, target: Target) {
         self.navigate(Page::Keymap);
@@ -561,12 +570,14 @@ mod tests {
     #[test]
     fn edit_history_and_branch() {
         let mut e = Editor::default();
+        let pause = KEYS.iter().find(|k| k.id == "paus").unwrap().index;
+        assert_eq!(e.key, pause);
         e.assign(22);
         assert!(e.changed());
         e.history(true);
         assert!(!e.changed());
         e.history(false);
-        assert_eq!(e.config.map.keys[0][25].code, 22);
+        assert_eq!(e.config.map.keys[0][pause].code, 22);
         e.history(true);
         e.assign(23);
         assert!(!e.has(false))
@@ -574,6 +585,7 @@ mod tests {
     #[test]
     fn assign_text_is_one_undo() {
         let mut e = Editor::default();
+        e.select(KEYS.iter().find(|k| k.id == "a").unwrap().index);
         e.load_text(15);
         e.draft = "Älg".into();
         e.save_text(true);

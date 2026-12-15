@@ -1,0 +1,109 @@
+use super::*;
+use compost_ui::{
+    MOUSE_POINTER_ID, PressKeyEventType, PxPosition,
+    headless::{HeadlessConfig, write_png_file},
+};
+
+#[compost]
+fn preview() {
+    let ui = remember(|| {
+        let mut e = Editor::default();
+        e.navigate(Page::Behaviour);
+        e
+    });
+    material_theme()
+        .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+        .child(move || {
+            surface()
+                .modifier(Modifier::new().fill_max_size())
+                .style(fill(BG))
+                .child(move || {
+                    column()
+                        .modifier(Modifier::new().padding_all(Dp(12.)))
+                        .item_spacing(Dp(12.))
+                        .children(move || {
+                            let page = ui.with(|s| s.page);
+                            chip("Lighting", page == Page::Lighting, move || {
+                                ui.with_mut(|s| s.navigate(Page::Lighting))
+                            });
+                            compost_ui::key(page as usize, || {
+                                toolbar(ui, page, 1080.);
+                                show(ui, page, 1080.);
+                            });
+                        });
+                });
+        });
+}
+
+#[test]
+#[ignore = "Requires a graphics adapter"]
+fn interactions() {
+    let (width, height) = (1104, 1000);
+    let mut renderer = EntryPoint::new(preview)
+        .package(ComponentsPackage)
+        .into_headless(HeadlessConfig {
+            width,
+            height,
+            ..Default::default()
+        })
+        .unwrap();
+    renderer.render_frames(3);
+    for (page, action, expected, clicks, frames) in [
+        ("remaps", "", "PC receives", 0, 0),
+        ("dance", "Pause tap dance", "Tap once or twice", 1, 1),
+        ("double", "Tap once or twice", "Double tap", 2, 1),
+        ("hold", "Tap/Hold keys", "Press and hold", 1, 1),
+        ("held", "Press and hold", "Hold   ·", 1, 16),
+        ("effects", "Lighting", "Breathing", 1, 1),
+        ("hue", "Hue", "Preview with Scroll Lock on", 1, 1),
+        ("reactive", "Reactive", "Click the keyboard", 1, 1),
+        ("paint", "Paint keys", "Colour 1", 1, 1),
+        ("brush", "Colour 3", "Colour 3  ·", 1, 1),
+        ("erase", "Erase", "Clear all paint", 1, 1),
+        ("end", "Done", "Breathing", 1, 1),
+    ] {
+        for _ in 0..clicks {
+            let rect = renderer
+                .inspect_components()
+                .matching_label(action)
+                .filter_map(|n| n.bounds())
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap_or_else(|| panic!("missing {action}"));
+            let p = PxPosition::from_f32_xy(rect.x + rect.width / 2., rect.y + rect.height / 2.);
+            renderer.pointer_move(MOUSE_POINTER_ID, p);
+            renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+            renderer.render_frames(frames);
+            renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+            renderer.render_frames(2);
+        }
+        let pixels = renderer.read_pixels().unwrap();
+        write_png_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../target/panels-{page}.png")),
+            width,
+            height,
+            &pixels,
+        )
+        .unwrap();
+        if page == "hue" {
+            assert!(
+                renderer
+                    .inspect_components()
+                    .nodes()
+                    .iter()
+                    .filter_map(|n| n.semantics()?.label.as_deref())
+                    .any(|s| s == "128"),
+                "expected a half-scale hue after clicking the centre"
+            );
+        }
+        assert!(
+            renderer
+                .inspect_components()
+                .nodes()
+                .iter()
+                .filter_map(|n| n.semantics()?.label.as_deref())
+                .any(|s| s.contains(expected)),
+            "missing {expected} on {page}"
+        );
+    }
+}

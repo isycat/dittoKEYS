@@ -1,0 +1,316 @@
+use super::*;
+const SECONDARY: u32 = 0x37364b;
+const ON_SECONDARY: u32 = 0xe4ddff;
+fn locks(ui: Ui) {
+    let e = ui.get();
+    row()
+        .item_spacing(Dp(4.))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            for (index, label, asset) in [
+                (0, "Num", round::DIALPAD_SVG),
+                (1, "Caps", round::KEYBOARD_CAPSLOCK_SVG),
+                if e.locks & 4 != 0 {
+                    (2, "Mic muted", round::MIC_OFF_SVG)
+                } else {
+                    (2, "Scroll", round::LOCK_SVG)
+                },
+            ] {
+                let on = e.locks & (1 << index) != 0;
+                let (bg, ink) = match (on, index) {
+                    (true, 2) => (0x5c1a24, 0xffd9de),
+                    (true, _) => (SECONDARY, ON_SECONDARY),
+                    _ => (HIGH, MUTED),
+                };
+                surface()
+                    .style(fill(bg))
+                    .shape(rounded(18.))
+                    .modifier(Modifier::new().height(Dp(36.)))
+                    .accessibility_label(format!("{label} {}", if on { "on" } else { "off" }))
+                    .content_alignment(Alignment::Center)
+                    .on_click(move || {
+                        ui.with_mut(|s| {
+                            if !s.connected && !s.busy {
+                                s.locks ^= 1 << index;
+                            }
+                        })
+                    })
+                    .child(move || {
+                        row()
+                            .modifier(Modifier::new().padding_symmetric(Dp(10.), Dp(0.)))
+                            .item_spacing(Dp(4.))
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children(move || {
+                                symbol(asset, ink, 18.);
+                                weighted(label, 13., ink, 600);
+                            })
+                    });
+            }
+        });
+}
+fn device(ui: Ui, small: bool) {
+    let e = ui.get();
+    let name = e
+        .device
+        .as_ref()
+        .map_or_else(|| isycat::NAME.to_string(), |d| d.name.clone());
+    surface()
+        .shape(rounded(24.))
+        .style(fill(HIGH))
+        .child(move || {
+            let name = name.clone();
+            let connected = e.connected;
+            column()
+                .item_spacing(Dp(6.))
+                .modifier(Modifier::new().padding_symmetric(Dp(8.), Dp(6.)))
+                .children(move || {
+                    let name = name.clone();
+                    row()
+                        .item_spacing(Dp(10.))
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .children(move || {
+                            surface()
+                                .modifier(size(36., 36.))
+                                .shape(rounded(18.))
+                                .style(fill(ACCENT_BG))
+                                .content_alignment(Alignment::Center)
+                                .accessibility_label("Device settings")
+                                .on_click(move || ui.with_mut(|s| s.navigate(Page::Device)))
+                                .child(|| symbol(round::KEYBOARD_ALT_SVG, ON_SECONDARY, 22.));
+                            let name = name.clone();
+                            column()
+                                .modifier(Modifier::new().width(Dp(if small {
+                                    208.
+                                } else {
+                                    232.
+                                })))
+                                .children(move || {
+                                    weighted(name.clone(), 15., INK, 700);
+                                    title(
+                                        if connected {
+                                            "USB · firmware “isycat” · native protocol"
+                                        } else {
+                                            "Offline · firmware “isycat”"
+                                        },
+                                        13.,
+                                        MUTED,
+                                    );
+                                });
+                            if !small {
+                                surface()
+                                    .style(fill(0x363545))
+                                    .modifier(size(1., 28.))
+                                    .child(|| {});
+                                locks(ui);
+                            }
+                        });
+                    if small {
+                        locks(ui);
+                    }
+                });
+        });
+}
+fn update(ui: Ui, wide: bool) {
+    surface()
+        .modifier(if wide {
+            size(56., 56.)
+        } else {
+            size(194., 48.)
+        })
+        .shape(rounded(if wide { 16. } else { 24. }))
+        .style(fill(if wide { ACCENT_BG } else { ACCENT }))
+        .accessibility_label("Update firmware")
+        .content_alignment(Alignment::Center)
+        .on_click(move || ui.with_mut(|s| s.navigate(Page::Update)))
+        .child(move || {
+            row()
+                .item_spacing(Dp(8.))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(move || {
+                    symbol(
+                        round::SYSTEM_UPDATE_ALT_SVG,
+                        if wide { ON_SECONDARY } else { DARK },
+                        22.,
+                    );
+                    if !wide {
+                        weighted("Update firmware", 15., DARK, 600);
+                    }
+                })
+        });
+}
+pub(super) fn header(ui: Ui, width: f64) {
+    let e = ui.get();
+    let wide = width >= 900.;
+    let margin = (width * 0.015).max(16.);
+    let ready = !e.busy && !e.request_read;
+    let layout = e.page == Page::Layout;
+    let (label, ink) = if e.busy {
+        ("Working…", TEAL)
+    } else if e.connected && e.telemetry.save_failed {
+        ("Save failed", WARN)
+    } else if e.connected && e.telemetry.read_only {
+        ("Read-only", WARN)
+    } else if e.connected && e.telemetry.pending {
+        ("Saving…", MUTED)
+    } else if e.changed() && e.connected {
+        ("Apply edits", ACCENT)
+    } else if e.changed() {
+        ("Unsent edits", WARN)
+    } else if e.connected {
+        ("Saved on keyboard", MUTED)
+    } else {
+        ("Connect keyboard", MUTED)
+    };
+    flow_row()
+        .modifier(
+            Modifier::new()
+                .fill_max_width()
+                .padding_symmetric(Dp(margin), Dp(12.)),
+        )
+        .item_spacing(Dp(12.))
+        .line_spacing(Dp(10.))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            let area = width - 2. * margin;
+            row()
+                .modifier(Modifier::new().width(Dp(if !layout && area > 1030. {
+                    (area - 860.).max(196.)
+                } else {
+                    196.
+                })))
+                .item_spacing(Dp(10.))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(|| {
+                    symbol(round::KEYBOARD_SVG, ACCENT, 30.);
+                    weighted("Configurator", 22., INK, 700);
+                });
+            if layout {
+                files::layout::header(ui);
+                return;
+            }
+            device(ui, width <= 600.);
+            row()
+                .item_spacing(Dp(12.))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(move || {
+                    surface()
+                        .style(fill(BG))
+                        .modifier(Modifier::new().height(Dp(44.)))
+                        .shape(rounded(22.))
+                        .enabled(ready)
+                        .content_alignment(Alignment::Center)
+                        .accessibility_label(label)
+                        .on_click(move || {
+                            if ui.with(|s| s.connected && (!s.changed() || s.telemetry.read_only)) {
+                                ui.with_mut(|s| s.navigate(Page::Device));
+                            } else {
+                                transfer(ui, ui.with(|s| s.connected), false);
+                            }
+                        })
+                        .child(move || {
+                            row()
+                                .modifier(Modifier::new().padding_symmetric(Dp(6.), Dp(0.)))
+                                .item_spacing(Dp(6.))
+                                .cross_axis_alignment(CrossAxisAlignment::Center)
+                                .children(move || {
+                                    surface()
+                                        .modifier(size(10., 10.))
+                                        .shape(rounded(5.))
+                                        .style(fill(if ink == WARN { WARN } else { ACCENT }))
+                                        .child(|| {});
+                                    title(label, 13., ink);
+                                })
+                        });
+                    for undo in [true, false] {
+                        icon_button(
+                            if undo {
+                                round::UNDO_SVG
+                            } else {
+                                round::REDO_SVG
+                            },
+                            if undo { "Undo" } else { "Redo" },
+                            ui.with(|s| s.has(undo) && !s.busy),
+                            move || ui.with_mut(|s| s.history(undo)),
+                        );
+                    }
+                });
+            if !wide {
+                update(ui, false);
+            }
+        });
+}
+pub(super) fn nav(ui: Ui, wide: bool) {
+    let active = ui.with(|s| s.page);
+    let items = move || {
+        if wide {
+            spacer().modifier(size(1., 2.));
+            update(ui, true);
+            spacer().modifier(size(1., 4.));
+        }
+        for (page, name, asset) in [
+            (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
+            (Page::Behaviour, "Behaviours", round::BOLT_SVG),
+            (Page::Typing, "Typing", round::TEXT_FIELDS_SVG),
+            (Page::Lighting, "Lighting", round::PALETTE_SVG),
+            (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
+            (Page::Device, "Device", round::USB_SVG),
+            #[cfg(not(target_family = "wasm"))]
+            (Page::Ide, "Firmware IDE", round::CODE_SVG),
+        ] {
+            let selected = active == page;
+            let ink = if selected { ON_SECONDARY } else { MUTED };
+            if wide && name == "Firmware IDE" {
+                spacer().modifier(size(1., 8.));
+            }
+            surface()
+                .modifier(if wide {
+                    size(84., 54.)
+                } else {
+                    Modifier::new().height(Dp(44.))
+                })
+                .shape(rounded(22.))
+                .style(fill(if selected && !wide { SECONDARY } else { BG }))
+                .accessibility_label(name)
+                .content_alignment(Alignment::Center)
+                .on_click(move || ui.with_mut(|s| s.navigate(page)))
+                .child(move || {
+                    if wide {
+                        column()
+                            .item_spacing(Dp(4.))
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children(move || {
+                                surface()
+                                    .modifier(size(56., 32.))
+                                    .shape(rounded(16.))
+                                    .style(fill(if selected { SECONDARY } else { BG }))
+                                    .content_alignment(Alignment::Center)
+                                    .child(move || symbol(asset, ink, 22.));
+                                weighted(name, 12., if selected { INK } else { MUTED }, 600);
+                            });
+                    } else {
+                        row()
+                            .modifier(Modifier::new().padding_symmetric(Dp(14.), Dp(0.)))
+                            .item_spacing(Dp(8.))
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children(move || {
+                                symbol(asset, ink, 22.);
+                                weighted(name, 14., ink, 600);
+                            });
+                    }
+                });
+        }
+    };
+    let scroll = remember(ScrollableController::new);
+    if wide {
+        column()
+            .modifier(Modifier::new().width(Dp(96.)).vertical_scroll(scroll))
+            .item_spacing(Dp(10.))
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(items);
+    } else {
+        row()
+            .modifier(Modifier::new().fill_max_width().horizontal_scroll(scroll))
+            .item_spacing(Dp(4.))
+            .children(items);
+    }
+}
