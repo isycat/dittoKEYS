@@ -1,4 +1,19 @@
 //! Offline distribution assets from the developer build matrix.
+pub fn with_defaults(image: &[u8], config: &isycat::Config) -> Result<Vec<u8>, String> {
+    if ![
+        get(false).map(|p| p.0),
+        get(true).map(|p| p.0),
+        via_only().map(|p| p.0),
+    ]
+    .contains(&Some(image))
+    {
+        return Err("Only bundled firmware can receive first-boot settings.".into());
+    }
+    let mut copy = image.to_vec();
+    isycat::defaults::populate(&mut copy, config)?;
+    firmware_image::drop_ctrl_v1::check_binary(&copy).map_err(|e| e.to_string())?;
+    Ok(copy)
+}
 #[cfg(bundled)]
 pub fn via_only() -> Option<(&'static [u8], &'static str)> {
     Some((

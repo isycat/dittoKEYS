@@ -12,7 +12,7 @@ use keyboard_core::engine::{Engine, Event, Report};
 fn restore(storage: &isycat::board::mcu::storage::Storage, live: &mut Config) -> bool {
     let mut bytes = [0; isycat::persistence::CAPACITY];
     match storage.load(&mut bytes) {
-        Ok(None) => true,
+        Ok(None) => isycat::defaults::initialize(live),
         Ok(Some(n)) => isycat::persistence::restore(live, &bytes[..n]),
         // Never replace a snapshot from a different schema on a key press.
         _ => false,
