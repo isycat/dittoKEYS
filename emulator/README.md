@@ -27,6 +27,11 @@ $env:CTRL_PORT_TWO = "1"
 & $emu $elf $qmk
 Remove-Item Env:CTRL_EXTENDED, Env:CTRL_PORT_TWO
 
+# Ctrl and Alt navigation, GUI holds, Fn+G and F1, media keys, Pause taps
+$env:CTRL_BEHAVIOR = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_BEHAVIOR
+
 # 64 presses of A with 9 ms hold and 18,137 µs between presses
 $env:CTRL_BENCH = "1"
 & $emu $elf $qmk
@@ -48,6 +53,7 @@ Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_SAVE
 ```
 
 - The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
+- The behavior trace checks keyboard reports and 14 consumer usages. It decodes the v12 extra-key report ID 4 and the Rust dedicated consumer interface separately. The timestamps reflect firmware submission to each class.
 - `CTRL_PORT_TWO` exchanges the ADC readings for CC1 and CC2. The test decodes the GPIO or SPI shift register, checks the port selection, hub reset, final power state and all 272 hub writes.
 - Native and VIA settings tests require the corresponding firmware feature. The simulated flash layouts use zero or one reserved SmartEEPROM block per sector. The `see` layout maps an 8 KiB virtual window and guards the first 1 KiB. Writes are checked for destination, sequence and command but complete immediately. The reboot reuses only the resulting storage bytes.
 - The Rust USB model exercises endpoint banks, enumeration, host lock output, raw HID and per-frame IN completion. The v12 path supplies the same polling delay via its class busy flag and updates the class lock bytes. Its USB stack itself is outside the comparison. The traffic run sends 644 raw HID requests to the Rust image. The firmware in v12 has no equivalent configurator traffic.
