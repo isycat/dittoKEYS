@@ -50,6 +50,7 @@ fn main() -> ! {
     let mut toggle_num = false;
     let (mut head, mut len) = (0usize, 0usize);
     let mut last = Report::default();
+    let mut last_write = 0u32;
     let mut cycles = DWT::cycle_count();
     let mut now = 0u32;
     let mut use_nkro = config.nkro;
@@ -175,7 +176,11 @@ fn main() -> ! {
             }
             let mods = engine.report().mods;
             engine.scan_micros(&config.map, &rows, COLS, now, micros, |event| match event {
-                event @ (Event::Hid(_) | Event::Text(..)) => {
+                event @ (Event::Hid(_) | Event::Text(..) | Event::TapDelay) => {
+                    // When a burst exceeds capacity, retain the final key state.
+                    if len == queue.len() && !matches!(event, Event::Hid(_)) {
+                        return;
+                    }
                     let i = (head + len.min(queue.len() - 1)) % queue.len();
                     queue[i] = event;
                     len = (len + 1).min(queue.len());
@@ -258,7 +263,14 @@ fn main() -> ! {
                         false
                     }
                 }
-                Event::Hid(r) => send(r),
+                Event::Hid(r) => {
+                    let sent = send(r);
+                    if sent {
+                        last_write = now;
+                    }
+                    sent
+                }
+                Event::TapDelay => now.wrapping_sub(last_write) >= config.timing.key_ms,
                 _ => true,
             };
             if done {
@@ -278,8 +290,9 @@ fn main() -> ! {
             let mut r = Report::default();
             r.add(0x53);
             queue[head] = Event::Hid(r);
-            queue[(head + 1) % queue.len()] = Event::Hid(Report::default());
-            len = 2;
+            queue[(head + 1) % queue.len()] = Event::TapDelay;
+            queue[(head + 2) % queue.len()] = Event::Hid(Report::default());
+            len = 3;
             toggle_num = false;
         }
         if now.wrapping_sub(last_power) >= 5 {
