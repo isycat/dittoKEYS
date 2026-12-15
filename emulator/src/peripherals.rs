@@ -156,6 +156,9 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
                 m.epoch = m.count;
                 m.usb.start(m.epoch);
                 m.stop_at = m.deadline(if m.extended { 1_020_000 } else { 345_000 });
+                if m.behavior {
+                    m.stop_at = m.deadline(crate::behavior::END_US);
+                }
                 if m.bench {
                     m.stop_at = m.deadline(crate::bench::END_US);
                 }
@@ -182,7 +185,16 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             pins &= !2;
         }
     } else {
-        for &(key, from, until) in TRACE.iter().chain(if m.extended { TEXT } else { &[] }) {
+        let trace = if m.behavior {
+            crate::behavior::TRACE
+        } else {
+            TRACE
+        };
+        for &(key, from, until) in
+            trace
+                .iter()
+                .chain(if m.extended && !m.behavior { TEXT } else { &[] })
+        {
             if key / 8 == row && (from..until).contains(&ms) {
                 pins &= !(1 << (key % 8))
             }
@@ -225,7 +237,7 @@ pub(super) fn complete_dma(cpu: &mut Cpu, vector: u64) {
         let context = cpu.context_init().unwrap();
         cpu.get_data_mut().irq = true;
         cpu.reg_write(Reg::LR, 0x1001).unwrap();
-        cpu.emu_start(vector, 0x1000, 1_000_000, 20_000).unwrap();
+        cpu.emu_start(vector, 0x1000, 0, 20_000).unwrap();
         assert_eq!(
             cpu.reg_read(Reg::PC).unwrap(),
             0x1000,

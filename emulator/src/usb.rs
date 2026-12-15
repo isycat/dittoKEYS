@@ -35,6 +35,7 @@ pub(super) struct Host {
     pub(super) lock_writes: u8,
     raw_out: u8,
     raw_in: u8,
+    consumer_in: u8,
     raw_count: usize,
     raw_sent: usize,
     raw_limit: usize,
@@ -135,6 +136,7 @@ fn config(h: &mut Host) {
                     assert_eq!(&d[6..8], &[1, 1])
                 }
             }
+            5 if d[4] == 2 && d[2] & 0x80 != 0 => h.consumer_in = d[2] & 0x7f,
             5 if d[4] == 32 => {
                 if d[2] & 0x80 != 0 {
                     h.raw_in = d[2] & 0x7f
@@ -147,7 +149,7 @@ fn config(h: &mut Host) {
         i += len;
     }
     assert_eq!(next_interface, bytes[4]);
-    assert!(h.raw_out != 0 && h.raw_in != 0);
+    assert!(h.raw_out != 0 && h.raw_in != 0 && h.consumer_in != 0);
 }
 fn input(cpu: &mut Cpu, ep: usize) {
     let b = bank(cpu, ep, true);
@@ -193,6 +195,9 @@ fn input(cpu: &mut Cpu, ep: usize) {
         }
     } else if ep == 1 {
         m.report(bytes.try_into().unwrap());
+    } else if ep == usize::from(h.consumer_in) {
+        assert_eq!(bytes.len(), 2);
+        m.consumer(u16::from_le_bytes([bytes[0], bytes[1]]));
     } else if ep == usize::from(h.raw_in) {
         assert_eq!(bytes.len(), 32);
         if let Some(t) = &mut h.transfer {

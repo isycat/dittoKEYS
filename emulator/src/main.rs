@@ -1,4 +1,5 @@
 //! Offline Cortex-M image comparison. No device I/O.
+mod behavior;
 mod bench;
 mod elf;
 mod peripherals;
@@ -42,6 +43,8 @@ struct Machine {
     qmk: bool,
     extended: bool,
     bench: bool,
+    behavior: bool,
+    consumer: Vec<(u64, u16)>,
     port_two: bool,
     shift: peripherals::Shift,
     count: u64, // emulated instructions
@@ -71,6 +74,7 @@ impl Machine {
             qmk,
             extended: env::var_os("CTRL_EXTENDED").is_some(),
             bench,
+            behavior: env::var_os("CTRL_BEHAVIOR").is_some(),
             usb: usb::Host::new(frame, traffic),
             port_two: env::var_os("CTRL_PORT_TWO").is_some(),
             rate: if qmk { 24 } else { 60 },
@@ -100,6 +104,11 @@ impl Machine {
     }
     fn arrived(&self, queued: u64) -> u64 {
         self.usb.arrival(self.epoch + queued) - self.epoch
+    }
+    fn consumer(&mut self, usage: u16) {
+        if self.epoch != 0 {
+            self.consumer.push((self.elapsed_us(), usage));
+        }
     }
     fn report(&mut self, packet: Packet) {
         if self.epoch != 0 {
@@ -193,6 +202,22 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     }
     cpu.reg_write(Reg::SP, word(0)).unwrap();
     if qmk {
+        // send_extra copies a packed [report ID, usage lo, usage hi] to
+        // udi_hid_exk_report. Compare its consumer usage with the Rust
+        // interface, which is dedicated to consumer controls and has no ID.
+        assert_eq!(
+            &image[0x81e8..0x81f2],
+            &[7, 0x4b, 2, 0x88, 0x1a, 0x80, 0x82, 0x78, 0x9a, 0x70]
+        );
+        cpu.add_code_hook(0xc1e8, 0xc1e8, |cpu, _, _| {
+            let ptr = cpu.reg_read(Reg::R0).unwrap();
+            let mut packet = [0; 3];
+            cpu.mem_read(ptr, &mut packet).unwrap();
+            assert_eq!(packet[0], 4);
+            cpu.get_data_mut()
+                .consumer(u16::from_le_bytes([packet[1], packet[2]]));
+        })
+        .unwrap();
         // send_keyboard tests udi_hid_kbd_b_report_trans_ongoing, calling
         // main_subtasks while it waits. Give the class the same next-frame
         // completion as Rust's endpoint bank. No synthetic busy-loop skips.
@@ -281,7 +306,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     .unwrap();
     let mut pc = word(4);
     loop {
-        let result = cpu.emu_start(pc, 0, 60_000_000, 0);
+        // The instruction hook enforces stop_at even through a firmware stall.
+        // A wall-clock timeout creates a watchdog thread per DMA transaction.
+        let result = cpu.emu_start(pc, 0, 0, 0);
         pc = cpu.reg_read(Reg::PC).unwrap() | 1;
         assert_ne!(
             cpu.get_data().low_sp,
@@ -350,6 +377,10 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     }
     if m.bench {
         bench::verify(m);
+        return m.reports.clone();
+    }
+    if m.behavior {
+        behavior::verify(m);
         return m.reports.clone();
     }
     let expected = if m.extended { 60 } else { 36 };
