@@ -178,7 +178,7 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
                 m.usb.start(m.epoch);
                 m.stop_at = m.deadline(m.scenario.end_us());
                 if let Some(t) = &m.usb.transfer {
-                    m.stop_at = m.deadline(t.end_us);
+                    m.stop_at = m.deadline(t.end_us + m.nvm.extra_us());
                 }
                 if m.dma.due > m.count {
                     m.dma.due = m.deadline(m.dma.due - m.count)
@@ -192,7 +192,7 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
     let ms = m.elapsed_us() / 1000;
     let mut pins = 255u8;
     if let Some(t) = &m.usb.transfer {
-        if row == 3 && (t.press_ms..t.press_ms + 20).contains(&ms) {
+        if row == 3 && m.nvm.down(m.elapsed_us(), t) {
             pins &= !2;
         }
     } else if m.scenario == Scenario::Bench {

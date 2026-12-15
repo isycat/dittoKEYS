@@ -244,6 +244,9 @@ fn input(cpu: &mut Cpu, ep: usize) {
     } else if ep == usize::from(h.raw_in) {
         assert_eq!(bytes.len(), 32);
         if let Some(t) = &mut h.transfer {
+            if bytes[0] == 0xd5 {
+                m.nvm.acknowledge(h.done[ep] - m.epoch);
+            }
             return t.reply(&bytes);
         }
         if h.lighting {

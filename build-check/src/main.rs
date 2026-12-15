@@ -327,6 +327,32 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
             &[("CTRL_STORAGE", layout), ("CTRL_VIA_SAVE", "1")],
         )?;
     }
+    for (name, mut flags) in [
+        (
+            "page programming",
+            vec![("CTRL_STORAGE", "shared"), ("CTRL_NVM_PAGE_US", "500")],
+        ),
+        (
+            "journal rollover",
+            vec![
+                ("CTRL_STORAGE", "shared"),
+                ("CTRL_NVM_PAGE_US", "500"),
+                ("CTRL_NVM_ERASE_US", "12000"),
+            ],
+        ),
+        (
+            "buffered EEPROM",
+            vec![
+                ("CTRL_STORAGE", "see"),
+                ("CTRL_NVM_WORD_US", "8"),
+                ("CTRL_NVM_FLUSH_US", "1500"),
+            ],
+        ),
+    ] {
+        play("native", name, false, &flags)?;
+        flags.push(("CTRL_VIA_SAVE", "1"));
+        play("via", name, false, &flags)?;
+    }
     // Independent Unicorn processes share only read-only inputs. Bound the
     // worker count and keep each trace together, even on assertion failures.
     let workers = std::thread::available_parallelism()

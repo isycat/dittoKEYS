@@ -110,10 +110,36 @@ Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
 - `CTRL_SUSPEND` drives the SAMD51 USB state through L2 suspend and L1 sleep. The host initiates both resumes. A is released and S tapped while suspended. D is held through the second resume. The test checks the LED shutdown line, wake delays and all six reports. `CTRL_HID` separately resets and re-enumerates the Rust device while A is down.
 - `CTRL_REMOTE` checks the Rust configuration descriptor and sends GET_STATUS, SET_FEATURE and CLEAR_FEATURE to endpoint zero. It observes upstream resume requests in CTRLB. The simulated host takes over signaling after 2 ms and finishes 20 ms later. A held key, a 3 ms bounce, a press after permission is revoked and a press in L1 sleep must all leave the bus asleep.
 - `CTRL_POWER` injects a 30 ms dip from 2600 to 2100 ADC counts, then a 1.85 s drop to 2350. Each image must shut down the LEDs, wait for 20 healthy samples, recover both driver currents, reduce them again during the prolonged drop and cut downstream power until the simulated cable is unplugged and reinserted. Set `CTRL_TRACE` for timestamped current register changes.
-- Native and VIA settings tests require the corresponding firmware feature. The simulated flash layouts use zero or one reserved SmartEEPROM block per sector. The `see` layout maps an 8 KiB virtual window and guards the first 1 KiB. Writes are checked for destination, sequence and command but complete immediately. The reboot reuses only the resulting storage bytes.
+- Native and VIA settings tests require the corresponding firmware feature. The simulated flash layouts use zero or one reserved SmartEEPROM block per sector. The `see` layout maps an 8 KiB virtual window and guards the first 1 KiB. Writes are checked for destination, sequence and command. Delays default to zero. The reboot reuses only the resulting storage bytes.
 - The native replay compares the document directory, hashes, start and end chunks against the five YAML files in the emulator checkout. Build both artifacts from the same revision. It requests status during each staged upload, checks rejection of a stale settings digest, then resends against the original snapshot.
 - The VIA macro replay checks that guarded multi-packet writes stay hidden until committed, reads back both slots, then verifies Ctrl+C, a 17 ms delay and the text `Ab` from the physical A switch.
 - The Rust USB model exercises endpoint banks, enumeration, host lock output, raw HID and per-frame IN completion. The v12 path supplies the same polling delay via its class busy flag and updates the class lock bytes. Its USB stack itself is outside the comparison. The traffic run sends 644 raw HID requests to the Rust image. The firmware in v12 has no equivalent configurator traffic.
+
+### Storage stalls and recovery
+
+These example delays are synthetic. Each value is in whole microseconds per operation. Use the same ARM ELF for both protocols. For the native transaction, omit `CTRL_VIA_SAVE`.
+
+```powershell
+$env:CTRL_VIA_SAVE = "1"
+$env:CTRL_STORAGE = "shared"
+$env:CTRL_NVM_PAGE_US = "500"
+& $emu $elf
+
+# Fill the journal first so the next save needs an erase
+$env:CTRL_NVM_ERASE_US = "12000"
+& $emu $elf
+Remove-Item Env:CTRL_NVM_PAGE_US, Env:CTRL_NVM_ERASE_US
+
+$env:CTRL_STORAGE = "see"
+$env:CTRL_NVM_WORD_US = "8"
+$env:CTRL_NVM_FLUSH_US = "1500"
+& $emu $elf
+Remove-Item Env:CTRL_NVM_WORD_US, Env:CTRL_NVM_FLUSH_US, Env:CTRL_STORAGE, Env:CTRL_VIA_SAVE
+```
+
+In the A-to-B settings test, the controller holds STATUS.READY low during page programming or block erasure, or SEESTAT.BUSY high for each changed SmartEEPROM word or flush. The ARM image executes its own polling loop. The switch closes 1 µs after the first delayed operation begins and stays closed through the delay budget plus 25 ms. The run reports the longest scan gap and modeled host press and release latency. A press overlapping a native commit can resolve to the previous or new binding depending on debounce timing. A fresh press after acknowledgement and another after a cold reboot must both emit B and release it. VIA applies the binding before its idle save, so both presses must use B.
+
+The host requires a full slot readback before the native commit reply. A positive erase delay starts with eight valid A-to-C records. The test protects the newest block and separately boots from each incomplete prefix of the four replacement pages after erasure. Each boot must still produce C without rewriting storage. This checks recovery at page boundaries only. The model does not simulate torn bits within a page, brownouts, instruction fetch stalls, real erase durations or SmartEEPROM wear leveling.
 
 ### Interpreting timing
 

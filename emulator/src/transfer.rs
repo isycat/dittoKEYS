@@ -61,7 +61,7 @@ impl Transfer {
             (if via { ViaRead } else { Done }, 80_000, 25)
         } else if via {
             (
-                if std::env::var_os("CTRL_DEFAULTS").is_some() {
+                if std::env::var_os("CTRL_DEFAULTS").is_some() || crate::storage::reclaim() {
                     ViaDefault
                 } else {
                     ViaSet
@@ -206,7 +206,9 @@ impl Transfer {
                     } else {
                         assert_eq!(digest(&self.bytes), self.hash);
                         assert_eq!(&self.bytes[..3], b"DK\x01");
-                        let initial = if std::env::var_os("CTRL_DEFAULTS").is_some() {
+                        let initial = if std::env::var_os("CTRL_DEFAULTS").is_some()
+                            || crate::storage::reclaim()
+                        {
                             6
                         } else {
                             4
