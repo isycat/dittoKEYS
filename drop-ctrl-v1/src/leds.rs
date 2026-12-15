@@ -1,7 +1,26 @@
 use crate::{ADDRESSES, CURRENT_LIMIT, LEDS, hardware::LedBus};
-use is31fl3733::Frame;
+use is31fl3733::{Channels, Frame};
 use keyboard_core::lighting::{Hit, Light, Rgb};
 use samd51j18a::{cortex_m, hal::pac};
+
+/// Derive each driver's output mask from the same wiring used to render PWM.
+pub(crate) const CHANNELS: [Channels; ADDRESSES.len()] = {
+    let mut drivers = [Channels::NONE; ADDRESSES.len()];
+    let mut i = 0;
+    while i < LEDS.len() {
+        let led = LEDS[i];
+        let mut colour = 0;
+        while colour < led.sw.len() {
+            assert!(
+                drivers[led.chip].enable(led.cs, led.sw[colour]),
+                "invalid or duplicate LED channel"
+            );
+            colour += 1;
+        }
+        i += 1;
+    }
+    drivers
+};
 
 #[repr(C, align(16))]
 #[derive(Default)]
