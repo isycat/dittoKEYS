@@ -56,6 +56,11 @@ $env:CTRL_PORT_TWO = "1"
 & $emu $elf $qmk
 Remove-Item Env:CTRL_POWER, Env:CTRL_PORT_TWO
 
+# USB suspend and sleep, host resume and held keys
+$env:CTRL_SUSPEND = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_SUSPEND
+
 # Rust HID control requests, idle repeats, USB bus reset and eight-key rollover
 $env:CTRL_HID = "1"
 & $emu $elf
@@ -90,6 +95,7 @@ Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
 - The behavior trace checks keyboard reports and 14 consumer usages. It decodes the v12 extra-key report ID 4 and the Rust dedicated consumer interface separately. The timestamps reflect firmware submission to each class.
 - The HID trace switches to NKRO with Fn+N, holds Shift and eight letter keys, and checks the bitmap through both the interrupt endpoint and GET_REPORT. It requests boot protocol while A is down and verifies that the NKRO report clears before A is sent on the boot interface. It then returns to report protocol and checks another press and release.
 - `CTRL_PORT_TWO` exchanges the ADC readings for CC1 and CC2. The test decodes the GPIO or SPI shift register, checks the port selection, hub reset, final power state and all 272 hub writes.
+- `CTRL_SUSPEND` drives the SAMD51 USB state through L2 suspend and L1 sleep. The host initiates both resumes. A is released and S tapped while suspended. D is held through the second resume. The test checks the LED shutdown line, wake delays and all six reports. `CTRL_HID` separately resets and re-enumerates the Rust device while A is down.
 - `CTRL_POWER` injects a 30 ms dip from 2600 to 2100 ADC counts, then a 1.85 s drop to 2350. Each image must shut down the LEDs, wait for 20 healthy samples, recover both driver currents, reduce them again during the prolonged drop and cut downstream power until the simulated cable is unplugged and reinserted. Set `CTRL_TRACE` for timestamped current register changes.
 - Native and VIA settings tests require the corresponding firmware feature. The simulated flash layouts use zero or one reserved SmartEEPROM block per sector. The `see` layout maps an 8 KiB virtual window and guards the first 1 KiB. Writes are checked for destination, sequence and command but complete immediately. The reboot reuses only the resulting storage bytes.
 - The native replay compares the document directory, hashes, start and end chunks against the five YAML files in the emulator checkout. Build both artifacts from the same revision. It requests status during each staged upload, checks rejection of a stale settings digest, then resends against the original snapshot.
