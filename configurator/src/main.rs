@@ -1,3 +1,4 @@
+mod builder;
 mod bundle;
 mod connection;
 mod controls;
@@ -376,7 +377,9 @@ fn entry() -> EntryPoint {
 }
 #[cfg(not(target_family = "wasm"))]
 fn main() {
-    entry().run_desktop().expect("open configurator");
+    let result = entry().run_desktop();
+    builder::shutdown();
+    result.expect("open configurator");
 }
 #[cfg(target_family = "wasm")]
 fn main() {}
@@ -412,6 +415,7 @@ fn preview_snapshot() {
         ("game", 57., 373., "F1 replacement    Alt+F23"),
         ("device", 57., 442., "Load YAML"),
         ("macros", 57., 508., "Add delay"),
+        ("ide", 57., 576., "Custom Rust"),
         ("narrow", 57., 100., "a: FX −"),
     ] {
         if y > 0. {

@@ -203,7 +203,7 @@ Keep the architecture open for an **optional** per-board custom UI component for
 ## 10. Builds
 
 - **Prebuilt firmware path (DECIDED)**: per-chip prebuilt firmware + a config blob generated from YAML, so boards defined purely as data need **no compile at all**. Compile only when custom Rust is involved.
-- **Browser**: build in a **CheerpX** VM in the browser (DECIDED). Licence: free Community License covers personal and FOSS projects, one-person companies, and use hosted on Leaning Technologies' domain; business use, redistribution, OEM, and **self-hosting the runtime need a commercial licence**. Verify current terms on the official CheerpX licensing page before shipping.
+- **Browser** builds use a **CheerpX** VM. Load the provider-hosted runtime on demand and credit Leaning Technologies. The [community licence](https://cheerpx.io/docs/licensing) covers personal projects, one-person companies, FOSS and technical evaluations. Self-hosting or redistributing the runtime requires a commercial licence. Recheck terms before shipping. Follow the [cross-origin isolation requirements](https://cheerpx.io/docs/getting-started).
 - **Desktop (DECIDED)**: fully contained. Nothing for the user to install (no WSL, Docker, Hyper-V features, system rustup). Leaves no mess; uninstall removes everything (toolchains, caches, VM images, registry/config).
   - Builds run **isolated in a VM** to protect users from toolchain / crate supply-chain attacks.
   - **Always use hardware virtualization when available** (Windows Hypervisor Platform / Hyper-V, macOS Hypervisor.framework, Linux KVM). Fall back to a VM without hardware virtualization when it isn't; it must still meet the compile SLA below. Detect and choose automatically; tell the user which is in use.
@@ -218,6 +218,14 @@ Keep the architecture open for an **optional** per-board custom UI component for
 - **Cloud builds**: later, if budget allows.
 - Builds stream progress to the UI; no terminal.
 - Power-user path: `cargo build --release` in the personal crate builds the firmware; `cargo run --release` flashes. A Cargo subcommand for flashing is fine (it's a tool, not a generator script).
+
+### Build packages under development
+
+The [build matrix](../../build-check/README.md) produces checked binaries and a VIA definition. The configurator can embed them with `DITTOKEYS_BUNDLE`. Edits to settings use the native snapshot independently of compilation.
+
+The first custom Rust build edits the personal Game mode module. The app sends its UTF-8 source and a profile flag to a Linux worker. It accepts a bounded diagnostic or an image that passes the CTRL validator. The worker runs stock Cargo offline with a frozen dependency set and the ARM standard library. The [desktop prototype](../../build-vm/README.md) uses QEMU and a framed virtio port. The browser uses a CheerpX input directory and reads the result from a separate output directory. Both use the same [guest workspace contract](../../build-guest/README.md).
+
+Shipping still requires prepared toolchain images, repeatable snapshots, runtime packaging and end-to-end measurements. A host Cargo benchmark or a simulated VM process cannot establish VM build speed.
 
 ## 11. Flashing (DECIDED)
 

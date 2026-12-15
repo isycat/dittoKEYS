@@ -5,6 +5,7 @@
 </head><body><canvas id="configurator" aria-label="dittoKEYS keyboard configurator"></canvas><output>Loading dittoKEYS…</output>
 <script type="module">
 import init from './configurator.js';
+globalThis.loadCheerpX = () => import('https://cxrtnc.leaningtech.com/1.2.8/cx.esm.js');
 const status=document.querySelector('output');
 init({module_or_path:'./configurator_bg.wasm'}).then(()=>status.remove()).catch(e=>{status.textContent='Could not start dittoKEYS. '+e;});
 </script></body></html>
