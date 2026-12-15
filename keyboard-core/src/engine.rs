@@ -71,6 +71,8 @@ impl Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Hid(Report),
+    /// Delay release relative to the preceding successful HID write.
+    TapDelay,
     Text(usize, bool),
     Action(u16),
 }
@@ -148,7 +150,11 @@ impl<const N: usize> Engine<N> {
         let saved = self.last;
         let mut r = saved;
         r.add(code);
+        if r == saved {
+            return;
+        }
         self.emit(r, out);
+        out(Event::TapDelay);
         self.emit(saved, out)
     }
     fn refresh(&mut self, out: &mut impl FnMut(Event)) {

@@ -95,6 +95,7 @@ fn tap_hold_and_dance() {
     press(&mut e, "lgui", true, 0);
     let v = press(&mut e, "lgui", false, 100);
     assert!(matches!(v[1],Event::Hid(r) if r.boot()[..3]==[4,0,0x72]));
+    assert_eq!(v[2], Event::TapDelay);
     press(&mut e, "lgui", true, 200);
     press(&mut e, "a", true, 201);
     assert_eq!(e.report().boot()[..3], [8, 0, 4]);
@@ -103,4 +104,5 @@ fn tap_hold_and_dance() {
     press(&mut e, "paus", false, 20);
     let v = press(&mut e, "paus", true, 230);
     assert!(matches!(v[0],Event::Hid(r) if r.consumer==0xb5));
+    assert_eq!(v[1], Event::TapDelay);
 }
