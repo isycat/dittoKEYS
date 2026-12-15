@@ -241,7 +241,8 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
     fs::create_dir(&snapshot)?;
     let exe = snapshot.join(built.file_name().unwrap());
     fs::copy(built, &exe)?;
-    let play = |mode: &str, name: &str, compare: bool, flags: &[(&str, &str)]| -> Result<()> {
+    let mut tasks = Vec::new();
+    let mut play = |mode: &str, name: &str, compare: bool, flags: &[(&str, &str)]| -> Result<()> {
         let mut command = Command::new(&exe);
         command.arg(run.join(mode).join("isycat.elf"));
         if compare {
@@ -258,8 +259,8 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
             }
         }
         command.envs(flags.iter().copied());
-        println!("Emulating {mode} {name} {flags:?}");
-        checked(&mut command)
+        tasks.push((format!("{mode} {name} {flags:?}"), command));
+        Ok(())
     };
     for (mode, _) in MODES {
         play(mode, "baseline", true, &[])?;
@@ -282,6 +283,7 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
         &[("CTRL_POWER", "1"), ("CTRL_PORT_TWO", "1")],
     )?;
     play("both", "suspend", true, &[("CTRL_SUSPEND", "1")])?;
+    play("both", "remote wake", false, &[("CTRL_REMOTE", "1")])?;
     play("both", "HID", false, &[("CTRL_HID", "1")])?;
     play(
         "both",
@@ -304,6 +306,40 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
             false,
             &[("CTRL_STORAGE", layout), ("CTRL_VIA_SAVE", "1")],
         )?;
+    }
+    // Independent Unicorn processes share only read-only inputs. Bound the
+    // worker count and keep each trace together, even on assertion failures.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(6);
+    let queue = std::sync::Mutex::new(tasks.into_iter().enumerate());
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    println!("Replay logs in {}", snapshot.display());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let Some((index, (label, mut command))) = queue.lock().unwrap().next() else {
+                        break;
+                    };
+                    let log = snapshot.join(format!("{index:02}.log"));
+                    let result = (|| -> std::io::Result<bool> {
+                        let output = command.output()?;
+                        let trace = [output.stdout, output.stderr].concat();
+                        fs::write(&log, &trace)?;
+                        println!("Emulating {label}\n{}", String::from_utf8_lossy(&trace));
+                        Ok(output.status.success())
+                    })();
+                    if !matches!(result, Ok(true)) {
+                        eprintln!("Failed {label} ({result:?}), see {}", log.display());
+                        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    if failed.into_inner() {
+        return Err("one or more ARM replays failed".into());
     }
     Ok(())
 }

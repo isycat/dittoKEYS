@@ -27,10 +27,26 @@ The desktop executable and the browser package in `target/web` include the nativ
 
 ## Optional ARM replay
 
+The runner starts up to six independent emulator processes. Each trace uses the same executable snapshot. The printed replay directory contains one numbered log per scenario. The runner finishes the remaining comparisons if one fails and returns a failing exit code at the end.
+
+### Measured CTRL run at 78b6071
+
+All 22 scenarios passed with rustc 1.100.1. The reference was the owner's `massdrop_ctrl_isycat_v12_emdash.bin` (SHA-256 `114113b7976badf759cdf2b97841aa05dc3ff5cca75ca3179ff0ff7263cc78e3`). The 117,940-byte combined image had SHA-256 `1aafb787583bd4013e84677dce0aaca67981afa2192e690d9181e508a92d004e`. The smallest observed gap from static RAM to the stack across Rust traces was 64,872 bytes. This is path coverage only.
+
+| Warm workload | v12 | Rust | Rust with 644 raw HID replies |
+|---|---:|---:|---:|
+| LED frames per second | 99.9 | 100.4 | 100.4 |
+| Scan instructions, median | 15,565 | 9,886 | 9,887 |
+| Scan instructions, p99 | 18,374 | 12,452 | 12,736 |
+| Modeled host press, median / p95 (µs) | 6,315 / 7,054 | 5,849 / 6,301 | 5,808 / 6,315 |
+| Modeled host release, median / p95 (µs) | 6,109 / 6,945 | 5,876 / 6,356 | 5,835 / 6,287 |
+
+The paired workload produced 128 identical reports. The [timing model](../emulator/README.md#interpreting-timing) assumes two cycles per instruction and distinct CPU frequencies. The v12 path bypasses the USB stack. Physical timing, actual flash operations and bootloader recovery remain unverified.
+
 Build the [emulator](../emulator/README.md) first. Use `-- --emulate` to run the suite after a build, or replay an existing run. A local v12 reference is expected under the sibling `keyboard-firmware/isycat` directory. Override that path with `--reference`.
 
 ```powershell
 cargo run --offline --locked --manifest-path build-check/Cargo.toml -- --replay target/build-check/<run> --reference path/to/massdrop_ctrl_isycat_v12_emdash.bin
 ```
 
-The suite compares all three builds with the reference. It exercises all 87 switches, navigation, media, symbols, held AltGr, timing and simulated supply drops on both hub orientations. It also tests HID, raw HID traffic, VIA macro persistence and reboots with three simulated storage layouts for both protocols. A failure returns a nonzero exit code. The comparison cannot verify physical timing, bootloader behavior or flash safety.
+The suite compares all three builds with the reference. It exercises all 87 switches, navigation, media, symbols, held AltGr, timing, USB suspend and simulated supply drops on both hub orientations. It also tests host-authorized remote wake, HID, raw HID traffic, VIA macro persistence and reboots with three simulated storage layouts for both protocols. A failure returns a nonzero exit code. The comparison cannot verify physical timing, bootloader behavior or flash safety.

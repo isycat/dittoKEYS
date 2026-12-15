@@ -1,6 +1,6 @@
 //! SAMD51 USB device banks, host control transfers and 1 ms interrupt polling.
 //! The v12 path taps the keyboard class report before its asynchronous USB send.
-use crate::{Cpu, Packet, hid, word};
+use crate::{Cpu, Packet, Scenario, hid, remote, word};
 const USB: u64 = 0x41000000;
 const DEVICE: [[u8; 8]; 5] = [
     [0x80, 6, 0, 1, 0, 0, 18, 0],     // GET_DESCRIPTOR(Device)
@@ -45,17 +45,20 @@ pub(super) struct Host {
     next_raw: u64,
     frame: u64,
     hid: bool,
+    remote: bool,
+    pub(super) requests: Vec<u64>,
     reconnected: bool,
     pub(super) via: bool,
     pub(super) native: bool,
     prev_num: bool,
 }
 impl Host {
-    pub(super) fn new(frame: u64, traffic: bool, hid: bool) -> Self {
+    pub(super) fn new(frame: u64, traffic: bool, scenario: Scenario) -> Self {
         Self {
             frame,
             fsm: 2,
-            hid,
+            hid: scenario == Scenario::Hid,
+            remote: scenario == Scenario::Remote,
             raw_limit: if traffic { 644 } else { 4 },
             next_raw: 100_000,
             ..Default::default()
@@ -64,6 +67,9 @@ impl Host {
     fn setup(&self, n: usize) -> Option<hid::Request> {
         if let Some(packet) = DEVICE.get(n) {
             return Some((0, *packet, &[]));
+        }
+        if self.remote {
+            return remote::REQUESTS.get(n - DEVICE.len()).copied();
         }
         if !self.hid {
             return None;
@@ -141,6 +147,9 @@ fn config(h: &mut Host) {
         u16::from_le_bytes([bytes[2], bytes[3]]) as usize
     );
     assert_eq!(bytes[4], 4);
+    if h.remote {
+        assert_ne!(bytes[7] & 32, 0, "missing remote wake capability");
+    }
     let mut i = 0;
     let mut next_interface = 0;
 
@@ -264,15 +273,15 @@ fn input(cpu: &mut Cpu, ep: usize) {
 fn poll(cpu: &mut Cpu) {
     let now = cpu.get_data().time_us();
     let timed = cpu.get_data().elapsed_us();
-    let suspend = cpu.get_data().scenario == crate::Scenario::Suspend;
+    let state = link_state(cpu);
     let h = &mut cpu.get_data_mut().usb;
-    if suspend {
-        let state = crate::suspend::state(timed);
+    if let Some(state) = state {
         if state != h.fsm {
             h.fsm = state;
             h.intflag |= match state {
                 4 => 1,
                 8 => 1 << 9,
+                32 => 64,
                 16 => 16,
                 2 => 32,
                 _ => unreachable!(),
@@ -357,15 +366,37 @@ fn poll(cpu: &mut Cpu) {
         _ => {}
     }
 }
+fn link_state(cpu: &Cpu) -> Option<u8> {
+    let m = cpu.get_data();
+    match m.scenario {
+        Scenario::Suspend => Some(crate::suspend::state(m.elapsed_us())),
+        Scenario::Remote => Some(remote::state(m.elapsed_us(), &m.usb.requests)),
+        _ => None,
+    }
+}
 pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
-    if !write && address == USB + 0xd && cpu.get_data().scenario == crate::Scenario::Suspend {
-        let state = crate::suspend::state(cpu.get_data().elapsed_us());
+    if !write
+        && address == USB + 0xd
+        && let Some(state) = link_state(cpu)
+    {
         cpu.mem_write(address, &[state]).unwrap();
     }
     if cpu.get_data().qmk || cpu.get_data().warmup == 0 {
         return;
     }
     let offset = address - USB;
+    if offset == 8 && write && value & 2 != 0 {
+        let us = cpu.get_data().elapsed_us();
+        assert!(
+            cpu.get_data().usb.remote && link_state(cpu) == Some(4),
+            "unexpected UPRSM at {us}"
+        );
+        cpu.get_data_mut().usb.requests.push(us);
+    }
+    if offset == 8 && !write && cpu.get_data().usb.remote {
+        let ctrlb = word(cpu, address) as u16 & !2;
+        cpu.mem_write(address, &ctrlb.to_le_bytes()).unwrap();
+    }
     if !write && offset == 0x1c {
         poll(cpu)
     }

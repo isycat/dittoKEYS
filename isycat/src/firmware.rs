@@ -34,6 +34,7 @@ fn main() -> ! {
             .product(hardware::PRODUCT)])
         .unwrap()
         .device_release(0x101)
+        .supports_remote_wakeup(true)
         .max_packet_size_0(64)
         .unwrap()
         .build();
@@ -60,6 +61,8 @@ fn main() -> ! {
     let mut use_nkro = config.nkro;
     let mut configured = false;
     let mut online = false;
+    let mut wake = isycat::board::wake::Wake::default();
+    let mut held_at_sleep = [0u32; 11];
     let mut power = isycat::board::power::Power::new();
     let mut last_cc = 0u32;
     let mut debug = false;
@@ -94,6 +97,7 @@ fn main() -> ! {
             }
         }
         if online && !active {
+            held_at_sleep = previous;
             session = Session::default();
             typing = isycat::typing::Typing::new(config.timing);
             player = Default::default();
@@ -157,6 +161,19 @@ fn main() -> ! {
         game.sync(&mut engine, &typing, locks, now);
         {
             let mut rows = hardware::scan(&mut hw.matrix);
+            if !online && configured && device.remote_wakeup_enabled() && hardware::usb_suspended()
+            {
+                let mut pressed = false;
+                for (held, row) in held_at_sleep.iter_mut().zip(rows) {
+                    *held &= row;
+                    pressed |= row & !*held != 0;
+                }
+                if wake.poll(now, true, pressed, config.settings.debounce) {
+                    hardware::request_resume();
+                }
+            } else {
+                wake = Default::default();
+            }
             let micros = now
                 .wrapping_mul(1000)
                 .wrapping_add(DWT::cycle_count().wrapping_sub(cycles) / 120);
