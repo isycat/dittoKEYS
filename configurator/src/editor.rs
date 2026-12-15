@@ -9,6 +9,7 @@ pub enum Target {
     Dance(usize),
     Game,
     Mask,
+    Macro,
 }
 impl Target {
     pub fn label(self) -> String {
@@ -18,6 +19,7 @@ impl Target {
             Self::Dance(i) => format!("{} tap{}", i + 1, if i == 0 { "" } else { "s" }),
             Self::Game => "F1 replacement".into(),
             Self::Mask => "Alt mask".into(),
+            Self::Macro => "Macro key".into(),
             Self::Key => "Keymap".into(),
         }
     }
@@ -25,6 +27,7 @@ impl Target {
         match self {
             Self::Key => true,
             Self::Mask => (4..=0x73).contains(&code),
+            Self::Macro => code < 0x2000 && matches!(code&255,4..=0x73|0xa8..=0xae|0xe0..=0xe7),
             _ => {
                 code == 0 || (code < 0x2000 && matches!(code&255,4..=0x73|0xa8..=0xae|0xe0..=0xe7))
             }
@@ -39,11 +42,13 @@ pub enum Page {
     Lighting,
     Game,
     Device,
+    Macros,
     #[cfg(not(target_family = "wasm"))]
     Ide,
 }
 #[derive(Clone)]
 pub struct Editor {
+    pub sequence: crate::macro_editor::Selection,
     pub files: crate::files::Files,
     pub bounds: Arc<std::sync::Mutex<[compost_ui::PxRect; isycat::ROWS * isycat::COLS]>>,
     pub drop_target: Option<usize>,
@@ -85,6 +90,7 @@ impl Default for Editor {
         let config = Arc::new(Config::default());
         Self {
             files: Default::default(),
+            sequence: Default::default(),
             bounds: Arc::new(std::sync::Mutex::new(
                 [compost_ui::PxRect::ZERO; isycat::ROWS * isycat::COLS],
             )),
@@ -241,6 +247,19 @@ impl Editor {
             self.status = "Choose a keyboard or media key.".into();
             return;
         }
+        if t == Target::Macro {
+            self.sequence.key = code;
+            self.mods = 0;
+            self.navigate(Page::Macros);
+            return;
+        }
+        if (0x7700..=0x7707).contains(&code) {
+            let slot = usize::from(code - 0x7700);
+            if self.config.macros.get(slot).is_some_and(|s| s.is_empty()) {
+                self.open_macro(slot);
+                return;
+            }
+        }
         if (0x7e10..=0x7e1f).contains(&code) {
             let i = usize::from(code - 0x7e10);
             if self.config.texts[i] == isycat::Text::EMPTY {
@@ -256,6 +275,7 @@ impl Editor {
             Target::Hold(i) => c.settings.tap_hold[i].1 = code,
             Target::Dance(i) => c.settings.dance[i] = code,
             Target::Game => c.game.target = code,
+            Target::Macro => unreachable!(),
         });
         self.mods = 0;
         match t {
@@ -278,10 +298,9 @@ impl Editor {
         };
         let mut next = self.config.clone();
         Arc::make_mut(&mut next).texts[i] = text;
-        if next.text_bytes() > 480 {
+        if next.macros.bytes().len() > next.macro_capacity() || next.text_bytes() > 480 {
             self.status =
-                "This keyboard has 480 bytes for text. Shorten this entry or remove another one."
-                    .into();
+                "Text and macros share storage. Shorten this entry or remove another one.".into();
             return;
         }
         let (l, k) = (self.layer, self.key);
@@ -345,7 +364,7 @@ impl Editor {
                 .unwrap_or_default();
             Arc::make_mut(&mut next).texts[slot] = isycat::Text::new(&plain, &shift).unwrap();
         }
-        if next.text_bytes() > 480 {
+        if next.macros.bytes().len() > next.macro_capacity() || next.text_bytes() > 480 {
             self.status = "Not enough text storage for this pack.".into();
             return;
         }
