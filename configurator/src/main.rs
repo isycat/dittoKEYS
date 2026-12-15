@@ -126,6 +126,7 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
 }
 
 mod shell;
+mod shortcuts;
 use shell::{header, nav};
 fn body(ui: Ui, width: f64) {
     let e = ui.get();
@@ -150,6 +151,7 @@ fn body(ui: Ui, width: f64) {
 #[compost]
 fn app() {
     let ui = remember(Editor::default);
+    shortcuts::install(ui);
     material_theme()
         .theme(|| {
             let mut scheme = MaterialColorScheme::dark();
@@ -474,6 +476,20 @@ fn preview_snapshot() {
         )
         .unwrap();
         if page == "dittoKEYS" {
+            use compost_ui::{
+                KeyboardEvent,
+                winit::{
+                    event::ElementState,
+                    keyboard::{KeyCode, NamedKey, PhysicalKey},
+                },
+            };
+            let mut press = KeyboardEvent::named(NamedKey::Pause, ElementState::Pressed);
+            press.physical_key = PhysicalKey::Code(KeyCode::Pause);
+            renderer.inject_key_event(press.clone());
+            press.state = ElementState::Released;
+            renderer.inject_key_event(press);
+            renderer.render_frames(3);
+            renderer.inspect_components().labeled("Assign to Pause");
             for (from, to, expected) in [("a: A", "s: S", "s: A"), ("Assign B", "a: S", "a: B")] {
                 let src = center!(from);
                 let dst = center!(to);

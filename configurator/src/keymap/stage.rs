@@ -472,7 +472,7 @@ fn tabs(ui: Ui, width: f64) {
                 }
             })
     };
-    let hint = "Click a key to change it, or drag from the picker onto the board. Drag key to key to swap. Select Apply to save edits to your keyboard.";
+    let hint = "Click a key to change it, or drag from the picker onto the board. Drag key to key to swap. Press a key on your keyboard to select it.";
     if width > 835. {
         row()
             .modifier(Modifier::new().fill_max_width())

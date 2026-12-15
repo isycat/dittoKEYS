@@ -119,6 +119,7 @@ pub struct Editor {
     pub shift: String,
     pub trial: String,
     pub painting: bool,
+    pub paint_until: Option<compost_ui::time::Instant>,
     pub animate: bool,
     pub hit: u32,
     pub brush: Option<[u8; 3]>,
@@ -154,7 +155,7 @@ impl Default for Editor {
             undo: vec![],
             adjusting: None,
             redo: vec![],
-            key: KEYS.iter().find(|k| k.id == "paus").unwrap().index,
+            key: KEYS[0].index,
             layer: 0,
             page: Page::Keymap,
             behaviour: 0,
@@ -175,6 +176,7 @@ impl Default for Editor {
             shift: String::new(),
             trial,
             painting: false,
+            paint_until: None,
             animate: motion_enabled(),
             hit: 0,
             brush: Some(isycat::PALETTE[initial]),
@@ -337,6 +339,7 @@ impl Editor {
             self.load_text(self.text_slot)
         }
         if page != Page::Lighting {
+            self.paint_until = None;
             self.painting = false
         }
         self.status.clear();
@@ -571,7 +574,7 @@ mod tests {
     fn edit_history_and_branch() {
         let mut e = Editor::default();
         let pause = KEYS.iter().find(|k| k.id == "paus").unwrap().index;
-        assert_eq!(e.key, pause);
+        e.select(pause);
         e.assign(22);
         assert!(e.changed());
         e.history(true);
