@@ -1,5 +1,5 @@
 use keyboard_core::{engine::Engine, typing::Typing};
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameMode {
     pub active: bool,
     pub follow: bool,

@@ -9,7 +9,7 @@ pub struct Rule {
     pub remove: u8,
     pub send: u16,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub debounce: u32,
     pub hold_ms: u32,

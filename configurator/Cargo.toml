@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+keyboard-core = {path="../keyboard-core"}
 compost-ui = "0.1.4"
 compost-components = { package = "compost-ui-components", version = "0.1.2", default-features = false }
 isycat = { path = "../isycat", features = ["native"] }
@@ -12,3 +13,13 @@ compost-foundation = { package = "compost-ui-foundation", version = "0.1.0" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
+# WebHID promises and byte arrays are bound directly from Rust.
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+futures-channel = "0.3"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Native HID access without a daemon. The worker drives the same async protocol as WebHID.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native","linux-native-basic-udev"] }
+pollster = "0.4"
+

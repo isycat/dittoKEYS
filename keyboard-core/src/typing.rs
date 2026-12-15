@@ -33,7 +33,7 @@ pub fn method(ch: char) -> Method {
     }
     Method::AltX(ch)
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
     pub key_ms: u32,
     pub confirm_ms: u32,
