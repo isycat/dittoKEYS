@@ -32,6 +32,16 @@ $env:CTRL_BEHAVIOR = "1"
 & $emu $elf $qmk
 Remove-Item Env:CTRL_BEHAVIOR
 
+# Swedish letters, em and en dashes, Right Alt fallbacks
+$env:CTRL_SYMBOLS = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_SYMBOLS
+
+# Rust HID control requests, idle repeats and USB bus reset
+$env:CTRL_HID = "1"
+& $emu $elf
+Remove-Item Env:CTRL_HID
+
 # 64 presses of A with 9 ms hold and 18,137 µs between presses
 $env:CTRL_BENCH = "1"
 & $emu $elf $qmk

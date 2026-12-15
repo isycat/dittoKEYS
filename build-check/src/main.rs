@@ -154,8 +154,15 @@ fn matrix(run: &Path, cold_all: bool) -> Result<()> {
     if edited == original {
         return Err("expected v12 Caps binding in staged YAML".into());
     }
-    let mut timings =
-        String::from("mode,initial_cache,initial_s,keymap_edit_s,restore_s,binary_bytes\n");
+    let rust_path = src.join("isycat/src/game_mode.rs");
+    let rust = fs::read_to_string(&rust_path)?;
+    let changed = rust.replacen("(0x3a, self.target)", "(0x3b, self.target)", 1);
+    if changed == rust {
+        return Err("expected game mode F1 substitution in staged Rust source".into());
+    }
+    let mut timings = String::from(
+        "mode,initial_cache,initial_s,keymap_edit_s,rust_edit_s,restore_s,binary_bytes\n",
+    );
     for (mode, features) in MODES {
         let out = run.join(mode);
         fs::create_dir(&out)?;
@@ -179,9 +186,20 @@ fn matrix(run: &Path, cold_all: bool) -> Result<()> {
         let edit_time = build(&src, &target, features, "keymap edit")?;
         let edit = out.join("edit");
         fs::create_dir(&edit)?;
-        if export(&validator, &elf, &edit)? == baseline {
+        let keymap_image = export(&validator, &elf, &edit)?;
+        if keymap_image == baseline {
             return Err("keymap edit did not change firmware".into());
         }
+        // Change just the user's Rust behavior, keeping the previous YAML
+        // fixed so the cost of the source edit can be measured separately.
+        fs::write(&rust_path, &changed)?;
+        let rust_time = build(&src, &target, features, "Rust edit")?;
+        let rust_edit = out.join("rust-edit");
+        fs::create_dir(&rust_edit)?;
+        if export(&validator, &elf, &rust_edit)? == keymap_image {
+            return Err("Rust source edit did not change firmware".into());
+        }
+        fs::write(&rust_path, &rust)?;
         fs::write(&path, &original)?;
         let restore_time = build(&src, &target, features, "restore")?;
         let restored = out.join("restore");
@@ -190,7 +208,7 @@ fn matrix(run: &Path, cold_all: bool) -> Result<()> {
             return Err("restored firmware did not match baseline".into());
         }
         timings.push_str(&format!(
-            "{mode},{cache},{initial:.3},{edit_time:.3},{restore_time:.3},{}\n",
+            "{mode},{cache},{initial:.3},{edit_time:.3},{rust_time:.3},{restore_time:.3},{}\n",
             baseline.len()
         ));
         fs::write(run.join("timings.csv"), &timings)?;
@@ -251,6 +269,8 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
         &[("CTRL_EXTENDED", "1"), ("CTRL_PORT_TWO", "1")],
     )?;
     play("both", "behavior", true, &[("CTRL_BEHAVIOR", "1")])?;
+    play("both", "symbols", true, &[("CTRL_SYMBOLS", "1")])?;
+    play("both", "HID", false, &[("CTRL_HID", "1")])?;
     play("both", "benchmark", true, &[("CTRL_BENCH", "1")])?;
     play(
         "both",

@@ -10,7 +10,7 @@ Each run gets a new directory under `target/build-check`. The console prints its
 
 `timings.csv` records wall time for Cargo release builds. The first build uses a fresh target directory. The remaining two modes reuse compiled dependencies. Pass `-- --cold-all` to give each mode its own fresh target directory. These times exclude workspace staging, image validation and emulation. They include Cargo startup, build scripts, compilation and linking.
 
-The warm checks change Caps from F24 to F23 in the staged keymap, rebuild, restore the original YAML and rebuild again. They require a changed application binary and a byte-for-byte match after restoration. The `edit` and `restore` directories contain those separate outputs. The original checkout stays unchanged.
+The warm checks first change Caps from F24 to F23 in the staged keymap. The next build changes only the Rust game mode code to substitute F2 instead of F1. Both edits must change the application binary. A final build restores both files and requires a byte-for-byte match with the original application. The `edit`, `rust-edit` and `restore` directories contain those separate outputs. The original checkout stays unchanged.
 
 ## Optional ARM replay
 
@@ -20,4 +20,4 @@ Build the [emulator](../emulator/README.md) first. Use `-- --emulate` to run the
 cargo run --offline --locked --manifest-path build-check/Cargo.toml -- --replay target/build-check/<run> --reference path/to/massdrop_ctrl_isycat_v12_emdash.bin
 ```
 
-The suite compares all three builds with the reference, exercises the second hub port, navigation, media and timing, then tests raw HID traffic and reboots with three simulated storage layouts for both protocols. A failure returns a nonzero exit code. The comparison cannot verify physical timing, bootloader behavior or flash safety.
+The suite compares all three builds with the reference, exercises the second hub port, navigation, media, symbols and timing, then tests HID, raw HID traffic and reboots with three simulated storage layouts for both protocols. A failure returns a nonzero exit code. The comparison cannot verify physical timing, bootloader behavior or flash safety.
