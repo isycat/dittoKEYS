@@ -27,12 +27,17 @@ const TRACE: &[(u32, u64, u64)] = &[
     (45, 290, 330),
     (66, 302, 318), // Fn+P
 ];
-const END_US: u64 = 345_000;
+const TEXT: &[(u32, u64, u64)] = &[
+    (44, 350, 495), // AltGr
+    (25, 368, 396), // å
+    (65, 449, 480), // ö
+];
 const WARMUP_SCANS: usize = 24;
 
 #[derive(Default)]
 struct Machine {
     qmk: bool,
+    extended: bool,
     count: u64, // emulated instructions
     rate: u64,  // post-warmup instructions per microsecond
     epoch: u64,
@@ -50,6 +55,7 @@ impl Machine {
     fn new(qmk: bool) -> Self {
         Self {
             qmk,
+            extended: env::var_os("CTRL_EXTENDED").is_some(),
             rate: if qmk { 24 } else { 60 },
             stop_at: 8_000_000,
             low_sp: 0x20020000,
@@ -154,13 +160,27 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
             cpu.get_data_mut().report(packet);
         })
         .unwrap();
+        // v12 keyboard_leds reads one of these two class outputs.
+        assert_eq!(
+            &image[0x81d0..0x81d8],
+            &[0xa4, 0x2f, 0, 0x20, 0xa8, 0x2f, 0, 0x20]
+        );
         // timer_read64 loads this software counter. Stand in for the TC ISR.
         cpu.add_mem_hook(
             HookType::MEM_READ,
             0x200029b0,
             0x200029b3,
             |cpu, _, _, _, _| {
-                let millis = cpu.get_data().time_us() / 1000;
+                let now = cpu.get_data().time_us();
+                let millis = now / 1000;
+                let h = &mut cpu.get_data_mut().usb;
+                if h.due.is_some_and(|t| t <= now) {
+                    h.due = None;
+                    h.lock_writes += 1;
+                    let bits = h.locks;
+                    cpu.mem_write(0x20002fa4, &[bits]).unwrap();
+                    cpu.mem_write(0x20002fa8, &[bits]).unwrap();
+                }
                 cpu.mem_write(0x200029b0, &millis.to_le_bytes()).unwrap();
                 true
             },
@@ -244,25 +264,74 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
         scans[scans.len() / 2],
         scans[scans.len() * 99 / 100]
     );
-    let mut latency = vec![];
-    for &(_, down, _) in TRACE {
-        if let Some((at, _)) = m
-            .reports
-            .iter()
-            .find(|(t, _)| *t >= down * 1000 && *t < down * 1000 + 10_000)
-        {
-            latency.push(at - down * 1000)
-        }
-    }
-    latency.sort_unstable();
-    println!("Modeled onset to first report (µs) {latency:?}");
-    if m.reports.len() != 36 || env::var_os("CTRL_TRACE").is_some() {
+    let expected = if m.extended { 60 } else { 36 };
+    if m.reports.len() != expected || env::var_os("CTRL_TRACE").is_some() {
         for (at, p) in &m.reports {
             println!("{at:7} us {p:02x?}")
         }
     }
-    assert_eq!(m.reports.len(), 36, "incomplete report trace");
+    assert_eq!(m.reports.len(), expected, "incomplete report trace");
+    // Measure the first emitted report for each action. Layer keys by
+    // themselves are silent, and the GUI tap is resolved on release.
+    let mut latency = [
+        (0, 0),
+        (1, 2),
+        (2, 4),
+        (3, 8),
+        (4, 12),
+        (5, 13),
+        (6, 16),
+        (7, 17),
+        (9, 24),
+        (10, 28),
+        (12, 32),
+    ]
+    .map(|(i, report)| {
+        let (_, press, release) = TRACE[i];
+        let onset = if i == 10 { release } else { press };
+        m.reports[report]
+            .0
+            .checked_sub(onset * 1000)
+            .expect("report before physical input")
+    });
+    latency.sort_unstable();
+    println!(
+        "Modeled first report (µs) median {}, max {}, samples {latency:?}",
+        latency[5], latency[10]
+    );
+    if m.extended {
+        verify_text(m)
+    }
     m.reports.clone()
+}
+
+fn verify_text(m: &Machine) {
+    assert_eq!(m.usb.lock_writes, 2);
+    assert_eq!(m.usb.locks, 0);
+    let reports = &m.reports[36..];
+    let key = |mods, k| [mods, 0, k, 0, 0, 0, 0, 0];
+    for i in [0, 22] {
+        assert_eq!(reports[i].1, key(0, 0x53));
+        assert_eq!(reports[i + 1].1, key(0, 0));
+    }
+    for (i, digits) in [[0x62, 0x5a, 0x5a, 0x61], [0x62, 0x5a, 0x5c, 0x5e]]
+        .into_iter()
+        .enumerate()
+    {
+        let seq = &reports[2 + 10 * i..12 + 10 * i];
+        for (pair, digit) in seq.chunks_exact(2).zip(digits) {
+            assert_eq!(pair[0].1, key(4, 0));
+            assert_eq!(pair[1].1, key(4, digit));
+        }
+        assert_eq!(seq[8].1, key(4, 0));
+        assert_eq!(seq[9].1, key(0, 0));
+        println!("{} Alt held for {} µs", ["å", "ö"][i], seq[9].0 - seq[0].0);
+    }
+    let restore = reports[22].0 - reports[21].0;
+    assert!(
+        (398_000..420_000).contains(&restore),
+        "unexpected Num Lock restore delay {restore} µs"
+    );
 }
 fn word(cpu: &Cpu, address: u64) -> u32 {
     let mut b = [0; 4];
