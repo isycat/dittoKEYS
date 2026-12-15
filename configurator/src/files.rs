@@ -1,5 +1,6 @@
 //! File handling never writes to the keyboard. Import stages an undoable edit.
 use super::*;
+use crate::descriptor::Device;
 use firmware_image::drop_ctrl_v1 as board;
 use std::sync::Arc;
 #[path = "simulation.rs"]
@@ -38,18 +39,29 @@ pub struct Files {
 struct Prepared {
     protocol: Protocol,
     config: Arc<Config>,
+    remap_names: Vec<String>,
     bytes: Result<Arc<[u8]>>,
 }
 impl Files {
-    fn prepare(&mut self, config: Option<&Arc<Config>>) {
+    fn prepare(&mut self, config: Option<&Arc<Config>>, device: Option<&Device>) {
         self.simulation.bundle_changed();
         self.exported = None;
         self.defaults = config.map(|config| {
+            let target = Device::offline();
+            let source = device.unwrap_or(target);
             let bytes = self
                 .protocol
                 .image()
                 .ok_or_else(|| "This firmware is not bundled.".to_string())
-                .and_then(|(image, _)| bundle::with_defaults(image, config))
+                .and_then(|(image, _)| {
+                    let mut translated = config.as_ref().clone();
+                    translated.settings.groups = target.translate_groups(
+                        &source.remap_names,
+                        config.settings.groups,
+                        target.behaviour.groups,
+                    )?;
+                    bundle::with_defaults(image, &translated)
+                })
                 .and_then(|image| {
                     board::check_binary(&image).map_err(|e| e.to_string())?;
                     Ok(Arc::from(image))
@@ -57,21 +69,25 @@ impl Files {
             Prepared {
                 protocol: self.protocol,
                 config: config.clone(),
+                remap_names: source.remap_names.clone(),
                 bytes,
             }
         });
     }
-    fn needs_sync(&self, config: &Arc<Config>) -> bool {
-        self.defaults
-            .as_ref()
-            .is_some_and(|p| p.protocol != self.protocol || !Arc::ptr_eq(&p.config, config))
+    fn needs_sync(&self, config: &Arc<Config>, device: Option<&Device>) -> bool {
+        self.defaults.as_ref().is_some_and(|p| {
+            p.protocol != self.protocol
+                || !Arc::ptr_eq(&p.config, config)
+                || p.remap_names != device.unwrap_or_else(|| Device::offline()).remap_names
+        })
     }
-    fn sync(&mut self, config: &Arc<Config>) {
-        if !self.needs_sync(config) {
+    fn sync(&mut self, config: &Arc<Config>, device: Option<&Device>) {
+        if !self.needs_sync(config, device) {
             return;
         }
         if let Some(previous) = &mut self.defaults
             && previous.protocol == self.protocol
+            && previous.remap_names == device.unwrap_or_else(|| Device::offline()).remap_names
             && let Some(bytes) = config.encode()
             && previous.config.encode() == Some(bytes)
         {
@@ -79,7 +95,7 @@ impl Files {
             previous.config = config.clone();
             return;
         }
-        self.prepare(Some(config));
+        self.prepare(Some(config), device);
     }
     fn bundled(&self) -> Result<&[u8]> {
         match &self.defaults {
@@ -96,14 +112,17 @@ impl Files {
     }
 }
 fn sync_bundle(ui: Ui) {
-    if ui.with(|s| s.files.needs_sync(&s.config)) {
-        ui.with_mut(|s| s.files.sync(&s.config));
+    if ui.with(|s| s.files.needs_sync(&s.config, s.device.as_deref())) {
+        ui.with_mut(|s| s.files.sync(&s.config, s.device.as_deref()));
     }
 }
 fn defaults_switch(ui: Ui) {
     let enabled = ui.with(|s| s.files.defaults.is_some());
     toggle("Use editor settings on first boot", enabled, move |value| {
-        ui.with_mut(|s| s.files.prepare(value.then_some(&s.config)))
+        ui.with_mut(|s| {
+            s.files
+                .prepare(value.then_some(&s.config), s.device.as_deref())
+        })
     });
     if enabled {
         note(
@@ -160,8 +179,10 @@ fn select_protocol(ui: Ui, protocol: Protocol) {
                     ui.with_mut(|s| {
                         if s.files.protocol != value {
                             s.files.protocol = value;
-                            s.files
-                                .prepare(s.files.defaults.is_some().then_some(&s.config));
+                            s.files.prepare(
+                                s.files.defaults.is_some().then_some(&s.config),
+                                s.device.as_deref(),
+                            );
                         }
                     })
                 },

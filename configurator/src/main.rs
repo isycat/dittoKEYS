@@ -37,6 +37,65 @@ use editor::{Editor, Page, Target};
 use isycat::{Config, DEFAULT, KEYS, LEDS};
 type Ui = State<Editor>;
 
+fn finish_transfer(
+    e: &mut Editor,
+    result: Result<connection::Read, String>,
+    apply: bool,
+    keep: bool,
+) {
+    e.busy = false;
+    let update = result.and_then(|read| {
+        let groups = if keep {
+            let translated = read.device.translate_groups(
+                &e.info().remap_names,
+                e.config.settings.groups,
+                read.snapshot.0.settings.groups,
+            );
+            Some(translated.map_err(|why| {
+                format!("{why} Local edits were kept offline. Export your profile before replacing them.")
+            })?)
+        } else {
+            None
+        };
+        Ok((read, groups))
+    });
+    match update {
+        Ok((read, groups)) => {
+            let draft = e.config.clone();
+            if let Some(link) = read.link {
+                e.link = Some(link);
+                e.telemetry = Default::default();
+            }
+            e.device = Some(read.device);
+            let (config, locks, voltage) = read.snapshot;
+            e.read(config, locks, voltage);
+            if let Some(groups) = groups {
+                e.edit(|c| {
+                    let active = c.game.active;
+                    *c = (*draft).clone();
+                    c.game.active = active;
+                    c.settings.groups = groups;
+                });
+                e.load_text(e.text_slot);
+                e.status =
+                    "Connected. Review your local settings, then select Apply to send them.".into();
+            } else {
+                e.status = if apply {
+                    "Configuration sent"
+                } else {
+                    "Read from keyboard"
+                }
+                .into();
+            }
+        }
+        Err(error) => {
+            e.status = error;
+            e.link = None;
+            e.connected = false;
+        }
+    }
+}
+
 fn transfer(state: Ui, apply: bool, keep: bool) {
     let action = state.with_mut(|e| {
         if e.busy {
@@ -59,37 +118,14 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
     });
     if let Some(action) = action {
         connection::start(state, action, move |result| {
-            state.with_mut(|e| {
-                e.busy = false;
-                match result {
-                    Ok((config, locks, voltage)) => {
-                        let draft=e.config.clone();
-                        e.read(config, locks, voltage);
-                        if keep{
-                            e.edit(|c|{let active=c.game.active;*c=(*draft).clone();c.game.active=active;});
-                            e.load_text(e.text_slot);
-                            e.status="Connected. Review your local settings, then select Apply to send them.".into();
-                            return;
-                        }
-                        e.status = if apply {
-                            "Configuration sent"
-                        } else {
-                            "Read from keyboard"
-                        }
-                        .into()
-                    }
-                    Err(error) => {
-                        e.status = error;
-                        e.connected = false
-                    }
-                }
-            })
+            state.with_mut(|e| finish_transfer(e, result, apply, keep));
         });
     }
 }
 
 fn header(ui: Ui, width: f64) {
     let e = ui.get();
+    let known = e.device.is_some();
     let wide = width >= 900.;
     flow_row()
         .modifier(Modifier::new().fill_max_width())
@@ -118,6 +154,8 @@ fn header(ui: Ui, width: f64) {
                     title(
                         if e.connected {
                             "isycat  ·  Native HID"
+                        } else if known {
+                            "isycat  ·  Disconnected"
                         } else {
                             "isycat  ·  Offline preview"
                         },
@@ -408,6 +446,63 @@ pub fn start() -> Result<(), wasm_bindgen::JsValue> {
     entry()
         .run_web()
         .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))
+}
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    use std::sync::Arc;
+    fn device() -> descriptor::Device {
+        descriptor::Device::parse(&std::array::from_fn(|i| {
+            isycat::descriptor(i as u8).unwrap().to_string()
+        }))
+        .unwrap()
+    }
+    fn read(d: descriptor::Device) -> connection::Read {
+        let mut c = Config::default();
+        c.settings.groups = 0b110000;
+        c.game.active = true;
+        connection::Read {
+            snapshot: (c, 3, 4990),
+            device: Arc::new(d),
+            link: None,
+        }
+    }
+    #[test]
+    fn keep_reorders_local_switches_and_undo_restores_keyboard() {
+        let mut e = Editor::default();
+        e.edit(|c| c.settings.groups = 1);
+        let mut remote = device();
+        remote.remap_names.swap(0, 1);
+        remote.remap_names.push("new_group".into());
+        finish_transfer(&mut e, Ok(read(remote)), false, true);
+        assert!(e.connected && e.config.game.active);
+        assert_eq!(e.config.settings.groups, 0b100010);
+        assert_eq!(e.saved.settings.groups, 0b110000);
+        e.history(true);
+        assert_eq!(e.config.settings.groups, 0b110000);
+        assert!(!e.changed());
+    }
+    #[test]
+    fn failed_replacement_keeps_draft_with_its_descriptor() {
+        let mut e = Editor::default();
+        let mut previous = device();
+        previous.remap_names.swap(0, 1);
+        let previous = Arc::new(previous);
+        e.device = Some(previous.clone());
+        e.edit(|c| c.settings.groups = 1);
+        let draft = e.config.clone();
+        let mut remote = device();
+        let missing = remote.remap_names.remove(1);
+        finish_transfer(&mut e, Ok(read(remote)), false, true);
+        assert!(e.status.contains(&missing));
+        assert!(!e.connected && e.changed());
+        finish_transfer(&mut e, Err("Disconnected".into()), false, true);
+        assert!(Arc::ptr_eq(e.device.as_ref().unwrap(), &previous));
+        assert!(Arc::ptr_eq(&e.config, &draft));
+        finish_transfer(&mut e, Ok(read(device())), false, false);
+        assert!(!Arc::ptr_eq(e.device.as_ref().unwrap(), &previous));
+        assert!(e.connected && !e.changed());
+    }
 }
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
