@@ -69,7 +69,7 @@ fn tap_hold_and_dance() {
     let mut e = Engine::new(SETTINGS);
     press(&mut e, "lgui", true, 0);
     let v = press(&mut e, "lgui", false, 100);
-    assert!(matches!(v[0],Event::Hid(r) if r.boot()[..3]==[4,0,0x72]));
+    assert!(matches!(v[1],Event::Hid(r) if r.boot()[..3]==[4,0,0x72]));
     press(&mut e, "lgui", true, 200);
     press(&mut e, "a", true, 201);
     assert_eq!(e.report().boot()[..3], [8, 0, 4]);

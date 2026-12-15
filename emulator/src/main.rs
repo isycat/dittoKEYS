@@ -7,12 +7,37 @@ use unicorn_engine::{
 #[derive(Default)]
 struct Trace {
     scans: Vec<u64>,
+    packets: Vec<Vec<u8>>,
     hub: Vec<u8>,
     count: u64,
     accesses: VecDeque<(u64, u64, i64, bool)>,
 }
+// Matrix index and half-open scan interval. Exercise keys, layer fallthrough, remaps and tap/hold.
+const TRACE: &[(u32, usize, usize)] = &[
+    (25, 10, 16),
+    (24, 20, 26),
+    (1, 30, 36),
+    (63, 40, 46),
+    (40, 50, 62),
+    (84, 54, 58),
+    (42, 66, 78),
+    (84, 70, 74),
+    (44, 82, 94),
+    (26, 86, 90),
+    (41, 98, 102),
+    (45, 108, 120),
+    (66, 112, 116),
+];
 fn main() {
     let path = env::args_os().nth(1).expect("path to application .bin");
+    let packets = run(&path);
+    if let Some(other) = env::args_os().nth(2) {
+        let reference = run(&other);
+        assert_eq!(packets, reference, "HID traces differ");
+        println!("{} identical keyboard reports", packets.len());
+    }
+}
+fn run(path: &std::ffi::OsStr) -> Vec<Vec<u8>> {
     let file = fs::read(path).unwrap();
     let elf = file.starts_with(b"\x7fELF");
     let image = if elf { load_elf(&file) } else { file };
@@ -52,6 +77,18 @@ fn main() {
     cpu.reg_write(Reg::SP, word(0)).unwrap();
     // v12 timer_read64 loads this software counter. Stand in for the TC ISR only on this build.
     if v12 {
+        // send_keyboard copies two words from r4 immediately before submitting the report.
+        assert_eq!(
+            &image[0x8388..0x8392],
+            &[0x09, 0x4a, 0x23, 0x68, 0x13, 0x60, 0x63, 0x68, 0x53, 0x60]
+        );
+        cpu.add_code_hook(0xc388, 0xc388, |cpu, _, _| {
+            let ptr = cpu.reg_read(Reg::R4).unwrap();
+            let packet = cpu.mem_read_as_vec(ptr, 8).unwrap();
+            println!("v12 keyboard {packet:02x?}");
+            cpu.get_data_mut().packets.push(packet);
+        })
+        .unwrap();
         cpu.add_mem_hook(
             HookType::MEM_READ,
             0x200029b0,
@@ -130,9 +167,52 @@ fn main() {
             {
                 println!("serial {address:08x} {value:02x}");
             }
+            // Active-low row strobes. QMK also repeats OUTCLR while changing direction.
+            if kind == MemType::WRITE
+                && matches!(address, 0x41008014 | 0x41008094)
+                && value.count_ones() == 1
+            {
+                let row = match (address, value.trailing_zeros()) {
+                    (0x41008094, n @ 4..=9) => Some(n - 4),
+                    (0x41008014, n @ 10..=11) => Some(n - 4),
+                    (0x41008094, n @ 10..=12) => Some(n - 2),
+                    _ => None,
+                };
+                if let Some(row) = row {
+                    let scan = cpu.get_data().scans.len();
+                    let mut pins = 255u8;
+                    for &(key, from, until) in TRACE {
+                        if key / 8 == row && (from..until).contains(&scan) {
+                            pins &= !(1 << (key % 8))
+                        }
+                    }
+                    cpu.mem_write(0x41008020, &[pins]).unwrap();
+                }
+            }
+            if kind == MemType::WRITE
+                && (0x41000105..0x41000200).contains(&address)
+                && address & 15 == 5
+                && value & 128 != 0
+            {
+                let ep = (address - 0x41000105) / 32;
+                let word = |addr| {
+                    u32::from_le_bytes(cpu.mem_read_as_vec(addr, 4).unwrap().try_into().unwrap())
+                        as u64
+                };
+                let bank = word(0x41000024) + ep * 32 + 16;
+                let data = cpu
+                    .mem_read_as_vec(word(bank), (word(bank + 4) & 0x3fff) as usize)
+                    .unwrap();
+                println!("USB IN {ep} {data:02x?}");
+                cpu.get_data_mut().packets.push(data);
+            }
             let pc = cpu.reg_read(Reg::PC).unwrap();
             let data = cpu.get_data_mut();
-            if address == 0x41008094 && kind == MemType::WRITE && value == 16 {
+            if address == 0x41008094
+                && kind == MemType::WRITE
+                && value == 16
+                && data.scans.last().is_none_or(|&prev| data.count - prev > 8)
+            {
                 data.scans.push(data.count);
             }
             let item = (pc, address, value, kind == MemType::WRITE);
@@ -146,7 +226,7 @@ fn main() {
         },
     )
     .unwrap();
-    let result = cpu.emu_start(word(4), 0, 5_000_000, 2_000_000);
+    let result = cpu.emu_start(word(4), 0, 5_000_000, 3_000_000);
     if v12 || elf {
         let hub = usb2422::Config {
             ids: [0x04d8, 0xeec5, 0x0101],
@@ -192,9 +272,12 @@ fn main() {
         cpu.get_data().count,
         cpu.reg_read(Reg::PC).unwrap()
     );
+    assert!(cpu.get_data().scans.len() > 125, "trace incomplete");
+    assert_eq!(cpu.get_data().packets.len(), 36, "incomplete report trace");
     if result.is_err() {
         std::process::exit(1)
     }
+    cpu.get_data().packets.clone()
 }
 
 /// Collect initialized flash segments only. An ELF file may contain debug and symbol data.
