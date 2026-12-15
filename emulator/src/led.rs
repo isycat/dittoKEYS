@@ -12,6 +12,7 @@ struct Chip {
     enabled: [u8; 24],
     lit: [u8; 24],
     peak: u8,
+    history: Vec<(u64, u8)>,
     mode: u8,
     pages: usize,
     rejected: usize,
@@ -25,7 +26,10 @@ impl Bus {
         };
         self.register = None;
     }
-    pub(super) fn write(&mut self, value: u8) {
+    pub(super) fn current(&self) -> impl Iterator<Item = &[(u64, u8)]> {
+        self.chips.iter().map(|c| c.history.as_slice())
+    }
+    pub(super) fn write(&mut self, value: u8, us: u64) {
         let Some(reg) = self.register else {
             self.register = Some(value);
             return;
@@ -53,6 +57,9 @@ impl Bus {
             }
             (3, 0) => chip.mode = value,
             (3, 1) => {
+                if chip.history.last().is_none_or(|&(_, v)| v != value) {
+                    chip.history.push((us, value));
+                }
                 chip.peak = chip.peak.max(value);
             }
             _ => {}

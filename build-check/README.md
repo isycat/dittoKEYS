@@ -33,4 +33,4 @@ Build the [emulator](../emulator/README.md) first. Use `-- --emulate` to run the
 cargo run --offline --locked --manifest-path build-check/Cargo.toml -- --replay target/build-check/<run> --reference path/to/massdrop_ctrl_isycat_v12_emdash.bin
 ```
 
-The suite compares all three builds with the reference, exercises the second hub port, navigation, media, symbols and timing, then tests HID, raw HID traffic, VIA macro persistence and reboots with three simulated storage layouts for both protocols. A failure returns a nonzero exit code. The comparison cannot verify physical timing, bootloader behavior or flash safety.
+The suite compares all three builds with the reference. It exercises all 87 switches, navigation, media, symbols, held AltGr, timing and simulated supply drops on both hub orientations. It also tests HID, raw HID traffic, VIA macro persistence and reboots with three simulated storage layouts for both protocols. A failure returns a nonzero exit code. The comparison cannot verify physical timing, bootloader behavior or flash safety.

@@ -5,16 +5,19 @@ pub(super) struct Shift {
     data: bool,
     value: u16,
     bits: usize,
-    words: Vec<u16>,
+    pub(super) latches: Vec<(u64, u16)>,
 }
 impl Shift {
-    pub(super) fn verify(&self, port_two: bool) {
+    pub(super) fn verify(&self, port_two: bool, power: bool) {
         let (route, final_state) = if port_two {
             (0xe560u16, 0xe350)
         } else {
             (0xcea0, 0xcb90)
         };
-        let mut states = self.words.clone();
+        let mut states: Vec<_> = self.latches.iter().map(|&(_, word)| word).collect();
+        if power && let Some(i) = states.iter().position(|&s| s == final_state) {
+            states.truncate(i + 1)
+        }
         states.dedup();
         assert_eq!(self.bits, 0, "partial shift transaction");
         // v12 changes the downstream port and LED shutdown in two latches.
@@ -35,9 +38,9 @@ impl Shift {
             states[7..] == [final_state] || states[7..] == [final_state & !16, final_state],
             "unexpected downstream power states {states:04x?}"
         );
-        println!("Shift register {:04x?}", self.words);
+        println!("Shift register {:04x?}", states);
     }
-    fn write(&mut self, address: u64, v: u32) {
+    fn write(&mut self, address: u64, v: u32, us: u64) {
         match address {
             0x41008014 | 0x41008018 if v & 0x1000 != 0 => self.data = address == 0x41008018,
             0x41008018 if v & 0x2000 != 0 => {
@@ -50,7 +53,7 @@ impl Shift {
             }
             0x41008098 if v & 0x4000 != 0 && self.bits != 0 => {
                 assert_eq!(self.bits, 16);
-                self.words.push(self.value);
+                self.latches.push((us, self.value));
                 self.bits = 0;
             }
             _ => {}
@@ -112,10 +115,15 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
             }
             0x43001c2e => cpu.mem_write(address, &[1]).unwrap(),
             0x43001c40 => {
-                let v: u16 = match word(cpu, 0x43001c04) & 31 {
+                let input = word(cpu, 0x43001c04) & 31;
+                let m = cpu.get_data_mut();
+                let us = m.elapsed_us();
+                let v: u16 = match input {
+                    12 if m.scenario == Scenario::Power => m.power.voltage(us),
                     12 => 2600,
-                    14 if !cpu.get_data().port_two => 1200,
-                    13 if cpu.get_data().port_two => 1200,
+                    14 if !m.port_two => 1200,
+                    13 if m.port_two => 1200,
+                    13 | 14 if m.scenario == Scenario::Power => m.power.extra(us),
                     _ => 0,
                 };
                 cpu.mem_write(address, &v.to_le_bytes()).unwrap();
@@ -123,7 +131,8 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
             _ => {}
         }
     } else {
-        cpu.get_data_mut().shift.write(address, value);
+        let us = cpu.get_data().elapsed_us();
+        cpu.get_data_mut().shift.write(address, value, us);
         if address == 0x40003424 {
             cpu.get_data_mut().led.select(value as u8);
             if value & 0x2000 != 0 {
@@ -136,7 +145,7 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
                 cpu.mem_write(address + 20, &[0]).unwrap()
             }
             0x40003028 => cpu.get_data_mut().hub.push(value as u8),
-            0x40003428 => cpu.get_data_mut().led.write(value as u8),
+            0x40003428 => cpu.get_data_mut().led.write(value as u8, us),
             0x41008014 | 0x41008094 if value.count_ones() == 1 => matrix(cpu, address, value),
             _ => {}
         }
@@ -157,7 +166,14 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
     if row == 0 && m.scans.last().is_none_or(|&prev| m.count - prev > 8) {
         if m.epoch == 0 {
             m.warmup += 1;
-            if m.warmup == WARMUP_SCANS {
+            // Wait for USB wake and the actual LED shutdown line as well
+            // as the minimum scan count. This keeps both benchmarks lit.
+            if m.warmup >= WARMUP_SCANS
+                && m.shift
+                    .latches
+                    .last()
+                    .is_some_and(|&(_, word)| word & 16 != 0)
+            {
                 m.epoch = m.count;
                 m.usb.start(m.epoch);
                 m.stop_at = m.deadline(m.scenario.end_us());
@@ -204,8 +220,9 @@ fn start_dma(cpu: &mut Cpu, value: u32) {
         .unwrap();
     let m = cpu.get_data_mut();
     assert_eq!(m.dma.due, 0, "overlapping LED transfers");
+    let us = m.elapsed_us();
     for &byte in &payload {
-        m.led.write(byte);
+        m.led.write(byte, us);
     }
     if len == 193 {
         assert_eq!(payload[0], 0);
