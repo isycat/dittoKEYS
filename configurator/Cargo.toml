@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+yaml-rust = "0.4.5"
 keyboard-core = {path="../keyboard-core"}
 compost-ui = "0.1.4"
 compost-components = { package = "compost-ui-components", version = "0.1.2", default-features = false }

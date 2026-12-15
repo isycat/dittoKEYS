@@ -39,6 +39,7 @@ pub enum Page {
     Lighting,
     Game,
     Device,
+    #[cfg(not(target_family="wasm"))]
     Ide,
 }
 #[derive(Clone)]
@@ -60,6 +61,7 @@ pub struct Editor {
     pub status: String,
     pub busy: bool,
     pub connected: bool,
+    pub link:Option<crate::connection::Link>,
     pub locks: u8,
     pub voltage: u16,
     pub text_slot: usize,
@@ -67,6 +69,8 @@ pub struct Editor {
     pub shift: String,
     pub trial: String,
     pub painting: bool,
+    pub animate: bool,
+    pub hit: u32,
     pub brush: Option<[u8; 3]>,
     pub slot: Option<usize>,
 
@@ -97,6 +101,7 @@ impl Default for Editor {
             status: String::new(),
             busy: false,
             connected: false,
+            link:None,
             locks: 0,
             voltage: 0,
             text_slot: 0,
@@ -104,6 +109,8 @@ impl Default for Editor {
             shift: String::new(),
             trial: "åäö — ¡".into(),
             painting: false,
+            animate: true,
+            hit: 0,
             brush: Some(isycat::PALETTE[9]),
             slot: Some(9),
 

@@ -8,20 +8,29 @@ type Snapshot = (Config, u8, u16);
 trait Transport {
     async fn exchange(&mut self, packet: Packet) -> Result<Packet>;
 }
-async fn transfer(link: &mut impl Transport, apply: Option<Config>) -> Result<Snapshot> {
+async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool)> {
     let mut request = [0; 32];
-    request[0] = 0xd0;
+    request[0] = command;
     let hello = link.exchange(request).await?;
-    if hello[0] != 0xd0
+    if hello[0] != command
         || &hello[1..13] != SIGNATURE
         || hello[13] != VERSION
         || hello[18..20] != (SIZE as u16).to_le_bytes()
+        || hello[20..24] != isycat::protocol::LAYOUT_ID.to_le_bytes()
     {
         return Err(
             "This keyboard does not speak the expected dittoKEYS protocol. No changes were sent."
                 .into(),
         );
     }
+    Ok((
+        hello[14],
+        u16::from_le_bytes([hello[15], hello[16]]),
+        hello[17] != 0,
+    ))
+}
+async fn transfer(link: &mut impl Transport, apply: Option<Config>) -> Result<Snapshot> {
+    status(link, 0xd0).await?;
     let mut payload = [0; SIZE];
     for write in [true, false] {
         if write {
@@ -61,6 +70,11 @@ async fn transfer(link: &mut impl Transport, apply: Option<Config>) -> Result<Sn
             let mut p = [0; 32];
             p[0] = 0xd5;
             p[1..5].copy_from_slice(&hash);
+            if let Some(c) = &apply
+                && !c.game.follow
+            {
+                p[5] = 1 + u8::from(c.game.active);
+            }
             let response = link.exchange(p).await?;
             if response[0] == 0xfe {
                 return Err("Storage unavailable. Existing settings were kept.".into());
@@ -78,25 +92,118 @@ async fn transfer(link: &mut impl Transport, apply: Option<Config>) -> Result<Sn
         return Err("The keyboard readback differs from the requested settings.".into());
     }
     let mut c = Config::decode(&payload).ok_or("Unsupported keyboard configuration.")?;
-    c.game.active = hello[17] != 0;
-    Ok((c, hello[14], u16::from_le_bytes([hello[15], hello[16]])))
+    let (locks, voltage, game) = status(link, 0xd6).await?;
+    c.game.active = game;
+    Ok((c, locks, voltage))
 }
-pub fn start(apply: Option<Config>, complete: impl FnOnce(Result<Snapshot>) + Send + 'static) {
+type Callback = Box<dyn FnOnce(Result<Snapshot>) + Send>;
+type Request = (Option<Box<Config>>, Callback);
+#[derive(Clone)]
+pub struct Link(std::sync::mpsc::Sender<Request>);
+
+/// One owner per HID interface. Serialize telemetry and snapshot traffic so a
+/// reply cannot be consumed by the wrong reader, including on WebHID.
+async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
+    use std::sync::{Arc, mpsc};
+    let (tx, rx) = mpsc::channel::<Request>();
+    ui.with_mut(|e| e.link = Some(Link(tx)));
+    let mut request = Some(first);
+    let mut previous = None;
+    loop {
+        if let Some((apply, done)) = request.take() {
+            let result = transfer(&mut transport, apply.map(|value| *value)).await;
+            if result.is_err() {
+                ui.with_mut(|e| e.link = None);
+                done(result);
+                return;
+            }
+            previous = result
+                .as_ref()
+                .ok()
+                .map(|(c, locks, mv)| (*locks, *mv, c.game.active));
+            done(result);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok(msg) => {
+                request = Some(msg);
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            web::delay().await;
+            match rx.try_recv() {
+                Ok(msg) => {
+                    request = Some(msg);
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        match status(&mut transport, 0xd6).await {
+            Ok(current) if previous != Some(current) => {
+                previous = Some(current);
+                let (locks, mv, active) = current;
+                ui.with_mut(|e| {
+                    e.locks = locks;
+                    e.voltage = mv;
+                    if e.config.game.active == e.saved.game.active {
+                        Arc::make_mut(&mut e.config).game.active = active;
+                    }
+                    Arc::make_mut(&mut e.saved).game.active = active;
+                })
+            }
+            Ok(_) => {}
+            Err(reason) => {
+                ui.with_mut(|e| {
+                    e.link = None;
+                    e.connected = false;
+                    e.status = reason.clone();
+                });
+                while let Ok((_, done)) = rx.try_recv() {
+                    done(Err(reason.clone()))
+                }
+                return;
+            }
+        }
+    }
+}
+pub fn start(
+    ui: crate::Ui,
+    apply: Option<Config>,
+    complete: impl FnOnce(Result<Snapshot>) + Send + 'static,
+) {
+    let first: Request = (apply.map(Box::new), Box::new(complete));
+    let link = ui.with(|e| e.link.clone());
+    if let Some(link) = link {
+        if let Err(mpsc_error) = link.0.send(first) {
+            let (_, done) = mpsc_error.0;
+            done(Err("Keyboard disconnected. Connect again.".into()));
+        }
+        return;
+    }
+    if first.0.is_some() {
+        first.1(Err("Read the keyboard before applying edits.".into()));
+        return;
+    }
     #[cfg(not(target_family = "wasm"))]
-    std::thread::spawn(move || {
-        complete(
-            desktop::open().and_then(|mut link| pollster::block_on(transfer(&mut link, apply))),
-        )
+    std::thread::spawn(move || match desktop::open() {
+        Ok(device) => pollster::block_on(serve(ui, device, first)),
+        Err(error) => first.1(Err(error)),
     });
     #[cfg(target_family = "wasm")]
     wasm_bindgen_futures::spawn_local(async move {
-        let mut link = match web::open().await {
-            Ok(l) => l,
-            Err(e) => return complete(Err(e)),
-        };
-        let result = transfer(&mut link, apply).await;
-        link.close().await;
-        complete(result);
+        match web::open().await {
+            Ok(mut device) => {
+                serve(ui, &mut device, first).await;
+                device.close().await;
+            }
+            Err(error) => first.1(Err(error)),
+        }
     });
 }
 #[cfg(not(target_family = "wasm"))]
@@ -157,6 +264,7 @@ mod tests {
                     locks: 4,
                     millivolts: 5010,
                     game: false,
+                    ..Status::default()
                 },
                 |_| {
                     self.writes += 1;

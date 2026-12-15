@@ -1,16 +1,29 @@
-use crate::{Config, SIZE, VERSION};
+use crate::Config;
+#[cfg(feature = "native")]
+use crate::{SIZE, VERSION};
 pub const SIGNATURE: &[u8; 12] = b"dittoKEYS-v1";
 pub const CHUNK: usize = 28;
-pub fn digest(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(2166136261, |hash, &b| {
-        (hash ^ u32::from(b)).wrapping_mul(16777619)
-    })
+pub const fn digest(bytes: &[u8]) -> u32 {
+    let mut hash = 2166136261u32;
+    let mut i = 0;
+    while i < bytes.len() {
+        hash = (hash ^ bytes[i] as u32).wrapping_mul(16777619);
+        i += 1;
+    }
+    hash
 }
+#[cfg(feature = "native")]
+pub const LAYOUT_ID: u32 = digest(crate::board::LAYOUT.as_bytes());
+#[derive(Default)]
+#[cfg(not(feature = "native"))]
+pub struct Session;
+#[cfg(feature = "native")]
 pub struct Session {
     bytes: [u8; SIZE],
     next: usize,
     snapshot: u8,
 }
+#[cfg(feature = "native")]
 impl Default for Session {
     fn default() -> Self {
         Self {
@@ -22,6 +35,8 @@ impl Default for Session {
 }
 #[derive(Default, Clone, Copy)]
 pub struct Status {
+    pub uptime: u32,
+    pub matrix: [u32; 11],
     pub locks: u8,
     pub millivolts: u16,
     pub game: bool,
@@ -37,7 +52,7 @@ impl Session {
     ) -> bool {
         #[cfg(feature = "native")]
         match p[0] {
-            0xd0 => {
+            0xd0 | 0xd6 => {
                 p[1..].fill(0);
                 p[1..13].copy_from_slice(SIGNATURE);
                 p[13] = VERSION;
@@ -45,8 +60,12 @@ impl Session {
                 p[15..17].copy_from_slice(&status.millivolts.to_le_bytes());
                 p[17] = status.game as u8;
                 p[18..20].copy_from_slice(&(SIZE as u16).to_le_bytes());
-                self.next = 0;
-                self.snapshot = 0;
+                p[20..24].copy_from_slice(&LAYOUT_ID.to_le_bytes());
+                p[24..28].copy_from_slice(&status.uptime.to_le_bytes());
+                if p[0] == 0xd0 {
+                    self.next = 0;
+                    self.snapshot = 0;
+                }
                 return false;
             }
             0xd2 => {
@@ -91,9 +110,14 @@ impl Session {
             0xd5 => {
                 let valid = self.snapshot == 0xd4
                     && self.next == SIZE
+                    && p[5] <= 2
                     && p[1..5] == digest(&self.bytes).to_le_bytes();
                 self.snapshot = 0;
-                if valid && let Some(candidate) = Config::decode(&self.bytes) {
+                if valid && let Some(mut candidate) = Config::decode(&self.bytes) {
+                    candidate.game.active = match p[5] {
+                        1 | 2 if !candidate.game.follow => p[5] == 2,
+                        _ => status.game,
+                    };
                     if !persist(&self.bytes) {
                         p[0] = 0xfe;
                         return false;
@@ -108,6 +132,26 @@ impl Session {
         }
         #[cfg(not(feature = "native"))]
         let _ = (&status, &mut persist);
+        #[cfg(feature = "via")]
+        if p[0] == 2 {
+            match p[1] {
+                1 => p[2..6].copy_from_slice(&status.uptime.to_be_bytes()),
+                2 | 4 => p[2..6].fill(0),
+                3 => {
+                    let start = p[2] as usize;
+                    p[3..].fill(0);
+                    for (dst, row) in p[3..].iter_mut().zip(status.matrix.iter().skip(start)) {
+                        *dst = *row as u8;
+                    }
+                }
+                _ => p[0] = 255,
+            }
+            return false;
+        }
+        #[cfg(feature = "via")]
+        if p[..6] == [3, 2, 0, 0, 0, 0] {
+            return false;
+        }
         #[cfg(feature = "via")]
         if matches!(p[0], 7..=9) {
             c.game.active = status.game;

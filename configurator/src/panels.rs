@@ -23,6 +23,7 @@ pub fn show(ui: Ui, page: Page, width: f64) {
         Page::Lighting => pair(effects, colours),
         Page::Game => pair(game, game_light),
         Page::Device => pair(device, usb),
+        #[cfg(not(target_family="wasm"))]
         Page::Ide => card(width, PANEL, || {
             heading("Firmware IDE", false);
             note(
@@ -486,7 +487,7 @@ fn device(ui: Ui, w: f64) {
                 .to_uppercase(),
             TEAL,
         );
-        if e.connected {
+        if e.connected && e.voltage>0 {
             title(format!("VBUS   {} mV", e.voltage), 16., INK)
         }
         note(
