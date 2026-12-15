@@ -10,7 +10,7 @@ Each run gets a new directory under `target/build-check`. The console prints its
 
 `timings.csv` records wall time for Cargo release builds. The first build uses a fresh target directory. The remaining two modes reuse compiled dependencies. Pass `-- --cold-all` to give each mode its own fresh target directory. These times exclude workspace staging, image validation and emulation. They include Cargo startup, build scripts, compilation and linking.
 
-The Windows CI job checks the CSV with `--check-times timings.csv 60 10`. The initial development limits are 60 seconds for an empty Cargo target directory and 10 seconds for each shared-cache build, YAML edit, Rust edit and restore. This check covers stock host Cargo. Separate VM measurements are required for the end-user build budget.
+Check the CSV locally with `cargo run --offline --locked --manifest-path build-check/Cargo.toml -- --check-times target/build-check/<run>/timings.csv 60 10`. The initial development limits are 60 seconds for an empty Cargo target directory and 10 seconds for each shared-cache build, YAML edit, Rust edit and restore. This check covers stock host Cargo. Separate VM measurements are required for the end-user build budget.
 
 The warm checks first change Caps from F24 to F23 in the staged keymap. The next build changes only the Rust game mode code to substitute F2 instead of F1. Both edits must change the application binary. A final build restores both files and requires a byte-for-byte match with the original application. The `edit`, `rust-edit` and `restore` directories contain those separate outputs. The original checkout stays unchanged.
 
@@ -27,7 +27,7 @@ Remove-Item Env:DITTOKEYS_BUNDLE
 
 The desktop executable and the browser package in `target/web` include native, VIA-only and combined images. Keep the entire build directory. The configurator build compares the firmware inputs in `source` with the checkout, checks each binary against its linked ELF and restored copy, and requires identical generated VIA definitions. Run the matrix again after editing firmware sources or the workspace manifest or lockfile. These checks detect stale artifacts and accidental changes. They cannot authenticate a bundle from an untrusted source.
 
-Install the `wasm32-unknown-unknown` target for the browser build. The Windows check on `dev` runs this sequence with a fresh build directory. It does not publish artifacts.
+Install the `wasm32-unknown-unknown` target for the browser build.
 
 ## Optional ARM replay
 
@@ -37,19 +37,21 @@ The paired benchmark sweeps USB poll offsets of 0, 250, 500 and 750 µs. At each
 
 The three first-boot checks populate the in-memory image with a C binding on the physical A key. The host reads it through the selected protocol, changes it to B, and checks for B again after a simulated cold boot with the same application and retained storage. No test writes to hardware or modifies the input image.
 
-### Measured CTRL run at 78b6071
+### Measured CTRL run at 6a2b883
 
-All 22 scenarios passed with rustc 1.100.1. The reference was the owner's `massdrop_ctrl_isycat_v12_emdash.bin` (SHA-256 `114113b7976badf759cdf2b97841aa05dc3ff5cca75ca3179ff0ff7263cc78e3`). The 117,940-byte combined image had SHA-256 `1aafb787583bd4013e84677dce0aaca67981afa2192e690d9181e508a92d004e`. The smallest observed gap from static RAM to the stack across Rust traces was 64,872 bytes. This is path coverage only.
+All 35 scenarios passed with rustc 1.100.1. The reference was the owner's `massdrop_ctrl_isycat_v12_emdash.bin` (SHA-256 `114113b7976badf759cdf2b97841aa05dc3ff5cca75ca3179ff0ff7263cc78e3`). The 127,620-byte combined image had SHA-256 `13fc16efbb9348ef20586351dca897e496a66761b6c9d3e488a5ab953803b277`. The smallest observed gap from static RAM to the stack across Rust traces was 42,512 bytes. This is path coverage only.
 
 | Warm workload | v12 | Rust | Rust with 644 raw HID replies |
 |---|---:|---:|---:|
 | LED frames per second | 99.9 | 100.4 | 100.4 |
-| Scan instructions, median | 15,565 | 9,886 | 9,887 |
-| Scan instructions, p99 | 18,374 | 12,452 | 12,736 |
-| Modeled host press, median / p95 (µs) | 6,315 / 7,054 | 5,849 / 6,301 | 5,808 / 6,315 |
-| Modeled host release, median / p95 (µs) | 6,109 / 6,945 | 5,876 / 6,356 | 5,835 / 6,287 |
+| Scan instructions, median | 15,565 | 9,944 | 9,945 |
+| Scan instructions, p99 | 18,374 | 13,079 | 13,679 |
+| Modeled host press, median / p95 (µs) | 6,315 / 7,054 | 5,780 / 6,301 | 5,863 / 6,328 |
+| Modeled host release, median / p95 (µs) | 6,109 / 6,945 | 5,835 / 6,287 | 5,808 / 6,260 |
 
-The paired workload produced 128 identical reports. The [timing model](../emulator/README.md#interpreting-timing) assumes two cycles per instruction and distinct CPU frequencies. The v12 path bypasses the USB stack. Physical timing, actual flash operations and bootloader recovery remain unverified.
+The table uses the zero-offset USB poll. At each of the four offsets the paired workload produced 128 identical reports. Both median and p95 host latency improved on press and release at every offset. The [timing model](../emulator/README.md#interpreting-timing) assumes two cycles per instruction and distinct CPU frequencies. The v12 path bypasses the USB stack. Physical timing, actual flash operations and bootloader recovery remain unverified.
+
+Six more traces exercise [synthetic storage delays](../emulator/README.md#storage-stalls-and-recovery). During journal rollover with a 12 ms erase and 500 µs per page, the longest scan gap was 12,189 µs with native settings and 12,178 µs with VIA. Both recovered the previous binding after each incomplete page sequence. Outside rollover, native upload processing still produced a 7,566 µs gap. The warm typing numbers above exclude configuration saves.
 
 Build the [emulator](../emulator/README.md) first. Use `-- --emulate` to run the suite after a build, or replay an existing run. A local v12 reference is expected under the sibling `keyboard-firmware/isycat` directory. Override that path with `--reference`.
 
