@@ -88,23 +88,13 @@ fn gradient(stops: &[(f32, u32)]) -> Brush {
 struct LedPaint {
     frame: State<u32>,
     pixel: Preview,
-    face: Option<(f32, bool)>,
+    face: Option<f32>,
 }
 impl DrawModifierNode for LedPaint {
     fn draw(&self, ctx: &mut DrawModifierContext<'_, '_>, content: &mut dyn DrawModifierContent) {
         let rgb = self.pixel.sample(self.frame.get());
-        let brush = if let Some((lift, subtitle)) = self.face {
-            // Shade behind the fixed light legends while preserving the
-            // actual LED colour across the lower face and the bevel.
-            let shade = (rgb & 0xfcfcfc) >> 2;
-            let peak = if subtitle { 0.51 } else { 0.68 };
-            gradient(&[
-                (0., shade),
-                (0.32, shade),
-                (peak, rgb),
-                (lift, if subtitle { shade } else { rgb }),
-                (lift, (rgb & 0xfefefe) >> 1),
-            ])
+        let brush = if let Some(lift) = self.face {
+            gradient(&[(0., rgb), (lift, rgb), (lift, (rgb & 0xfefefe) >> 1)])
         } else {
             gradient(&[(0., rgb), (1., rgb)])
         };
@@ -307,8 +297,8 @@ fn keycap(
         0x656474
     } else if inherited && !holder {
         0x706f7d
-    } else if lit.is_some_and(|p| ((p >> 16) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) > 1430) {
-        BG
+    } else if pixel.is_some() {
+        0xffffff
     } else {
         INK
     };
@@ -369,7 +359,7 @@ fn keycap(
         m.clip_shape(rounded(radius)).push_draw(LedPaint {
             frame,
             pixel,
-            face: Some((lift, !sub.is_empty())),
+            face: Some(lift),
         })
     } else {
         face(m, h, radius, edge, lit)
@@ -402,6 +392,7 @@ fn keycap(
                 sz,
                 ink,
                 500,
+                pixel.is_some(),
             );
             if !sub.is_empty() && h >= 28. {
                 weighted_at(
@@ -416,6 +407,7 @@ fn keycap(
                         0xbcbacb
                     },
                     500,
+                    pixel.is_some(),
                 );
             }
             if changed {

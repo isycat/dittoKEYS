@@ -34,10 +34,17 @@ pub fn title(s: impl Into<String>, sz: f64, ink: u32) {
     weighted(s, sz, ink, 400);
 }
 pub fn weighted(s: impl Into<String>, sz: f64, ink: u32, weight: u16) {
-    weighted_at(Modifier::new(), s, sz, ink, weight)
+    weighted_at(Modifier::new(), s, sz, ink, weight, false)
 }
-pub fn weighted_at(m: Modifier, s: impl Into<String>, sz: f64, ink: u32, weight: u16) {
-    text(s.into())
+pub fn weighted_at(
+    m: Modifier,
+    s: impl Into<String>,
+    sz: f64,
+    ink: u32,
+    weight: u16,
+    shadow: bool,
+) {
+    let label = text(s.into())
         .modifier(m)
         .style(compost_components::md3::theme::TextStyle {
             font_size: Dp(sz),
@@ -48,6 +55,13 @@ pub fn weighted_at(m: Modifier, s: impl Into<String>, sz: f64, ink: u32, weight:
         })
         .color(color(ink))
         .single_line(true);
+    if shadow {
+        label.shadow(compost_components::md3::text::TextShadow {
+            color: Color::from_srgba8(0, 0, 0, 190),
+            offset: compost_ui::PxPosition::from_f32_xy(1., 1.),
+            blur_sigma: 0.,
+        });
+    }
 }
 pub fn note(s: impl Into<String>, ink: u32) {
     text(s.into()).size(Dp(14.)).color(color(ink));

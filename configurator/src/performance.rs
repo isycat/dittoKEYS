@@ -9,8 +9,11 @@ use compost_ui::{
 };
 use std::time::{Duration, Instant};
 
-const WIDTH: u32 = 1280;
-const HEIGHT: u32 = 900;
+const WIDTH: f64 = 1280.;
+const HEIGHT: f64 = 900.;
+fn pixels(dp: f64) -> f32 {
+    compost_ui::Dp(dp).to_pixels_f32()
+}
 const BUDGET: Duration = Duration::from_nanos(16_666_667);
 const FRAMES: usize = 120;
 const ROUNDS: usize = 6;
@@ -32,7 +35,7 @@ fn press(r: &mut HeadlessRenderer, label: &str) -> PxPosition {
     let x = b.x + b.width / 2.;
     let y = b.y + b.height / 2.;
     assert!(
-        (0.0..WIDTH as f32).contains(&x) && (0.0..HEIGHT as f32).contains(&y),
+        (0.0..pixels(WIDTH)).contains(&x) && (0.0..pixels(HEIGHT)).contains(&y),
         "Offscreen control {label} at {x},{y}"
     );
     let p = PxPosition::from_f32_xy(x, y);
@@ -98,7 +101,7 @@ fn key_pixels(r: &HeadlessRenderer) -> Vec<u8> {
     let rgba = r.read_pixels().unwrap();
     let mut patch = Vec::new();
     for row in y - 5..y + 5 {
-        let offset = (row * WIDTH as usize + x - 5) * 4;
+        let offset = (row * pixels(WIDTH) as usize + x - 5) * 4;
         patch.extend_from_slice(&rgba[offset..offset + 40]);
     }
     patch
@@ -143,7 +146,7 @@ fn scroll(r: &mut HeadlessRenderer, label: &str, marker: &str) {
             .expect("Scroll marker")
             .y
     };
-    let p = PxPosition::from_f32_xy(112., 520.);
+    let p = PxPosition::from_f32_xy(pixels(112.), pixels(520.));
     r.pointer_move(MOUSE_POINTER_ID, p);
     let mut samples = Vec::new();
     let top = marker_y(r);
@@ -165,8 +168,16 @@ fn scroll(r: &mut HeadlessRenderer, label: &str, marker: &str) {
 #[test]
 #[ignore = "Local performance benchmark, requires a graphics adapter"]
 fn interactions() {
+    for scale in [1., 1.5] {
+        measure(scale);
+    }
+}
+
+fn measure(scale_factor: f64) {
+    let width = (WIDTH * scale_factor) as u32;
+    let height = (HEIGHT * scale_factor) as u32;
     println!(
-        "Compost headless · {WIDTH}×{HEIGHT} · 60 Hz virtual clock · {} · {}-{}",
+        "Compost headless · {width}×{height} at {scale_factor}x · 60 Hz virtual clock · {} · {}-{}",
         if cfg!(debug_assertions) {
             "debug assertions on"
         } else {
@@ -177,8 +188,9 @@ fn interactions() {
     );
     let mut r = super::entry()
         .into_headless(HeadlessConfig {
-            width: WIDTH,
-            height: HEIGHT,
+            width,
+            height,
+            scale_factor,
             frame_time: BUDGET,
             ..Default::default()
         })
