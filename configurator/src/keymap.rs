@@ -149,6 +149,7 @@ pub fn name(c: &Config, id: u16) -> String {
             }
         }
         0x7e0a..=0x7e0d => format!("Tap/hold {}", id - 0x7e09),
+        0x7700..=0x7707 => format!("Macro {}", id - 0x76ff),
         0x5200..=0x5204 => format!(
             "Switch to {}",
             layer(c.map.layers[(id - 0x5200) as usize].name)
@@ -242,7 +243,7 @@ fn compact(label: &str) -> String {
 }
 fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64, now: u32) {
     let l = e.layer;
-    let r = e.config.map.resolve(l, k).unwrap();
+    let r = e.config.settings.resolve(&e.config.map, l, k).unwrap();
     let selected = e.drop_target.unwrap_or(e.key) == k;
     let inherited = r.source != l;
     let mut label = name(&e.config, r.binding.code);
@@ -512,6 +513,7 @@ const GROUPS: &[(&str, &[(u16, u16)])] = &[
         &[(0x5221, 0x5224), (0x5261, 0x5264), (0x5200, 0x5204), (1, 1)],
     ),
     ("Text", &[(0x7e10, 0x7e1f)]),
+    ("Macros", &[(0x7700, 0x7707)]),
     ("Behaviours", &[(0x7e07, 0x7e07), (0x7e0a, 0x7e0e)]),
     ("Lighting", &[(0x7820, 0x782a)]),
     (
@@ -628,7 +630,9 @@ fn detail(ui: Ui, width: f64) {
             note("Choose a key or chord for this action.", MUTED);
             chip("Cancel", false, move || {
                 ui.with_mut(|s| {
-                    s.navigate(if s.target == Target::Game {
+                    s.navigate(if s.target == Target::Macro {
+                        Page::Macros
+                    } else if s.target == Target::Game {
                         Page::Game
                     } else {
                         Page::Behaviour
@@ -637,7 +641,7 @@ fn detail(ui: Ui, width: f64) {
             });
             return;
         }
-        let r = c.map.resolve(l, k).unwrap();
+        let r = c.settings.resolve(&c.map, l, k).unwrap();
         let code = c.map.keys[l][k].code;
         let label = name(c, r.binding.code);
         let physical = format!("{}   ·   {}", key, layer(c.map.layers[l].name));
@@ -680,6 +684,9 @@ fn detail(ui: Ui, width: f64) {
             );
         }
         match r.binding.code {
+            0x7700..=0x7707 => chip("Edit macro", false, move || {
+                ui.with_mut(|s| s.open_macro(usize::from(r.binding.code - 0x7700)))
+            }),
             0x5221..=0x5224 => note("Active while held", TEAL),
             0x7e00 | 0x7e01 => note("Hold Ctrl and Shift to use this action.", TEAL),
             0x7c00 => note("Enters the bootloader immediately.", WARN),

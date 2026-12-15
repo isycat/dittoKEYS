@@ -23,6 +23,7 @@ pub fn show(ui: Ui, page: Page, width: f64) {
         Page::Lighting => pair(effects, colours),
         Page::Game => pair(game, game_light),
         Page::Device => pair(device, usb),
+        Page::Macros => pair(macro_editor::timeline, macro_editor::actions),
         #[cfg(not(target_family = "wasm"))]
         Page::Ide => card(width, PANEL, || {
             heading("Firmware IDE", false);
@@ -213,9 +214,10 @@ fn texts(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         let e = ui.get();
         heading("Type text", false);
+        let capacity = macro_editor::SHARED - e.config.macros.bytes().len();
         note(
             format!(
-                "{} of 480 bytes used   ·   Select a slot to edit",
+                "{} of {capacity} bytes used   ·   Select a slot to edit",
                 e.config.text_bytes()
             ),
             MUTED,
@@ -254,13 +256,13 @@ fn texts(ui: Ui, w: f64) {
             .filter(|b| b.code == 0x7e10 + e.text_slot as u16)
             .count();
         let usage = e.draft.len() + e.shift.len();
-        let available = 480 - e.config.text_bytes()
+        let available = capacity - e.config.text_bytes()
             + e.config.texts[e.text_slot].plain().len()
             + e.config.texts[e.text_slot].shift().len();
         let fits = usage <= available && e.draft.len() <= 255 && e.shift.len() <= 255;
         if !fits {
             note(
-                "Each field allows 255 bytes. All slots share 480 bytes.",
+                "Each field allows 255 bytes. Text slots and macros share storage.",
                 WARN,
             )
         }

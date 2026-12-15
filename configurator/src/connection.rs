@@ -8,7 +8,7 @@ type Snapshot = (Config, u8, u16);
 trait Transport {
     async fn exchange(&mut self, packet: Packet) -> Result<Packet>;
 }
-async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool)> {
+async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool, u8)> {
     let mut request = [0; 32];
     request[0] = command;
     let hello = link.exchange(request).await?;
@@ -27,10 +27,21 @@ async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool
         hello[14],
         u16::from_le_bytes([hello[15], hello[16]]),
         hello[17] != 0,
+        hello[28],
     ))
 }
-async fn transfer(link: &mut impl Transport, apply: Option<Config>) -> Result<Snapshot> {
-    status(link, 0xd0).await?;
+async fn transfer(
+    link: &mut impl Transport,
+    apply: Option<Config>,
+    expected: Option<u32>,
+) -> Result<Snapshot> {
+    let (_, _, _, features) = status(link, 0xd0).await?;
+    if apply.is_some() && (features & 3 != 3 || expected.is_none()) {
+        return Err(
+            "The keyboard cannot verify this edit against the last read. No changes were sent."
+                .into(),
+        );
+    }
     let mut payload = [0; SIZE];
     for write in [true, false] {
         if write {
@@ -70,12 +81,20 @@ async fn transfer(link: &mut impl Transport, apply: Option<Config>) -> Result<Sn
             let mut p = [0; 32];
             p[0] = 0xd5;
             p[1..5].copy_from_slice(&hash);
+            p[6] = 1;
+            p[7..11].copy_from_slice(&expected.unwrap().to_le_bytes());
             if let Some(c) = &apply
                 && !c.game.follow
             {
                 p[5] = 1 + u8::from(c.game.active);
             }
             let response = link.exchange(p).await?;
+            if response[0] == 0xfd {
+                return Err(
+                    "Settings changed on the keyboard. Export your edits before reading again."
+                        .into(),
+                );
+            }
             if response[0] == 0xfe {
                 return Err("Storage unavailable. Existing settings were kept.".into());
             }
@@ -92,7 +111,7 @@ async fn transfer(link: &mut impl Transport, apply: Option<Config>) -> Result<Sn
         return Err("The keyboard readback differs from the requested settings.".into());
     }
     let mut c = Config::decode(&payload).ok_or("Unsupported keyboard configuration.")?;
-    let (locks, voltage, game) = status(link, 0xd6).await?;
+    let (locks, voltage, game, _) = status(link, 0xd6).await?;
     c.game.active = game;
     Ok((c, locks, voltage))
 }
@@ -111,7 +130,10 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
     let mut previous = None;
     loop {
         if let Some((apply, done)) = request.take() {
-            let result = transfer(&mut transport, apply.map(|value| *value)).await;
+            let expected = apply
+                .as_ref()
+                .and_then(|_| ui.with(|e| e.saved.encode().map(|bytes| digest(&bytes))));
+            let result = transfer(&mut transport, apply.map(|value| *value), expected).await;
             if result.is_err() {
                 ui.with_mut(|e| e.link = None);
                 done(result);
@@ -144,7 +166,10 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        match status(&mut transport, 0xd6).await {
+        match status(&mut transport, 0xd6)
+            .await
+            .map(|(locks, mv, game, _)| (locks, mv, game))
+        {
             Ok(current) if previous != Some(current) => {
                 previous = Some(current);
                 let (locks, mv, active) = current;
@@ -285,17 +310,27 @@ mod tests {
                 Ok(reply)
             }
         }
-        assert!(pollster::block_on(transfer(&mut Mismatch, Some(Config::default()))).is_err());
+        assert!(
+            pollster::block_on(transfer(&mut Mismatch, Some(Config::default()), Some(1))).is_err()
+        );
     }
     #[test]
     fn read_apply_verify() {
         let mut link = Sim::default();
-        let (mut c, locks, mv) = pollster::block_on(transfer(&mut link, None)).unwrap();
+        let (mut c, locks, mv) = pollster::block_on(transfer(&mut link, None, None)).unwrap();
+        let expected = digest(&c.encode().unwrap());
         assert_eq!((locks, mv, link.writes), (4, 5010, 0));
         c.light.zone = 3;
         c.map.keys[2][4] = isycat::binding(4);
-        let (read, ..) = pollster::block_on(transfer(&mut link, Some(c.clone()))).unwrap();
+        let (read, ..) =
+            pollster::block_on(transfer(&mut link, Some(c.clone()), Some(expected))).unwrap();
         assert_eq!(c, read);
+        assert!(
+            pollster::block_on(transfer(&mut link, Some(Config::default()), Some(expected)))
+                .unwrap_err()
+                .contains("changed")
+        );
+        assert_eq!(link.config, c);
         assert_eq!(link.writes, 1);
     }
 }

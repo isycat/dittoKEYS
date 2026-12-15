@@ -4,6 +4,7 @@ mod controls;
 mod editor;
 mod files;
 mod keymap;
+mod macro_editor;
 mod panels;
 mod profiles;
 
@@ -195,6 +196,7 @@ fn nav(ui: Ui, wide: bool) {
             (Page::Lighting, "Lighting", round::PALETTE_SVG),
             (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
             (Page::Device, "Device", round::USB_SVG),
+            (Page::Macros, "Macros", round::REPEAT_SVG),
             #[cfg(not(target_family = "wasm"))]
             (Page::Ide, "Firmware IDE", round::CODE_SVG),
         ] {
@@ -400,6 +402,7 @@ fn preview_snapshot() {
         ("lighting", 57., 304., "Breathing"),
         ("game", 57., 373., "F1 replacement    Alt+F23"),
         ("device", 57., 442., "Load YAML"),
+        ("macros", 57., 508., "Add delay"),
         ("narrow", 57., 100., "a: FX −"),
     ] {
         if y > 0. {
@@ -439,12 +442,18 @@ fn preview_snapshot() {
         )
         .unwrap();
         if y == 0. {
-            for (sx, sy, ex, ey, expected) in [
-                (267., 361., 325., 361., "s: A"),
-                (462., 787., 268., 361., "a: B"),
-            ] {
-                let src = PxPosition::from_f32_xy(sx, sy);
-                let dst = PxPosition::from_f32_xy(ex, ey);
+            for (from, to, expected) in [("a: A", "s: S", "s: A"), ("B", "a: S", "a: B")] {
+                let center = |name: &str| {
+                    let r = renderer
+                        .inspect_components()
+                        .matching_label(name)
+                        .filter_map(|n| n.bounds())
+                        .max_by(|a, b| a.y.total_cmp(&b.y))
+                        .unwrap();
+                    PxPosition::from_f32_xy(r.x + r.width / 2., r.y + r.height / 2.)
+                };
+                let src = center(from);
+                let dst = center(to);
                 renderer.pointer_move(MOUSE_POINTER_ID, src);
                 renderer.pointer_press(MOUSE_POINTER_ID, src, PressKeyEventType::Left);
                 renderer.step_frame();

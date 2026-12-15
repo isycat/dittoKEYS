@@ -19,6 +19,15 @@ macro_rules! number {
     })* };
 }
 number!(u8, u16, u32);
+impl Field for keyboard_core::macros::Macros {
+    fn yaml(&self) -> Yaml {
+        crate::macro_editor::yaml(self)
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        *self = crate::macro_editor::from_yaml(src)?;
+        Some(())
+    }
+}
 impl Field for bool {
     fn yaml(&self) -> Yaml {
         Yaml::Boolean(*self)
@@ -147,6 +156,9 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
         Ok(())
     })?;
     doc.value("texts", &mut c.texts)?;
+    if source.is_none_or(|src| !src["macros"].is_badvalue()) {
+        doc.value("macros", &mut c.macros)?;
+    }
     // Older v1 exports preceded these controls. Keep the firmware defaults for them.
     if source.is_none_or(|src| !src["altgr"].is_badvalue()) {
         doc.child("altgr", |d| {
