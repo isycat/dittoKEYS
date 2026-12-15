@@ -1,5 +1,7 @@
 #![no_std]
 
+pub mod bootloader;
+
 pub const FLASH_BYTES: u32 = 256 * 1024;
 pub const RAM_START: u32 = 0x2000_0000;
 pub const RAM_END: u32 = RAM_START + 128 * 1024;

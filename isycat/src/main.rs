@@ -13,3 +13,5 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
         core::hint::spin_loop()
     }
 }
+#[cfg(target_os = "none")]
+isycat::board::mcu::massdrop_reset_hook!();

@@ -107,3 +107,4 @@ pub use keyboard_core::lighting;
 pub use keyboard_core::typing;
 mod config;
 pub use config::*;
+pub mod protocol;
