@@ -1,9 +1,29 @@
 use crate::engine::Report;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Host {
+    #[default]
+    Windows = 0,
+    Linux = 1,
+    Mac = 2,
+}
+impl Host {
+    pub fn method(self, ch: char) -> Method {
+        match (self, method(ch)) {
+            (_, m @ Method::Key(_)) | (Self::Windows, m) => m,
+            (Self::Linux, _) => Method::LinuxUnicode(ch),
+            (Self::Mac, _) => Method::MacUnicode(ch),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     Key(u16),
     AltCode(u8),
     AltX(char),
+    LinuxUnicode(char),
+    MacUnicode(char),
 }
 /// US layout. The high byte uses the same modifier encoding as ordinary bindings.
 pub fn method(ch: char) -> Method {
@@ -35,6 +55,7 @@ pub fn method(ch: char) -> Method {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
+    pub host: Host,
     pub key_ms: u32,
     pub confirm_ms: u32,
     pub restore_ms: u32,
@@ -55,9 +76,8 @@ pub struct Typing {
     text: [u8; 255],
     pos: usize,
     end_text: usize,
-    steps: [u16; 16],
+    sequence: Sequence,
     next: usize,
-    end: usize,
     phase: Phase,
     since: u32,
     last_alt: u32,
@@ -74,9 +94,8 @@ impl Typing {
             text: [0; 255],
             pos: 0,
             end_text: 0,
-            steps: [0; 16],
+            sequence: Sequence::default(),
             next: 0,
-            end: 0,
             phase: Phase::Ready,
             since: 0,
             last_alt: 0,
@@ -120,12 +139,40 @@ impl Typing {
         self.start(text);
         self.host_clear = true;
     }
+}
+
+/// One character, including modifier-only transitions. The longest sequence is
+/// Option down, eight UTF-16 hex key presses and releases, then Option up.
+#[derive(Default)]
+struct Sequence {
+    steps: [u16; 18],
+    end: usize,
+}
+impl Sequence {
     fn push(&mut self, key: u16) {
         self.steps[self.end] = key;
         self.end += 1
     }
+    fn hex(&mut self, n: u32, option: bool) {
+        let digits = if n > 0xfffff {
+            6
+        } else if n > 0xffff {
+            5
+        } else {
+            4
+        };
+        for i in (0..digits).rev() {
+            let digit = ((n >> (i * 4)) & 15) as u16;
+            let key = match digit {
+                0 => 39,
+                1..=9 => 29 + digit,
+                _ => digit - 6,
+            };
+            self.push(if option { 0x400 | key } else { key });
+            self.push(if option { 0xe2 } else { 0 });
+        }
+    }
     fn plan(&mut self, how: Method, caps: bool) {
-        self.next = 0;
         self.end = 0;
         match how {
             Method::Key(mut code) => {
@@ -145,29 +192,46 @@ impl Typing {
                 self.push(0);
             }
             Method::AltX(c) => {
-                let n = c as u32;
-                let digits = if n > 0xfffff {
-                    6
-                } else if n > 0xffff {
-                    5
-                } else {
-                    4
-                };
-                for i in (0..digits).rev() {
-                    let digit = ((n >> (i * 4)) & 15) as u16;
-                    self.push(match digit {
-                        0 => 39,
-                        1..=9 => 29 + digit,
-                        _ => digit - 6,
-                    });
-                    self.push(0);
-                }
+                self.hex(c as u32, false);
                 self.push(0x41b);
                 self.push(0)
             }
+            Method::LinuxUnicode(c) => {
+                self.push(0x318); // Ctrl+Shift+U
+                self.push(0);
+                self.hex(c as u32, false);
+                self.push(40); // Enter
+                self.push(0);
+            }
+            Method::MacUnicode(c) => {
+                self.push(0xe2);
+                for &unit in c.encode_utf16(&mut [0u16; 2]).iter() {
+                    self.hex(unit.into(), true);
+                }
+                self.push(0);
+            }
         }
-        self.phase = Phase::Play;
     }
+}
+impl Method {
+    /// Approximate report time on a 1 ms HID endpoint. Excludes Num Lock
+    /// negotiation, scheduling transitions and the final physical report.
+    pub fn estimate_ms(self, key_ms: u32) -> u64 {
+        let mut sequence = Sequence::default();
+        sequence.plan(self, false);
+        sequence.steps[..sequence.end]
+            .iter()
+            .map(|&code| {
+                if matches!(code, 0 | 0xe2) {
+                    1
+                } else {
+                    u64::from(key_ms.max(1))
+                }
+            })
+            .sum()
+    }
+}
+impl Typing {
     pub fn poll(
         &mut self,
         now: u32,
@@ -189,7 +253,7 @@ impl Typing {
                     .chars()
                     .next()
                 {
-                    let how = method(c);
+                    let how = self.timing.host.method(c);
                     if matches!(how, Method::AltCode(_)) && !num && !self.borrowed {
                         if (self.host_clear || physical.mods & 0x11 == 0) && key(0x53) {
                             self.tries = 1;
@@ -199,7 +263,9 @@ impl Typing {
                         return;
                     }
                     self.pos += c.len_utf8();
-                    self.plan(how, locks & 2 != 0);
+                    self.next = 0;
+                    self.sequence.plan(how, locks & 2 != 0);
+                    self.phase = Phase::Play;
                 } else if self.borrowed && now.wrapping_sub(self.last_alt) >= self.timing.restore_ms
                 {
                     if !num && !self.unreported {
@@ -243,18 +309,18 @@ impl Typing {
             Phase::Play => {
                 // Only key-down needs a dwell. USB readiness paces key-up and Alt transitions.
                 if self.next == 0
-                    || matches!(self.steps[self.next - 1], 0 | 0xe2)
+                    || matches!(self.sequence.steps[self.next - 1], 0 | 0xe2)
                     || elapsed >= self.timing.key_ms
                 {
-                    if self.next == self.end {
-                        if self.steps[0] == 0xe2 {
+                    if self.next == self.sequence.end {
+                        if self.sequence.steps[0] == 0xe2 {
                             self.last_alt = now
                         }
                         if self.pos == self.end_text && !send(physical) {
                             return;
                         }
                         self.phase = Phase::Ready;
-                    } else if key(self.steps[self.next]) {
+                    } else if key(self.sequence.steps[self.next]) {
                         self.next += 1;
                         self.since = now
                     }
@@ -274,6 +340,60 @@ impl Typing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn check_delivered(host: Host, text: &str, expected: &[u16]) {
+        let mut typing = Typing::new(Timing {
+            host,
+            key_ms: 5,
+            confirm_ms: 250,
+            restore_ms: 400,
+        });
+        typing.start(text);
+        let mut sent = 0;
+        let mut at = 0;
+        for now in 0..500 {
+            typing.poll(now, 0, Report::default(), |r| {
+                if now % 3 == 0 {
+                    return false;
+                }
+                let mut want = Report::default();
+                want.add(expected[sent]);
+                assert_eq!(r, want, "report {sent}");
+                if sent > 0 && !matches!(expected[sent - 1], 0 | 0xe2) {
+                    assert!(now - at >= 5);
+                }
+                at = now;
+                sent += 1;
+                true
+            });
+        }
+        assert_eq!(sent, expected.len());
+        assert!(!typing.busy() && !typing.owns_lock(500));
+    }
+    #[test]
+    fn linux_unicode_and_ascii() {
+        check_delivered(
+            Host::Linux,
+            "åA",
+            &[0x318, 0, 39, 0, 39, 0, 8, 0, 34, 0, 40, 0, 516, 0, 0],
+        );
+        assert_eq!(Host::Linux.method('å').estimate_ms(5), 36);
+        assert_eq!(Host::Linux.method(char::MAX).estimate_ms(5), 48);
+    }
+    #[test]
+    fn mac_keeps_option_down_between_utf16_units() {
+        // U+1F408 is D83D DC08.
+        check_delivered(
+            Host::Mac,
+            "🐈",
+            &[
+                0xe2, 0x407, 0xe2, 0x425, 0xe2, 0x420, 0xe2, 0x407, 0xe2, 0x407, 0xe2, 0x406, 0xe2,
+                0x427, 0xe2, 0x425, 0xe2, 0, 0,
+            ],
+        );
+        assert_eq!(Host::Mac.method('🐈').estimate_ms(5), 50);
+        assert_eq!(Host::Mac.method('ö').estimate_ms(5), 26);
+        assert_eq!(Host::Windows.method('ö').estimate_ms(5), 26);
+    }
     #[test]
     fn methods() {
         assert_eq!(method('å'), Method::AltCode(229));
@@ -286,6 +406,7 @@ mod tests {
     #[test]
     fn ctrl_can_remain_physically_held_after_host_release() {
         let mut typing = Typing::new(Timing {
+            host: Host::Windows,
             key_ms: 5,
             confirm_ms: 250,
             restore_ms: 400,
@@ -312,6 +433,7 @@ mod tests {
     #[test]
     fn host_ack_and_burst() {
         let mut t = Typing::new(Timing {
+            host: Host::Windows,
             key_ms: 5,
             confirm_ms: 250,
             restore_ms: 400,

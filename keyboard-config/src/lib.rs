@@ -315,7 +315,13 @@ pub fn settings(board: &str, features: &str, keymap: &str) {
     let lock = &w["num_lock"];
     let game = &f["custom"]["settings"]["game"]["items"];
     let toggle = |name: &str| game[name]["default"].as_bool().unwrap();
-    let out=out+&format!("pub const TIMING:keyboard_core::typing::Timing=keyboard_core::typing::Timing{{key_ms:{},confirm_ms:{},restore_ms:{}}};
+    let host = match string(&f["type_text"]["host"]) {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "Mac",
+        name => panic!("Unknown host {name}"),
+    };
+    let out=out+&format!("pub const TIMING:keyboard_core::typing::Timing=keyboard_core::typing::Timing{{host:keyboard_core::typing::Host::{host},key_ms:{},confirm_ms:{},restore_ms:{}}};
  pub const GAME:game_mode::GameMode=game_mode::GameMode{{active:false,follow:{},swap:{},target:{},bypass:{},led:{}}};",ms(&w["key_delay"]),ms(&lock["confirm_with_host"]),ms(&lock["restore_after"]),toggle("follow_num_lock"),toggle("f1_swap"),chord(&game["f1_target"]["default"]),toggle("bypass"),toggle("led"));
     let paint = &f["lighting"]["paint"]["palette"];
     let group_labels: Vec<_> = remaps["groups"]
