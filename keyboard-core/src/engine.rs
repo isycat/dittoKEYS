@@ -91,6 +91,7 @@ pub struct Engine<const N: usize> {
     pub settings: Settings,
     pub layer: usize,
     pub bypass: bool,
+    pub substitute: Option<(u16, u16)>,
     dance: Option<u32>,
     last: Report,
 }
@@ -104,6 +105,7 @@ impl<const N: usize> Engine<N> {
             settings,
             layer: 0,
             bypass: false,
+            substitute: None,
             dance: None,
             last: Report::default(),
         }
@@ -201,7 +203,12 @@ impl<const N: usize> Engine<N> {
         let Some(action) = map.resolve(self.layer, i) else {
             return;
         };
-        let Binding { code, .. } = action.binding;
+        let Binding { mut code, .. } = action.binding;
+        if let Some((from, to)) = self.substitute
+            && code == from
+        {
+            code = to
+        }
         let mut h = Held {
             code,
             mods: action.mods,

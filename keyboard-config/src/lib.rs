@@ -284,6 +284,12 @@ pub fn settings(board: &str, features: &str) {
         remaps["hide_until_released"].as_bool().unwrap(),
         remaps["add_before_remove"].as_bool().unwrap()
     );
+    let w = &f["type_text"]["windows"];
+    let lock = &w["num_lock"];
+    let game = &f["custom"]["settings"]["game"]["items"];
+    let toggle = |name: &str| game[name]["default"].as_bool().unwrap();
+    let out=out+&format!("pub const TIMING:keyboard_core::typing::Timing=keyboard_core::typing::Timing{{key_ms:{},confirm_ms:{},restore_ms:{}}};
+ pub const GAME:game_mode::GameMode=game_mode::GameMode{{active:false,follow:{},swap:{},target:{},bypass:{},led:{}}};",ms(&w["key_delay"]),ms(&lock["confirm_with_host"]),ms(&lock["restore_after"]),toggle("follow_num_lock"),toggle("f1_swap"),chord(&game["f1_target"]["default"]),toggle("bypass"),toggle("led"));
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("settings.rs"),
         out,

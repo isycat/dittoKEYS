@@ -102,3 +102,5 @@ pub fn handle(map: &mut Map, p: &mut [u8; 32]) {
         p[0] = 255;
     }
 }
+pub mod game_mode;
+pub use keyboard_core::typing;
