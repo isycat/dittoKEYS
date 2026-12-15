@@ -80,6 +80,7 @@ pub enum Page {
     Game,
     Device,
     Macros,
+    Layout,
     #[cfg(not(target_family = "wasm"))]
     Ide,
 }

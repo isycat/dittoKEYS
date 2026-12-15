@@ -126,6 +126,9 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
 
 fn header(ui: Ui, width: f64) {
     let e = ui.get();
+    if e.page == Page::Layout {
+        return files::layout::header(ui);
+    }
     let known = e.device.is_some();
     let wide = width >= 900.;
     flow_row()
@@ -267,6 +270,7 @@ fn nav(ui: Ui, wide: bool) {
             (Page::Macros, "Macros", round::REPEAT_SVG),
             #[cfg(not(target_family = "wasm"))]
             (Page::Ide, "Firmware IDE", round::CODE_SVG),
+            (Page::Layout, "Layout", round::GRID_VIEW_SVG),
         ] {
             let selected = active == page;
             if wide {
@@ -299,7 +303,11 @@ fn nav(ui: Ui, wide: bool) {
         }
     };
     if wide {
-        column().item_spacing(Dp(7.)).children(items);
+        let nav_scroll = remember(ScrollableController::new);
+        column()
+            .modifier(Modifier::new().vertical_scroll(nav_scroll))
+            .item_spacing(Dp(7.))
+            .children(items);
     } else {
         flow_row()
             .item_spacing(Dp(4.))
@@ -365,10 +373,10 @@ fn app() {
                             .children(move || {
                                 header(ui, area);
                                 let e = ui.get();
-                                if !e.status.is_empty() {
+                                if e.page != Page::Layout && !e.status.is_empty() {
                                     note(e.status.clone(), if e.busy { TEAL } else { WARN });
                                 }
-                                if e.request_read && !e.busy {
+                                if e.page != Page::Layout && e.request_read && !e.busy {
                                     wrap(move || {
                                         chip("Keep local edits", true, move || {
                                             transfer(ui, false, true)
@@ -533,10 +541,12 @@ fn preview_snapshot() {
         ("device", 57., 442., "Load YAML"),
         ("macros", 57., 508., "Add delay"),
         ("ide", 57., 576., "Custom Rust"),
+        ("layout", 57., 644., "Open hardware layout"),
         ("narrow", 57., 100., "a: FX −"),
         ("narrow-behaviour", 130., 129., "Navigation remaps"),
         ("narrow-game", 385., 129., "Game mode"),
         ("narrow-device", 475., 129., "Load YAML"),
+        ("narrow-layout", 225., 166., "Open hardware layout"),
     ] {
         if y > 0. {
             let p = PxPosition::from_f32_xy(x, y);
@@ -550,8 +560,21 @@ fn preview_snapshot() {
             renderer.resize(530, 840);
             renderer.render_frames(3);
         }
-        if matches!(page, "behaviour" | "typing") {
-            let cases: &[(&str, usize, u32, &str)] = if page == "typing" {
+        if matches!(page, "behaviour" | "typing" | "layout") {
+            let cases: &[(&str, usize, u32, &str)] = if page == "layout" {
+                &[
+                    ("Layout key f1 row 0 column 1", 1, 1, "Edit f1"),
+                    ("Swap matrix positions", 1, 1, "Cancel swap"),
+                    (
+                        "Layout key esc row 0 column 0",
+                        1,
+                        1,
+                        "Layout key f1 row 0 column 0",
+                    ),
+                    ("Undo layout", 1, 1, "Layout key f1 row 0 column 1"),
+                    ("Matrix", 1, 1, "Layout key esc row 0 column 0"),
+                ]
+            } else if page == "typing" {
                 &[
                     ("Linux", 1, 1, "Ctrl+Shift+U  00E5  Enter"),
                     ("macOS", 1, 1, "Hold Option  00E5"),

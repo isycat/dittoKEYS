@@ -23,6 +23,7 @@ pub fn show(ui: Ui, page: Page, width: f64) {
         Page::Lighting => pair(effects, colours),
         Page::Game => pair(game, game_light),
         Page::Device => pair(device, usb),
+        Page::Layout => files::layout::show(ui, width),
         Page::Macros => pair(macro_editor::timeline, macro_editor::actions),
         #[cfg(not(target_family = "wasm"))]
         Page::Ide => files::custom(ui, width, true),
