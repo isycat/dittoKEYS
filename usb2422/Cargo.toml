@@ -1,0 +1,8 @@
+[package]
+name = "usb2422"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Standard I2C and GPIO traits keep hardware drivers independent of the board.
+embedded-hal = "1"

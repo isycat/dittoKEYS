@@ -134,7 +134,7 @@ Everything below works today in the QMK fork and must work in the new firmware, 
 
 ## 7. Boards, in order (DECIDED order)
 
-1. **Drop CTRL v1**: Microchip SAMD51J18A (256 KiB flash, 192 KiB RAM); 2× ISSI IS31FL3733 (I2C 0x50, 0x5F) for 87 key + 32 underglow RGB LEDs; Microchip USB2422 hub (0x2C); 16-bit shift register (SPI) for USB port muxing/power; ADC on VBUS and CC lines. Drop bootloader (SAM-BA fork), app at 0x4000; USB 04D8:EED2. Pins/addresses in `drop-ctrl-v1/board.yaml`.
+1. **Drop CTRL v1**: Microchip SAMD51J18A (256 KiB flash, [128 KiB SRAM](https://www.microchip.com/en-us/product/ATSAMD51J18A)); 2× ISSI IS31FL3733 (I2C 0x50, 0x5F) for 87 key + 32 underglow RGB LEDs; Microchip USB2422 hub (0x2C); 16-bit shift register (SPI) for USB port muxing/power; ADC on VBUS and CC lines. Drop bootloader (SAM-BA fork), app at 0x4000; USB 04D8:EED2. Pins/addresses in `drop-ctrl-v1/board.yaml`.
 2. **GMMK Pro** (original, rev1): STM32F303, ROM DFU 0483:DF11. (rev2 = WB32F3G71, DFU 342D:DFA0, ANSI/ISO variants.)
 3. **AK820 Pro**: HFD80CP100 (Sonix SN32F29x-class clone, SN32F290 stock fw) + WCH CH582F radio over UART (own firmware, never touched). **Bluetooth is its most important mode.** LCD with assets on external 16 MB SPI flash (two panel revisions); knob; battery. Sonix boot ROM 0C45:7140, separate from user flash; stock (PID 8009) enters it via a 64-byte vendor HID feature report on usage page 0xFF13, so no pins needed. C drivers via FFI first.
 4. **RP2040 / RP2350** boards, including the owner's own PCB. UF2 bootloader.
