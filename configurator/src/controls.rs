@@ -137,11 +137,12 @@ pub fn heading(name: impl Into<String>, board: bool) {
 pub fn group_title(name: impl Into<String>, source: Option<&str>) {
     let name = name.into();
     let source = source.map(str::to_string);
-    row()
+    flow_row()
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .item_spacing(Dp(9.))
+        .line_spacing(Dp(4.))
         .children(move || {
-            title(name.clone(), 19., INK);
+            text(name.clone()).size(Dp(19.)).color(color(INK));
             if let Some(id) = &source {
                 badge(id, 0x1e4652, TEAL)
             } else {

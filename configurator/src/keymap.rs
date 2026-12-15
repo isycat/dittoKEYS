@@ -630,7 +630,7 @@ fn picker_finds_full_shift_text_and_aliases() {
 fn picker(ui: Ui, width: f64) {
     card(width, PANEL, move || {
         let e = ui.get();
-        heading("Key picker", false);
+        title("Key picker", 19., INK);
         compost_ui::key(e.epoch, || {
             field(
                 "Search names, text or hexadecimal codes",
@@ -678,6 +678,7 @@ fn picker(ui: Ui, width: f64) {
                 }
                 for &(start, end) in *ranges {
                     for id in start..=end {
+                        let custom = e.info().custom_key(id);
                         let label = match id {
                             0x5221..=0x5224 => format!("Hold {}", name(&e.config, id)),
                             0xe6 => "Right Alt".into(),
@@ -699,9 +700,14 @@ fn picker(ui: Ui, width: f64) {
                                     text_label(t, true)
                                 }
                             }
-                            _ => name(&e.config, id),
+                            _ => custom.map_or_else(|| name(&e.config, id), |k| k.title.clone()),
                         };
-                        if !matches_query(&e.config, id, cat, &label, &q) {
+                        if !matches_query(&e.config, id, cat, &label, &q)
+                            && !custom.is_some_and(|k| {
+                                k.help.to_lowercase().contains(&q)
+                                    || name(&e.config, id).to_lowercase().contains(&q)
+                            })
+                        {
                             continue;
                         }
                         let code = if (1..=255).contains(&id) && e.mods & 15 != 0 {
@@ -764,7 +770,15 @@ fn detail(ui: Ui, width: f64) {
             k / isycat::COLS,
             k % isycat::COLS
         );
-        if width > 300. {
+        let custom = e.info().custom_key(r.binding.code);
+        if let Some(entry) = custom {
+            title(physical, 15., MUTED);
+            group_title(&entry.title, entry.board.then_some(e.info().id.as_str()));
+            note(position, MUTED);
+            if !entry.help.is_empty() {
+                note(&entry.help, MUTED);
+            }
+        } else if width > 300. {
             wrap(move || {
                 title(physical.clone(), 14., MUTED);
                 title(format!(" →  {label}"), 17., INK);
@@ -802,7 +816,23 @@ fn detail(ui: Ui, width: f64) {
                 ui.with_mut(|s| s.open_macro(usize::from(r.binding.code - 0x7700)))
             }),
             0x5221..=0x5224 => note("Active while held", TEAL),
-            0x7e00 | 0x7e01 => note("Hold Ctrl and Shift to use this action.", TEAL),
+            0x7e00 | 0x7e01 if custom.is_none_or(|k| k.help.is_empty()) => {
+                note("Hold Ctrl and Shift to use this action.", TEAL)
+            }
+            0x7e07 => {
+                let [first, second] = c.settings.dance;
+                note(
+                    format!(
+                        "One tap   {}\nTwo taps   {}",
+                        name(c, first),
+                        name(c, second)
+                    ),
+                    TEAL,
+                );
+                chip("Edit tap dance", false, move || {
+                    ui.with_mut(|s| s.navigate(Page::Behaviour))
+                });
+            }
             0x7c00 => note("Enters the bootloader immediately.", WARN),
             0x7e06 => note("Hold for 500 ms to enter the bootloader.", WARN),
             0x7e0a..=0x7e0d => {

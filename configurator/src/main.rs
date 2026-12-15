@@ -428,6 +428,8 @@ fn preview_snapshot() {
         ("dittoKEYS", 0., 0., "a: A"),
         ("altgr", 225., 116., "a: å"),
         ("fn", 288., 116., "u: USB port"),
+        ("custom-usb", 602., 304., "USB Port"),
+        ("custom-game", 492., 362., "Toggle game mode"),
         ("behaviour", 57., 166., "Tap/Hold 1: tap    Alt+F23"),
         ("typing", 57., 235., "Save text"),
         ("lighting", 57., 304., "Breathing"),
