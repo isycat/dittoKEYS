@@ -1,8 +1,10 @@
 mod connection;
 mod controls;
 mod editor;
+mod files;
 mod keymap;
 mod panels;
+mod profiles;
 
 use compost_components::{
     ComponentsPackage,
@@ -31,14 +33,15 @@ use editor::{Editor, Page, Target};
 use isycat::{Config, DEFAULT, KEYS, LEDS};
 type Ui = State<Editor>;
 
-fn transfer(state: Ui, apply: bool) {
+fn transfer(state: Ui, apply: bool, keep: bool) {
     let action = state.with_mut(|e| {
         if e.busy {
             return None;
         }
         if !apply && e.changed() && !e.request_read {
             e.request_read = true;
-            e.status = "Reading replaces unsent edits. Select Read again to continue.".into();
+            e.status =
+                "You have unsent edits. Choose what to keep when reading the keyboard.".into();
             return None;
         }
         e.busy = true;
@@ -56,7 +59,14 @@ fn transfer(state: Ui, apply: bool) {
                 e.busy = false;
                 match result {
                     Ok((config, locks, voltage)) => {
+                        let draft=e.config.clone();
                         e.read(config, locks, voltage);
+                        if keep{
+                            e.edit(|c|{let active=c.game.active;*c=(*draft).clone();c.game.active=active;});
+                            e.load_text(e.text_slot);
+                            e.status="Connected. Review your local settings, then select Apply to send them.".into();
+                            return;
+                        }
                         e.status = if apply {
                             "Configuration sent"
                         } else {
@@ -153,21 +163,25 @@ fn header(ui: Ui, width: f64) {
                     move || ui.with_mut(|s| s.history(undo)),
                 );
             }
-            chip(
+            button(
                 if e.connected || e.request_read {
                     "Read"
                 } else {
                     "Connect"
                 },
                 false,
-                move || transfer(ui, false),
+                !e.request_read && !e.busy,
+                move || transfer(ui, false, false),
             );
             button(
                 "Apply",
                 true,
-                e.connected && e.changed() && !e.busy,
-                move || transfer(ui, true),
+                e.connected && e.changed() && !e.busy && !e.request_read,
+                move || transfer(ui, true, false),
             );
+            chip("Firmware", e.page == Page::Device, move || {
+                ui.with_mut(|s| s.navigate(Page::Device))
+            });
         });
 }
 fn nav(ui: Ui, wide: bool) {
@@ -229,9 +243,6 @@ fn body(ui: Ui, width: f64) {
         .modifier(Modifier::new().width(Dp(width)))
         .item_spacing(Dp(14.))
         .children(move || {
-            if !e.status.is_empty() {
-                note(e.status.clone(), if e.busy { TEAL } else { WARN });
-            }
             if matches!(page, Page::Keymap | Page::Lighting | Page::Game) {
                 keymap::stage(ui, width);
             }
@@ -245,7 +256,6 @@ fn body(ui: Ui, width: f64) {
 #[compost]
 fn app() {
     let ui = remember(Editor::default);
-    let scroll = remember(ScrollableController::new);
     material_theme()
         .theme(|| {
             let mut scheme = MaterialColorScheme::dark();
@@ -283,6 +293,26 @@ fn app() {
                             .item_spacing(Dp(14.))
                             .children(move || {
                                 header(ui, area);
+                                let e = ui.get();
+                                if !e.status.is_empty() {
+                                    note(e.status.clone(), if e.busy { TEAL } else { WARN });
+                                }
+                                if e.request_read && !e.busy {
+                                    wrap(move || {
+                                        chip("Keep local edits", true, move || {
+                                            transfer(ui, false, true)
+                                        });
+                                        chip("Replace with keyboard settings", false, move || {
+                                            transfer(ui, false, false)
+                                        });
+                                        chip("Cancel", false, move || {
+                                            ui.with_mut(|s| {
+                                                s.request_read = false;
+                                                s.status.clear();
+                                            })
+                                        });
+                                    });
+                                }
                                 row()
                                     .modifier(Modifier::new().weight(1.).fill_max_width())
                                     .item_spacing(Dp(10.))
@@ -291,6 +321,10 @@ fn app() {
                                             nav(ui, true)
                                         }
                                         let space = area - if wide { 103. } else { 0. } - 12.;
+                                        let scroll =
+                                            compost_ui::key(ui.with(|s| s.page as usize), || {
+                                                remember(ScrollableController::new)
+                                            });
                                         boxed()
                                             .modifier(
                                                 Modifier::new()

@@ -5,7 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let status = Command::new(env!("CARGO"))
         .current_dir(root)
         .args([
-            "build",
+            "rustc",
             "--locked",
             "-p",
             "configurator",
@@ -14,6 +14,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--target-dir",
         ])
         .arg(&target)
+        // Keep the larger UI stack local to the WASM binary. The firmware
+        // linker and cached dependency builds are unaffected.
+        .args(["--", "-C", "link-arg=-zstack-size=8388608", "-C", "opt-level=1"])
         .status()?;
     if !status.success() {
         return Err("web build failed".into());

@@ -4,6 +4,58 @@ use isycat::{
     protocol::{CHUNK, SIGNATURE, Session, Status, digest},
 };
 
+#[test]
+fn polling_preserves_a_partially_read_snapshot() {
+    let mut session = Session::default();
+    let mut config = Config::default();
+    let mut data = [0; SIZE];
+    let mut p = [0; 32];
+    p[0] = 0xd2;
+    session.request(&mut config, &mut p, Status::default(), |_| panic!());
+    let checksum = p[2..6].to_owned();
+    config.nkro = !config.nkro;
+    for (i, dst) in data.chunks_mut(CHUNK).enumerate() {
+        p[0] = 0xd6;
+        session.request(
+            &mut config,
+            &mut p,
+            Status {
+                uptime: 12345,
+                locks: 4,
+                ..Status::default()
+            },
+            |_| panic!(),
+        );
+        assert_eq!(p[14], 4);
+        assert_eq!(p[24..28], 12345u32.to_le_bytes());
+        p[0] = 0xd3;
+        p[1..3].copy_from_slice(&((i * CHUNK) as u16).to_le_bytes());
+        p[3] = dst.len() as u8;
+        session.request(&mut config, &mut p, Status::default(), |_| panic!());
+        assert_eq!(p[0], 0xd3);
+        dst.copy_from_slice(&p[4..4 + dst.len()]);
+    }
+    assert_eq!(digest(&data).to_le_bytes().as_slice(), checksum);
+    assert_eq!(Config::decode(&data), Some(Config::default()));
+}
+
+#[cfg(feature = "via")]
+#[test]
+fn via_matrix_offsets_are_in_rows() {
+    let mut s = Session::default();
+    let mut c = Config::default();
+    let mut status = Status::default();
+    status.matrix[9] = 128;
+    status.matrix[10] = 6;
+    for (start, expected) in [(9, [128, 6]), (10, [6, 0]), (11, [0, 0]), (255, [0, 0])] {
+        let mut p = [0xff; 32];
+        p[..3].copy_from_slice(&[2, 3, start]);
+        assert!(!s.request(&mut c, &mut p, status, |_| panic!()));
+        assert_eq!(p[3..5], expected);
+        assert_eq!(p[5..], [0; 27]);
+    }
+}
+
 fn stage(session: &mut Session, c: &mut Config, bytes: &[u8]) {
     let mut p = [0; 32];
     p[..2].copy_from_slice(&[0xd2, 1]);

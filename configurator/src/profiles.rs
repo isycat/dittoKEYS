@@ -1,0 +1,312 @@
+//! Transfer editable profiles between desktop and web. Volatile device state stays local.
+use isycat::{Config, KEYS, Text, protocol::LAYOUT_ID};
+use yaml_rust::{
+    Yaml, YamlEmitter, YamlLoader,
+    scanner::{Scanner, TokenType},
+    yaml::Hash,
+};
+
+type Result<T> = std::result::Result<T, String>;
+
+trait Field {
+    fn yaml(&self) -> Yaml;
+    fn read(&mut self, src: &Yaml) -> Option<()>;
+}
+macro_rules! number {
+    ($($t:ty),*) => { $(impl Field for $t{
+        fn yaml(&self)->Yaml{Yaml::Integer(*self as i64)}
+        fn read(&mut self,src:&Yaml)->Option<()>{*self=src.as_i64()?.try_into().ok()?;Some(())}
+    })* };
+}
+number!(u8, u16, u32);
+impl Field for bool {
+    fn yaml(&self) -> Yaml {
+        Yaml::Boolean(*self)
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        *self = src.as_bool()?;
+        Some(())
+    }
+}
+impl<T: Field, const N: usize> Field for [T; N] {
+    fn yaml(&self) -> Yaml {
+        Yaml::Array(self.iter().map(Field::yaml).collect())
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        let values = src.as_vec()?;
+        if values.len() != N {
+            return None;
+        }
+        for (t, v) in self.iter_mut().zip(values) {
+            t.read(v)?
+        }
+        Some(())
+    }
+}
+impl Field for Option<[u8; 3]> {
+    fn yaml(&self) -> Yaml {
+        self.map_or(Yaml::Null, |v| v.yaml())
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        if src.is_null() {
+            *self = None
+        } else {
+            self.get_or_insert([0; 3]).read(src)?
+        }
+        Some(())
+    }
+}
+impl Field for Text {
+    fn yaml(&self) -> Yaml {
+        Yaml::Array(vec![
+            Yaml::String(self.plain().into()),
+            Yaml::String(self.shift().into()),
+        ])
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        let [a, b] = src.as_vec()?.as_slice() else {
+            return None;
+        };
+        *self = Text::new(a.as_str()?, b.as_str()?)?;
+        Some(())
+    }
+}
+impl Field for (u16, u16) {
+    fn yaml(&self) -> Yaml {
+        [self.0, self.1].yaml()
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        let mut v = [0u16; 2];
+        v.read(src)?;
+        *self = v.into();
+        Some(())
+    }
+}
+
+/// A single list of fields drives both directions, including exact field counts.
+#[derive(Default)]
+struct Section<'a> {
+    source: Option<&'a Yaml>,
+    entries: Hash,
+}
+impl<'a> Section<'a> {
+    fn put(&mut self, key: &str, value: Yaml) {
+        self.entries.insert(Yaml::String(key.into()), value);
+    }
+    fn value(&mut self, key: &str, v: &mut impl Field) -> Result<()> {
+        if let Some(source) = self.source {
+            v.read(&source[key])
+                .ok_or_else(|| format!("Invalid or missing {key}"))?;
+        }
+        self.put(key, v.yaml());
+        Ok(())
+    }
+    fn child(
+        &mut self,
+        key: &str,
+        visit: impl FnOnce(&mut Section<'a>) -> Result<()>,
+    ) -> Result<()> {
+        let mut child = Section {
+            source: self.source.map(|src| &src[key]),
+            ..Default::default()
+        };
+        visit(&mut child).map_err(|e| format!("{key} · {e}"))?;
+        self.put(key, Yaml::Hash(child.entries));
+        Ok(())
+    }
+}
+
+fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
+    let mut doc = Section {
+        source,
+        ..Default::default()
+    };
+    doc.put("profile", Yaml::Integer(1));
+    doc.put("board", Yaml::String("drop-ctrl-v1".into()));
+    doc.put("layout", LAYOUT_ID.yaml());
+    doc.put("firmware", Yaml::String("isycat".into()));
+    doc.child("layers", |d| {
+        for (i, info) in c.map.layers.iter_mut().enumerate() {
+            d.child(info.name, |l| {
+                let mut parent = info.parent as u8;
+                l.value("parent", &mut parent)?;
+                info.parent = parent.into();
+                l.value("fallback_modifiers", &mut info.fallback_mods)?;
+                l.child("keys", |k| {
+                    for key in KEYS {
+                        let b = &mut c.map.keys[i][key.index];
+                        k.value(key.id, &mut b.code)?;
+                        if source.is_some() {
+                            *b = isycat::binding(b.code)
+                        }
+                    }
+                    Ok(())
+                })
+            })?;
+        }
+        Ok(())
+    })?;
+    doc.value("texts", &mut c.texts)?;
+    doc.child("typing", |d| {
+        d.value("key_ms", &mut c.timing.key_ms)?;
+        d.value("confirm_ms", &mut c.timing.confirm_ms)?;
+        d.value("restore_ms", &mut c.timing.restore_ms)
+    })?;
+    doc.child("behaviours", |d| {
+        let s = &mut c.settings;
+        d.value("groups", &mut s.groups)?;
+        d.value("mask", &mut s.mask)?;
+        d.value("hide", &mut s.hide)?;
+        d.value("add_first", &mut s.add_first)?;
+        d.value("dance", &mut s.dance)?;
+        d.value("dance_ms", &mut s.dance_ms)?;
+        d.value("tap_hold", &mut s.tap_hold)?;
+        d.value("hold_ms", &mut s.hold_ms)?;
+        d.value("interrupt_hold", &mut s.interrupt_hold)
+    })?;
+    doc.child("game", |d| {
+        let g = &mut c.game;
+        d.value("follow_num_lock", &mut g.follow)?;
+        d.value("f1_swap", &mut g.swap)?;
+        d.value("f1_target", &mut g.target)?;
+        d.value("bypass", &mut g.bypass)?;
+        d.value("led", &mut g.led)?;
+        d.value("led_hsv", &mut c.light.game)
+    })?;
+    doc.child("device", |d| {
+        d.value("extra_port", &mut c.extra_port)?;
+        d.value("power_limit", &mut c.power_limit)?;
+        d.value("nkro", &mut c.nkro)?;
+        d.value("debounce_ms", &mut c.settings.debounce)
+    })?;
+    doc.child("lighting", |d| {
+        let l = &mut c.light;
+        d.value("effect", &mut l.effect)?;
+        d.value("speed", &mut l.speed)?;
+        d.value("zone", &mut l.zone)?;
+        d.value("hsv", &mut l.hsv)?;
+        d.value("underglow", &mut l.under)?;
+        d.value("under_hsv", &mut l.under_hsv)?;
+        d.value("caps", &mut l.caps)?;
+        d.value("scroll", &mut l.scroll)?;
+        d.value("scroll_hsv", &mut c.scroll_hsv)?;
+        d.value("indicators_over_off", &mut l.indicators_over_off)?;
+        d.value("show_paint", &mut l.show_paint)?;
+        d.value("palette", &mut c.palette)?;
+        d.child("paint", |p| {
+            for key in KEYS {
+                let i = key.index;
+                let mut slot = c.paint_slots[i];
+                if let Some(src) = p.source {
+                    let val = &src[key.id];
+                    if val.as_i64().is_some() {
+                        slot.read(val).ok_or("Invalid palette number")?;
+                        if !(1..=15).contains(&slot) {
+                            return Err("Use palette slots 1 to 15".into());
+                        }
+                        c.paint[i] = Some(c.palette[slot as usize - 1]);
+                    } else {
+                        slot = 0;
+                        c.paint[i]
+                            .read(val)
+                            .ok_or("Expected a palette number, HSV colour or null")?;
+                    }
+                    c.paint_slots[i] = slot;
+                }
+                p.put(
+                    key.id,
+                    if slot == 0 {
+                        c.paint[i].yaml()
+                    } else {
+                        slot.yaml()
+                    },
+                );
+            }
+            Ok(())
+        })
+    })?;
+    Ok(Yaml::Hash(doc.entries))
+}
+
+pub fn export(c: &Config) -> String {
+    let value = profile(&mut c.clone(), None).unwrap();
+    let mut result = String::new();
+    YamlEmitter::new(&mut result).dump(&value).unwrap();
+    result.push_str("\n...\n");
+    result
+}
+pub fn import(content: &str) -> Result<Config> {
+    if content.len() > 64 * 1024 || content.trim_end().lines().last() != Some("...") {
+        return Err("Use a YAML profile up to 64 KiB ending with ...".into());
+    }
+    // No aliases or deep nesting in this schema. Bound expansion before loading.
+    let mut depth = 0usize;
+    for token in Scanner::new(content.chars()) {
+        use TokenType::*;
+        match token.1 {
+            Alias(_) | Anchor(_) | Tag(..) => {
+                return Err("Use plain YAML without aliases or tags.".into());
+            }
+            BlockSequenceStart | BlockMappingStart | FlowSequenceStart | FlowMappingStart => {
+                depth += 1
+            }
+            BlockEnd | FlowSequenceEnd | FlowMappingEnd => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > 16 {
+            return Err("Unexpected nesting in this profile.".into());
+        }
+    }
+    let docs = YamlLoader::load_from_str(content).map_err(|e| e.to_string())?;
+    let [src] = docs.as_slice() else {
+        return Err("Paste a single profile.".into());
+    };
+    if src["board"].as_str() != Some("drop-ctrl-v1")
+        || src["layout"] != LAYOUT_ID.yaml()
+        || src["firmware"].as_str() != Some("isycat")
+        || src["profile"].as_i64() != Some(1)
+    {
+        return Err("This profile is for a different board, layout, firmware or version.".into());
+    }
+    let mut c = Config::default();
+    let known = profile(&mut c, Some(src))?;
+    if &known != src {
+        return Err("Unknown field in the profile.".into());
+    }
+    let bytes = c
+        .encode()
+        .ok_or("Text or numeric values exceed device limits.")?;
+    Config::decode(&bytes).ok_or("Invalid parent, timing or lighting setting.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_round_trip() {
+        let mut c = Config::default();
+        c.texts[14] = Text::new("one:\n184 / 🐈\t\"å\"", "True").unwrap();
+        c.texts[15] = Text::new("123", "...").unwrap();
+        c.map.keys[1][22] = isycat::binding(0x7e1e);
+        c.map.set_parent(4, 2);
+        c.paint[26] = Some(c.palette[1]);
+        c.paint_slots[26] = 2;
+        c.paint[10] = Some([7, 9, 13]);
+        c.timing.key_ms = 17;
+        let s = export(&c);
+        assert!(s.ends_with("...\n"));
+        assert_eq!(import(&s).unwrap(), c)
+    }
+    #[test]
+    fn reject_other_board_cycles_unknown_fields_and_aliases() {
+        let s = export(&Config::default());
+        for v in [
+            s.replace("drop-ctrl-v1", "other"),
+            s.replace("parent: 0", "parent: 1"),
+            s.replace("profile: 1", "profile: 1\nunknown: 9"),
+            "---\na: &a [1]\nb: *a\n...\n".to_string(),
+        ] {
+            assert!(import(&v).is_err())
+        }
+    }
+}
