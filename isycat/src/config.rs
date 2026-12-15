@@ -37,6 +37,7 @@ impl Text {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub fps: u8,
     pub macros: keyboard_core::macros::Macros,
     pub map: Map,
     pub light: Light,
@@ -65,6 +66,7 @@ impl Default for Config {
         }
         Self {
             macros: Default::default(),
+            fps: crate::board::LED_FPS,
             map: DEFAULT,
             settings: SETTINGS,
             timing: TIMING,
@@ -172,7 +174,10 @@ impl Config {
     }
     /// Persisted format and native snapshot share the same schema. The live game flag is separate.
     pub fn encode(&self) -> Option<[u8; SIZE]> {
-        if self.text_bytes() > 480 || self.macros.bytes().len() > self.macro_capacity() {
+        if !(10..=90).contains(&self.fps)
+            || self.text_bytes() > 480
+            || self.macros.bytes().len() > self.macro_capacity()
+        {
             return None;
         }
         let mut bytes = [0; SIZE];
@@ -261,6 +266,7 @@ impl Config {
         let macros = self.macros.bytes();
         w.word(macros.len() as u16);
         w.put(macros);
+        w.put(&[self.fps]);
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -381,6 +387,11 @@ impl Config {
                         }
                         if n != 0 {
                             c.macros = keyboard_core::macros::Macros::from_bytes(r.bytes(n)?)?;
+                        }
+                        match r.byte()? {
+                            0 => {}
+                            fps @ 10..=90 => c.fps = fps,
+                            _ => return None,
                         }
                     }
                     _ => return None,

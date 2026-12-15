@@ -40,6 +40,7 @@ fn main() -> ! {
     let mut config = Config::default();
     let writable = restore(&hw.storage, &mut config);
     hw.leds.paint = config.paint;
+    hw.leds.fps = config.fps;
     hw.leds.limit = config.power_limit;
     let mut dirty = None;
     let mut session = Session::default();
@@ -121,6 +122,7 @@ fn main() -> ! {
                 game = config.game;
                 game.active = active;
                 hw.leds.paint = config.paint;
+                hw.leds.fps = config.fps;
                 hw.leds.limit = config.power_limit;
             }
         });
