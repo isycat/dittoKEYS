@@ -1,4 +1,5 @@
 use super::*;
+use compost_components::alignment::MainAxisAlignment;
 use compost_foundation::modifier::InteractionState;
 const SECONDARY: u32 = 0x37364b;
 const ON_SECONDARY: u32 = 0xe4ddff;
@@ -139,9 +140,8 @@ fn update(ui: Ui, wide: bool) {
                 })
         });
 }
-pub(super) fn header(ui: Ui, width: f64) {
+pub(super) fn header(ui: Ui, width: f64, wide: bool) {
     let e = ui.get();
-    let wide = width >= 900.;
     let margin = (width * 0.015).max(16.);
     let ready = !e.busy && !e.request_read;
     let layout = e.page == Page::Layout;
@@ -173,8 +173,14 @@ pub(super) fn header(ui: Ui, width: f64) {
         ))
         .item_spacing(Dp(12.))
         .line_spacing(Dp(10.))
+        .main_axis_alignment(if wide && !layout && !cfg!(target_family = "wasm") {
+            MainAxisAlignment::Center
+        } else {
+            MainAxisAlignment::Start
+        })
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .children(move || {
+            #[cfg(target_family = "wasm")]
             let area = width - 2. * margin;
             #[cfg(target_family = "wasm")]
             row()
@@ -192,10 +198,6 @@ pub(super) fn header(ui: Ui, width: f64) {
             if layout {
                 files::layout::header(ui);
                 return;
-            }
-            #[cfg(not(target_family = "wasm"))]
-            if wide {
-                spacer().modifier(size((area - 740.) / 2., 1.));
             }
             device(ui, width <= 600.);
             row()
@@ -253,7 +255,6 @@ pub(super) fn nav(ui: Ui, wide: bool) {
     let active = ui.with(|s| s.page);
     let items = move || {
         if wide {
-            spacer().modifier(size(1., 2.));
             update(ui, true);
             spacer().modifier(size(1., 4.));
         }
@@ -330,7 +331,12 @@ pub(super) fn nav(ui: Ui, wide: bool) {
     let scroll = remember(ScrollableController::new);
     if wide {
         column()
-            .modifier(Modifier::new().width(Dp(96.)).vertical_scroll(scroll))
+            .modifier(
+                Modifier::new()
+                    .width(Dp(96.))
+                    .padding_symmetric(Dp(0.), Dp(4.))
+                    .vertical_scroll(scroll),
+            )
             .item_spacing(Dp(10.))
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(items);
