@@ -197,6 +197,8 @@ fn keycode(name: &str, custom: &[&str]) -> u16 {
         }
     }
     match name {
+        "F22" => 0x71,
+        "F23" => 0x72,
         "F24" => 0x73,
         "App" => 0x65,
         "Ctrl+Transparent" => 0x101,
@@ -215,3 +217,76 @@ fn keycode(name: &str, custom: &[&str]) -> u16 {
 
 #[cfg(feature = "via")]
 mod via;
+
+fn modifier(s: &str) -> u8 {
+    match s {
+        "Ctrl" => 1,
+        "Shift" => 2,
+        "Alt" => 4,
+        "Gui" => 8,
+        _ => panic!("invalid modifier {s}"),
+    }
+}
+fn mods(y: &Yaml) -> u8 {
+    if y.is_badvalue() {
+        0
+    } else if let Some(items) = y.as_vec() {
+        items.iter().fold(0, |bits, m| bits | modifier(string(m)))
+    } else {
+        modifier(string(y))
+    }
+}
+fn chord(y: &Yaml) -> u16 {
+    let mut pieces = string(y).rsplit('+');
+    let key = keycode(pieces.next().unwrap(), &[]);
+    pieces.fold(key, |code, m| code | u16::from(modifier(m)) << 8)
+}
+fn ms(y: &Yaml) -> u32 {
+    string(y).strip_suffix("ms").unwrap().parse().unwrap()
+}
+pub fn settings(board: &str, features: &str) {
+    let b = parse(board);
+    let f = parse(features);
+    let debounce = ms(&b["matrix"]["debounce"]["time"]);
+    let th = &f["tap_hold"];
+    let td = &f["tap_dance"]["pause"];
+    let mut slots = [(0u16, 0u16); 4];
+    for (id, v) in th["defaults"].as_hash().unwrap() {
+        slots[index(id) - 1] = (chord(&v["tap"]), chord(&v["hold"]))
+    }
+    let remaps = &f["remaps"];
+    let mut rules = String::new();
+    let mut groups = 0u32;
+    for (i, (_, group)) in remaps["groups"].as_hash().unwrap().iter().enumerate() {
+        assert!(i < 32);
+        if group["setting"]["default"].as_bool().unwrap() {
+            groups |= 1 << i
+        }
+        for r in group["rules"].as_vec().unwrap() {
+            rules += &format!(
+                "keyboard_core::engine::Rule{{group:{i},key:{},need:{},forbid:{},remove:{},send:{}}},",
+                chord(&r["on"]),
+                mods(&r["need"]),
+                mods(&r["forbid"]),
+                mods(&r["remove"]),
+                chord(&r["send"])
+            );
+        }
+    }
+    let out = format!(
+        "pub const SETTINGS:keyboard_core::engine::Settings=keyboard_core::engine::Settings{{debounce:{debounce},hold_ms:{},interrupt_hold:{},dance_ms:{},dance:[{},{}],tap_hold:{slots:?},rules:&[{rules}],groups:{groups},mask:{},hide:{},add_first:{}}};",
+        ms(&th["term"]["setting"]["default"]),
+        th["hold_when_other_key_pressed"].as_bool().unwrap(),
+        ms(&td["term"]["setting"]["default"]),
+        chord(&td["taps"][0]),
+        chord(&td["taps"][1]),
+        chord(&remaps["alt_mask_key"]),
+        remaps["hide_until_released"].as_bool().unwrap(),
+        remaps["add_before_remove"].as_bool().unwrap()
+    );
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("settings.rs"),
+        out,
+    )
+    .unwrap();
+}

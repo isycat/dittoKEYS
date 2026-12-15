@@ -1,0 +1,81 @@
+use isycat::{DEFAULT, KEYS, SETTINGS};
+use keyboard_core::engine::{Engine, Event, Report};
+fn key(id: &str) -> usize {
+    KEYS.iter().find(|k| k.id == id).unwrap().index
+}
+fn press(e: &mut Engine<88>, id: &str, down: bool, t: u32) -> Vec<Event> {
+    let mut v = vec![];
+    e.change(&DEFAULT, key(id), down, t, &mut |event| v.push(event));
+    v
+}
+#[test]
+fn debounce_and_wrap() {
+    let mut e = Engine::new(SETTINGS);
+    let mut m = [0; 11];
+    let mut v = vec![];
+    for (t, down) in [
+        (u32::MAX - 5, true),
+        (u32::MAX - 4, false),
+        (u32::MAX - 3, true),
+        (0, true),
+        (1, true),
+        (2, false),
+        (7, false),
+    ] {
+        m[3] = if down { 2 } else { 0 };
+        e.scan(&DEFAULT, &m, 8, t, |x| v.push((t, x)));
+    }
+    let mut r = Report::default();
+    r.add(4);
+    assert_eq!(v, [(1, Event::Hid(r)), (7, Event::Hid(Report::default()))]);
+}
+#[test]
+fn layers_and_releases() {
+    let mut e = Engine::new(SETTINGS);
+    assert!(press(&mut e, "ralt", true, 1).is_empty());
+    assert_eq!(press(&mut e, "a", true, 2), [Event::Text("å")]);
+    press(&mut e, "a", false, 3);
+    press(&mut e, "s", true, 4);
+    assert_eq!(e.report().boot()[..3], [64, 0, 22]);
+    press(&mut e, "ralt", false, 5);
+    press(&mut e, "s", false, 6);
+    assert_eq!(e.report(), Report::default());
+}
+#[test]
+fn nav_and_alt_mask() {
+    for (mods, target, keycode) in [
+        (&["lctl"][..], 0, 74),
+        (&["lalt"], 1, 80),
+        (&["lctl", "lalt"], 3, 43),
+    ] {
+        let mut e = Engine::new(SETTINGS);
+        for m in mods {
+            press(&mut e, m, true, 0);
+        }
+        let v = press(&mut e, "left", true, 1);
+        if mods.contains(&"lalt") {
+            assert!(matches!(v[0],Event::Hid(r) if r.boot()[2]==0x71));
+        }
+        assert_eq!(e.report().boot()[..3], [target, 0, keycode]);
+        press(&mut e, "left", false, 2);
+        for m in mods {
+            press(&mut e, m, false, 3);
+        }
+        assert_eq!(e.report(), Report::default());
+    }
+}
+#[test]
+fn tap_hold_and_dance() {
+    let mut e = Engine::new(SETTINGS);
+    press(&mut e, "lgui", true, 0);
+    let v = press(&mut e, "lgui", false, 100);
+    assert!(matches!(v[0],Event::Hid(r) if r.boot()[..3]==[4,0,0x72]));
+    press(&mut e, "lgui", true, 200);
+    press(&mut e, "a", true, 201);
+    assert_eq!(e.report().boot()[..3], [8, 0, 4]);
+    let mut e = Engine::new(SETTINGS);
+    press(&mut e, "paus", true, 0);
+    press(&mut e, "paus", false, 20);
+    let v = press(&mut e, "paus", true, 230);
+    assert!(matches!(v[0],Event::Hid(r) if r.consumer==0xb5));
+}

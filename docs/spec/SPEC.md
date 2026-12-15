@@ -132,6 +132,12 @@ Everything below works today in the QMK fork and must work in the new firmware, 
 - Stays on the PC (not firmware's job): the fullscreen detection that flips Num Lock, the mic mute itself.
 - No Win+Ctrl+Space shortcut anywhere.
 
+### Firmware parity and performance
+
+Treat the firmware actually running on the owner's keyboard as the baseline. Record the reference binary and distinguish compiled defaults from live settings. Compare HID output for identical timed matrix transitions, host LED replies and configuration traffic. Exercise both ARM images under emulation and document peripheral coverage and gaps.
+
+Beat the owner's QMK firmware on the same board. Measure scan time and input-to-report latency including tail latency, with lighting active and under configuration traffic. Keep debounce conditions and USB polling equivalent. Emulator instruction counts can guide optimization. Confirm timing on hardware before claiming a speedup.
+
 ## 7. Boards, in order (DECIDED order)
 
 1. **Drop CTRL v1**: Microchip SAMD51J18A (256 KiB flash, [128 KiB SRAM](https://www.microchip.com/en-us/product/ATSAMD51J18A)); 2× ISSI IS31FL3733 (I2C 0x50, 0x5F) for 87 key + 32 underglow RGB LEDs; Microchip USB2422 hub (0x2C); 16-bit shift register (SPI) for USB port muxing/power; ADC on VBUS and CC lines. Drop bootloader (SAM-BA fork), app at 0x4000; USB 04D8:EED2. Pins/addresses in `drop-ctrl-v1/board.yaml`.

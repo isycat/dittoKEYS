@@ -1,0 +1,286 @@
+use crate::{Binding, Keymap};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub group: u8,
+    pub key: u8,
+    pub need: u8,
+    pub forbid: u8,
+    pub remove: u8,
+    pub send: u16,
+}
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub debounce: u32,
+    pub hold_ms: u32,
+    pub interrupt_hold: bool,
+    pub dance_ms: u32,
+    pub dance: [u16; 2],
+    pub tap_hold: [(u16, u16); 4],
+    pub rules: &'static [Rule],
+    pub groups: u32,
+    pub mask: u8,
+    pub hide: bool,
+    pub add_first: bool,
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub mods: u8,
+    pub keys: [u8; 28],
+    pub consumer: u16,
+}
+impl Report {
+    pub fn add(&mut self, code: u16) {
+        if (0x100..=0x1fff).contains(&code) {
+            let m = (code >> 8) as u8;
+            self.mods |= if m & 16 == 0 { m } else { (m & 15) << 4 };
+        } else if code > 255 {
+            return;
+        }
+        let key = code as u8;
+        match key {
+            0..=3 => {}
+            0xe0..=0xe7 => self.mods |= 1 << (key - 0xe0),
+            0xa8..=0xae => {
+                self.consumer = [0xe2, 0xe9, 0xea, 0xb5, 0xb6, 0xb7, 0xcd][usize::from(key - 0xa8)]
+            }
+            4..=0xdf => self.keys[usize::from(key / 8)] |= 1 << (key % 8),
+            _ => {}
+        }
+    }
+    pub fn boot(self) -> [u8; 8] {
+        let mut b = [0; 8];
+        b[0] = self.mods;
+        let mut n = 2;
+        for (i, &byte) in self.keys.iter().enumerate() {
+            let mut bits = byte;
+            while bits != 0 {
+                if n == 8 {
+                    b[2..].fill(1);
+                    return b;
+                }
+                b[n] = (i * 8) as u8 + bits.trailing_zeros() as u8;
+                n += 1;
+                bits &= bits - 1;
+            }
+        }
+        b
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Hid(Report),
+    Text(&'static str),
+    Action(u16),
+}
+#[derive(Clone, Copy, Default)]
+struct Held {
+    code: u16,
+    mods: u8,
+    remove: u8,
+    since: u32,
+    down: bool,
+}
+
+pub struct Engine<const N: usize> {
+    held: [Held; N],
+    candidate: [bool; N],
+    changed: [u32; N],
+    hidden: u8,
+    pub settings: Settings,
+    pub layer: usize,
+    pub bypass: bool,
+    dance: Option<u32>,
+    last: Report,
+}
+impl<const N: usize> Engine<N> {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            held: [Held::default(); N],
+            candidate: [false; N],
+            changed: [0; N],
+            hidden: 0,
+            settings,
+            layer: 0,
+            bypass: false,
+            dance: None,
+            last: Report::default(),
+        }
+    }
+    pub fn report(&self) -> Report {
+        self.last
+    }
+    fn emit(&mut self, report: Report, out: &mut impl FnMut(Event)) {
+        if report != self.last {
+            self.last = report;
+            out(Event::Hid(report))
+        }
+    }
+    fn tap(&mut self, code: u16, out: &mut impl FnMut(Event)) {
+        let saved = self.last;
+        let mut r = saved;
+        r.add(code);
+        self.emit(r, out);
+        self.emit(saved, out)
+    }
+    fn refresh(&mut self, out: &mut impl FnMut(Event)) {
+        let mut report = Report::default();
+        let mut remove = 0;
+        let mut layers = 0;
+        for h in &self.held {
+            if !h.down {
+                continue;
+            }
+            if (0x5220..0x5240).contains(&h.code) {
+                layers |= 1u32 << (h.code - 0x5220);
+                continue;
+            }
+            report.add(h.code);
+            report.mods |= h.mods;
+            remove |= h.remove;
+        }
+        self.layer = 31 - layers.max(1).leading_zeros() as usize;
+        self.hidden &= report.mods;
+        report.mods &= !(remove | self.hidden);
+        self.emit(report, out);
+    }
+    pub fn tick(&mut self, now: u32, interrupt: bool, out: &mut impl FnMut(Event)) {
+        if self
+            .dance
+            .is_some_and(|t| now.wrapping_sub(t) >= self.settings.dance_ms)
+        {
+            self.dance = None;
+            self.tap(self.settings.dance[0], out);
+        }
+        let mut dirty = false;
+        for h in &mut self.held {
+            if !h.down {
+                continue;
+            }
+            let elapsed = now.wrapping_sub(h.since);
+            match h.code {
+                0x7e0a..=0x7e0d
+                    if elapsed >= self.settings.hold_ms
+                        || (interrupt && self.settings.interrupt_hold) =>
+                {
+                    h.code = self.settings.tap_hold[(h.code - 0x7e0a) as usize].1;
+                    dirty = true;
+                }
+                0x7e06 if elapsed >= 500 => {
+                    h.code = 0;
+                    out(Event::Action(0x7c00))
+                }
+                _ => {}
+            }
+        }
+        if dirty {
+            self.refresh(out)
+        }
+    }
+    pub fn change<const L: usize>(
+        &mut self,
+        map: &Keymap<L, N>,
+        i: usize,
+        down: bool,
+        now: u32,
+        out: &mut impl FnMut(Event),
+    ) {
+        if i >= N || self.held[i].down == down {
+            return;
+        }
+        self.tick(now, down, out);
+        if !down {
+            let h = core::mem::take(&mut self.held[i]);
+            if (0x7e0a..=0x7e0d).contains(&h.code) {
+                self.tap(self.settings.tap_hold[(h.code - 0x7e0a) as usize].0, out)
+            }
+            self.refresh(out);
+            return;
+        }
+        let Some(action) = map.resolve(self.layer, i) else {
+            return;
+        };
+        let Binding { code, .. } = action.binding;
+        let mut h = Held {
+            code,
+            mods: action.mods,
+            since: now,
+            down: true,
+            remove: 0,
+        };
+        let mods = self.last.mods;
+        if let Some(text) = action.binding.text(mods & 0x22 != 0) {
+            h.mods = 0;
+            out(Event::Text(text))
+        } else if (0x5220..0x5240).contains(&code) {
+            let layer = (code - 0x5220) as usize;
+            if layer >= L {
+                h.code = 0
+            } else if self.bypass && map.layers[layer].fallback_mods == 64 {
+                h.code = 0xe6
+            }
+        } else if code == 0x7e07 {
+            if self.dance.take().is_some() {
+                self.tap(self.settings.dance[1], out)
+            } else {
+                self.dance = Some(now)
+            }
+        } else if code >= 0x2000 {
+            if !matches!(code, 0x7e06 | 0x7e0a..=0x7e0d) {
+                out(Event::Action(code))
+            }
+        } else if !self.bypass && code < 0x100 && action.mods == 0 {
+            let base = (mods | mods >> 4) & 15;
+            for rule in self.settings.rules {
+                if rule.key as u16 != code
+                    || self.settings.groups & (1 << rule.group) == 0
+                    || base & rule.need != rule.need
+                    || base & rule.forbid != 0
+                {
+                    continue;
+                }
+                h.code = rule.send;
+                h.remove = rule.remove | (rule.remove << 4);
+                if h.remove & mods & 0x44 != 0 {
+                    self.tap(self.settings.mask as u16, out)
+                }
+                if h.remove != 0 && self.settings.add_first {
+                    let mut r = self.last;
+                    r.mods |= (rule.send >> 8) as u8;
+                    self.emit(r, out)
+                }
+                if self.settings.hide {
+                    self.hidden |= mods & h.remove
+                }
+                break;
+            }
+        }
+        self.held[i] = h;
+        self.refresh(out)
+    }
+    /// Row bits are sampled together. Time is a wrapping millisecond counter.
+    pub fn scan<const L: usize>(
+        &mut self,
+        map: &Keymap<L, N>,
+        rows: &[u32],
+        cols: usize,
+        now: u32,
+        mut out: impl FnMut(Event),
+    ) {
+        assert!(cols <= 32 && rows.len() * cols == N);
+        self.tick(now, false, &mut out);
+        for i in 0..N {
+            let down = rows[i / cols] & (1 << (i % cols)) != 0;
+            if down != self.candidate[i] {
+                self.candidate[i] = down;
+                self.changed[i] = now
+            }
+            if down != self.held[i].down
+                && now.wrapping_sub(self.changed[i]) >= self.settings.debounce
+            {
+                self.change(map, i, down, now, &mut out)
+            }
+        }
+    }
+}
