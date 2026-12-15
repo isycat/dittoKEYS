@@ -282,7 +282,7 @@ fn main() -> ! {
                     if text.is_empty() {
                         true
                     } else if send(Report::default()) {
-                        typing.start(text);
+                        typing.start_after_release(text);
                         true
                     } else {
                         false

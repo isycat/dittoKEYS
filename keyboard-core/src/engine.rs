@@ -274,9 +274,24 @@ impl<const N: usize> Engine<N> {
             return;
         }
         self.altgr_tap = None;
-        let Some(action) = self.settings.resolve(map, self.layer, i) else {
+        let Some(mut action) = self.settings.resolve(map, self.layer, i) else {
             return;
         };
+        // v12 keeps physical Right Alt pressed after the first ordinary
+        // chord. Remaining letters in that hold must stay ordinary chords.
+        if action.source == 1
+            && (0x7e10..=0x7e1f).contains(&action.binding.code)
+            && self
+                .held
+                .iter()
+                .any(|h| h.down && h.code == 0x5221 && h.mods & 64 != 0)
+        {
+            let Some(parent) = map.resolve(map.layers[1].parent, i) else {
+                return;
+            };
+            action.binding = parent.binding;
+            action.mods |= parent.mods;
+        }
         let Binding { mut code, .. } = action.binding;
         if L > 1
             && (code == 0x7e08
