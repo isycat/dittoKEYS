@@ -9,6 +9,25 @@ fn press(e: &mut Engine<88>, id: &str, down: bool, t: u32) -> Vec<Event> {
     v
 }
 #[test]
+fn stable_for_full_interval_across_microsecond_wrap() {
+    let mut engine = Engine::new(SETTINGS);
+    let mut rows = [0; 11];
+    let mut events = Vec::new();
+    for (delta, bits) in [(0u32, 2), (200, 0), (300, 2), (5299, 2), (5300, 2)] {
+        rows[3] = bits;
+        engine.scan_micros(
+            &DEFAULT,
+            &rows,
+            8,
+            (delta + 995) / 1000,
+            (u32::MAX - 2300).wrapping_add(delta),
+            |event| events.push((delta, event)),
+        );
+    }
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, 5300);
+}
+#[test]
 fn debounce_and_wrap() {
     let mut e = Engine::new(SETTINGS);
     let mut m = [0; 11];

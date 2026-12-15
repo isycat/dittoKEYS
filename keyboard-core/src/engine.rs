@@ -85,7 +85,9 @@ struct Held {
 
 pub struct Engine<const N: usize> {
     held: [Held; N],
-    candidate: [bool; N],
+    candidate: [u32; N],
+    pending: [u32; N],
+    timed: bool,
     changed: [u32; N],
     hidden: u8,
     pub settings: Settings,
@@ -99,7 +101,9 @@ impl<const N: usize> Engine<N> {
     pub fn new(settings: Settings) -> Self {
         Self {
             held: [Held::default(); N],
-            candidate: [false; N],
+            candidate: [0; N],
+            pending: [0; N],
+            timed: false,
             changed: [0; N],
             hidden: 0,
             settings,
@@ -177,6 +181,10 @@ impl<const N: usize> Engine<N> {
             self.dance = None;
             self.tap(self.settings.dance[0], out);
         }
+        if !self.timed {
+            return;
+        }
+        self.timed = false;
         let mut dirty = false;
         for h in &mut self.held {
             if !h.down {
@@ -195,6 +203,7 @@ impl<const N: usize> Engine<N> {
                     h.code = 0;
                     out(Event::Action(0x7c00))
                 }
+                0x7e06 | 0x7e0a..=0x7e0d => self.timed = true,
                 _ => {}
             }
         }
@@ -296,6 +305,7 @@ impl<const N: usize> Engine<N> {
                 break;
             }
         }
+        self.timed |= h.down && matches!(h.code, 0x7e06 | 0x7e0a..=0x7e0d);
         self.held[i] = h;
         self.refresh(out)
     }
@@ -306,20 +316,46 @@ impl<const N: usize> Engine<N> {
         rows: &[u32],
         cols: usize,
         now: u32,
+        out: impl FnMut(Event),
+    ) {
+        self.scan_micros(map, rows, cols, now, now.wrapping_mul(1000), out)
+    }
+    /// Keep gesture timers in milliseconds, but measure switch stability at sample precision.
+    pub fn scan_micros<const L: usize>(
+        &mut self,
+        map: &Keymap<L, N>,
+        rows: &[u32],
+        cols: usize,
+        now: u32,
+        micros: u32,
         mut out: impl FnMut(Event),
     ) {
-        assert!(cols <= 32 && rows.len() * cols == N);
+        assert!((1..=32).contains(&cols) && rows.len() * cols == N);
         self.tick(now, false, &mut out);
-        for i in 0..N {
-            let down = rows[i / cols] & (1 << (i % cols)) != 0;
-            if down != self.candidate[i] {
-                self.candidate[i] = down;
-                self.changed[i] = now
-            }
-            if down != self.held[i].down
-                && now.wrapping_sub(self.changed[i]) >= self.settings.debounce
-            {
-                self.change(map, i, down, now, &mut out)
+        let mask = u32::MAX >> (32 - cols);
+        for (row, &bits) in rows.iter().enumerate() {
+            let changed = (bits ^ self.candidate[row]) & mask;
+            self.candidate[row] = bits;
+            let mut work = changed | self.pending[row];
+            while work != 0 {
+                let col = work.trailing_zeros() as usize;
+                let bit = 1 << col;
+                work &= work - 1;
+                let i = row * cols + col;
+                let down = bits & bit != 0;
+                if changed & bit != 0 {
+                    self.changed[i] = micros;
+                }
+                self.pending[row] &= !bit;
+                if down != self.held[i].down {
+                    if micros.wrapping_sub(self.changed[i])
+                        >= self.settings.debounce.saturating_mul(1000)
+                    {
+                        self.change(map, i, down, now, &mut out)
+                    } else {
+                        self.pending[row] |= bit;
+                    }
+                }
             }
         }
     }

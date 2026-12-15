@@ -174,6 +174,9 @@ fn main() -> ! {
             .tick(now, config.light, locks, game.active && game.led);
         {
             let rows = hardware::scan(&mut hw.matrix);
+            let micros = now
+                .wrapping_mul(1000)
+                .wrapping_add(DWT::cycle_count().wrapping_sub(cycles) / 120);
             if writable
                 && dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000)
                 && rows == [0; 11]
@@ -200,7 +203,7 @@ fn main() -> ! {
                 previous = rows;
             }
             let mods = engine.report().mods;
-            engine.scan(&config.map, &rows, COLS, now, |event| match event {
+            engine.scan_micros(&config.map, &rows, COLS, now, micros, |event| match event {
                 event @ (Event::Hid(_) | Event::Text(..)) => {
                     let i = (head + len.min(queue.len() - 1)) % queue.len();
                     queue[i] = event;

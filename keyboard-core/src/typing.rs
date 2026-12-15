@@ -232,7 +232,11 @@ impl Typing {
                 }
             }
             Phase::Play => {
-                if self.next == 0 || elapsed >= self.timing.key_ms {
+                // Only key-down needs a dwell. USB readiness paces key-up and Alt transitions.
+                if self.next == 0
+                    || matches!(self.steps[self.next - 1], 0 | 0xe2)
+                    || elapsed >= self.timing.key_ms
+                {
                     if self.next == self.end {
                         if self.steps[0] == 0xe2 {
                             self.last_alt = now
