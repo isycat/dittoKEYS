@@ -71,6 +71,21 @@ fn keyboard_position() {
                 .next()
                 .is_some()
         );
+        if width >= 900 {
+            let snapshot = r.inspect_components();
+            let top = |label: &str| {
+                snapshot
+                    .matching_label(label)
+                    .filter_map(|n| n.bounds())
+                    .map(|b| b.y)
+                    .min_by(f32::total_cmp)
+                    .unwrap()
+            };
+            assert!(
+                top("Update firmware") <= top("Device settings"),
+                "Navigation rail starts below the device header"
+            );
+        }
         let base = bounds(&r, "Base", width);
         assert_eq!(base.len(), 87);
         for (control, marker) in [
