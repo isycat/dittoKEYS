@@ -7,10 +7,8 @@ fn main() -> std::io::Result<()> {
         io::Read,
         process::{Command, Stdio},
     };
-    fn compile(payload: &[u8]) -> Result<Vec<u8>, String> {
-        let (source, via) = build_guest::parse(payload)?;
+    fn compile(via: bool) -> Result<Vec<u8>, String> {
         let root = std::path::Path::new("/work/dittoKEYS");
-        fs::write(root.join("isycat/src/game_mode.rs"), source).map_err(|e| e.to_string())?;
         let mut cargo = Command::new("/opt/rust/bin/cargo")
             .current_dir(root)
             .env_clear()
@@ -54,7 +52,38 @@ fn main() -> std::io::Result<()> {
             .map(|i| i.bytes)
             .map_err(|e| e.to_string())
     }
-    let handle = |input: &[u8]| build_guest::response(compile(input));
+    if std::env::args().nth(1).as_deref() == Some("--warm") {
+        // Release builder only. Use the same command, environment and paths
+        // as a live build, without any editor input or source replacement.
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata("/work")?.uid() != 1000 || fs::metadata("/work")?.gid() != 1000 {
+            return Err(std::io::Error::other("expected /work owned by 1000:1000"));
+        }
+        let host = match std::env::consts::ARCH {
+            "x86" => "i686-unknown-linux-gnu",
+            "x86_64" => "x86_64-unknown-linux-gnu",
+            "aarch64" => "aarch64-unknown-linux-gnu",
+            _ => return Err(std::io::Error::other("unsupported guest architecture")),
+        };
+        if std::path::Path::new("/work/.ditto-prepared").try_exists()? {
+            return Err(std::io::Error::other("expected a fresh guest workspace"));
+        }
+        for via in [false, true] {
+            let image = compile(via).map_err(std::io::Error::other)?;
+            println!(
+                "Verified {host}, VIA {via}, {} application bytes",
+                image.len()
+            );
+        }
+        return fs::write("/work/.ditto-prepared", host);
+    }
+    let handle = |input: &[u8]| {
+        build_guest::response(build_guest::parse(input).and_then(|(source, via)| {
+            fs::write("/work/dittoKEYS/isycat/src/game_mode.rs", source)
+                .map_err(|e| e.to_string())?;
+            compile(via)
+        }))
+    };
     if std::env::args().nth(1).as_deref() == Some("--browser") {
         let request = fs::read("/input/request")?;
         fs::write("/output/response", handle(&request))
