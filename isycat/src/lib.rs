@@ -110,3 +110,5 @@ pub use config::*;
 #[cfg(feature = "via")]
 pub mod via;
 pub mod protocol;
+#[cfg(feature="via")]
+mod via_macros;

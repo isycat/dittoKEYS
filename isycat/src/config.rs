@@ -37,6 +37,7 @@ impl Text {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub macros: keyboard_core::macros::Macros,
     pub map: Map,
     pub light: Light,
     pub scroll_hsv: Rgb,
@@ -63,6 +64,7 @@ impl Default for Config {
             }
         }
         Self {
+            macros: Default::default(),
             map: DEFAULT,
             settings: SETTINGS,
             timing: TIMING,
@@ -160,12 +162,17 @@ impl<'a> Reader<'a> {
     }
 }
 impl Config {
+    pub fn macro_capacity(&self) -> usize {
+        488usize
+            .saturating_sub(self.text_bytes())
+            .min(keyboard_core::macros::CAPACITY)
+    }
     pub fn text_bytes(&self) -> usize {
         self.texts.iter().map(|t| t.a as usize + t.b as usize).sum()
     }
     /// Persisted format and native snapshot share the same schema. The live game flag is separate.
     pub fn encode(&self) -> Option<[u8; SIZE]> {
-        if self.text_bytes() > 480 {
+        if self.text_bytes() > 480 || self.macros.bytes().len() > self.macro_capacity() {
             return None;
         }
         let mut bytes = [0; SIZE];
@@ -251,6 +258,9 @@ impl Config {
             s.altgr_extra as u8,
             s.tap_ralt as u8,
         ]);
+        let macros = self.macros.bytes();
+        w.word(macros.len() as u16);
+        w.put(macros);
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -344,6 +354,13 @@ impl Config {
                         c.settings.plain_ralt = r.flag()?;
                         c.settings.altgr_extra = r.flag()?;
                         c.settings.tap_ralt = r.flag()?;
+                        let n = usize::from(r.word()?);
+                        if n > c.macro_capacity() {
+                            return None;
+                        }
+                        if n != 0 {
+                            c.macros = keyboard_core::macros::Macros::from_bytes(r.bytes(n)?)?;
+                        }
                     }
                     _ => return None,
                 }
