@@ -211,6 +211,7 @@ name = "ctrl-emulator"
 version = "0.1.0"
 dependencies = [
  "drop-ctrl-v1",
+ "isycat",
  "samd51j18a",
  "unicorn-engine",
  "usb2422",
@@ -346,6 +347,16 @@ name = "is31fl3733"
 version = "0.1.0"
 dependencies = [
  "embedded-hal 1.0.0",
+]
+
+[[package]]
+name = "isycat"
+version = "0.1.0"
+dependencies = [
+ "cortex-m-rt",
+ "drop-ctrl-v1",
+ "keyboard-config",
+ "keyboard-core",
 ]
 
 [[package]]
