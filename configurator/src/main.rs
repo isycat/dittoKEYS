@@ -9,6 +9,7 @@ mod keymap;
 mod macro_editor;
 mod panels;
 mod profiles;
+mod via_layout;
 
 use compost_components::{
     ComponentsPackage,

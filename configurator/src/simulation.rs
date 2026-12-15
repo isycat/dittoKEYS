@@ -40,7 +40,7 @@ impl Simulation {
     }
     pub(super) fn clear(&mut self, kind: Kind) {
         match kind {
-            Kind::Profile => return,
+            Kind::Profile | Kind::ViaLayout => return,
             Kind::Recovery => self.backup = None,
             Kind::Firmware => {
                 self.imported = None;
@@ -53,7 +53,7 @@ impl Simulation {
     }
     pub(super) fn load(&mut self, kind: Kind, bytes: Arc<[u8]>) {
         match kind {
-            Kind::Profile => return,
+            Kind::Profile | Kind::ViaLayout => return,
             Kind::Recovery => self.backup = Some(bytes),
             Kind::Firmware => {
                 self.imported = Some(bytes);
