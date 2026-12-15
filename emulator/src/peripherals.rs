@@ -154,6 +154,7 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             m.warmup += 1;
             if m.warmup == WARMUP_SCANS {
                 m.epoch = m.count;
+                m.usb.start(m.epoch);
                 m.stop_at = m.deadline(if m.extended { 1_020_000 } else { 345_000 });
                 if m.bench {
                     m.stop_at = m.deadline(crate::bench::END_US);

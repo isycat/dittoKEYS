@@ -60,10 +60,18 @@ struct Machine {
 }
 impl Machine {
     fn new(qmk: bool) -> Self {
+        let bench = env::var_os("CTRL_BENCH").is_some();
+        let traffic = env::var_os("CTRL_TRAFFIC").is_some();
+        assert!(!traffic || bench, "use CTRL_TRAFFIC with CTRL_BENCH");
+        let frame = env::var("CTRL_FRAME_US")
+            .map(|v| v.parse::<u64>().expect("USB frame offset"))
+            .unwrap_or(0);
+        assert!(frame < 1000);
         Self {
             qmk,
             extended: env::var_os("CTRL_EXTENDED").is_some(),
-            bench: env::var_os("CTRL_BENCH").is_some(),
+            bench,
+            usb: usb::Host::new(frame, traffic),
             port_two: env::var_os("CTRL_PORT_TWO").is_some(),
             rate: if qmk { 24 } else { 60 },
             stop_at: 8_000_000,
@@ -90,9 +98,12 @@ impl Machine {
     fn deadline(&self, after_us: u64) -> u64 {
         self.count + after_us * if self.epoch == 0 { 1 } else { self.rate }
     }
+    fn arrived(&self, queued: u64) -> u64 {
+        self.usb.arrival(self.epoch + queued) - self.epoch
+    }
     fn report(&mut self, packet: Packet) {
         if self.epoch != 0 {
-            self.usb.observe(packet, self.time_us());
+            self.usb.observe(packet, self.usb.arrival(self.time_us()));
             self.reports.push((self.elapsed_us(), packet))
         }
     }
@@ -402,7 +413,12 @@ fn verify_text(m: &Machine) {
         }
         assert_eq!(seq[8].1, key(4, 0));
         assert_eq!(seq[9].1, key(0, 0));
-        println!("{} Alt held for {} µs", ["å", "ö"][i], seq[9].0 - seq[0].0);
+        println!(
+            "{} Alt held for {} µs at submission, {} µs at host",
+            ["å", "ö"][i],
+            seq[9].0 - seq[0].0,
+            m.arrived(seq[9].0) - m.arrived(seq[0].0)
+        );
     }
     let restore = reports[22].0 - reports[21].0;
     assert!(
