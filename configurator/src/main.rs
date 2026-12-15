@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod builder;
 mod bundle;
 mod connection;
@@ -9,6 +11,8 @@ mod files;
 mod keymap;
 mod macro_editor;
 mod panels;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod performance;
 mod profiles;
 mod via_layout;
 
@@ -125,12 +129,12 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
     }
 }
 
+mod host;
 mod shell;
 mod shortcuts;
 use shell::{header, nav};
 fn body(ui: Ui, width: f64) {
-    let e = ui.get();
-    let page = e.page;
+    let page = ui.with(|s| s.page);
     column()
         .modifier(Modifier::new().width(Dp(width)))
         .item_spacing(Dp(16.))
@@ -169,87 +173,97 @@ fn app() {
                 .modifier(Modifier::new().fill_max_size())
                 .content_alignment(Alignment::TopCenter)
                 .child(move || {
-                    box_with_constraints(move |c: compost_ui::Constraint| {
-                        let width = c
-                            .width
-                            .max
-                            .map(|x| Dp::from(x).0)
-                            .unwrap_or(1100.)
-                            .min(1560.);
-                        let margin = (width * 0.015).max(16.);
-                        let wide = width >= 900.;
-                        column()
-                            .modifier(Modifier::new().width(Dp(width)).fill_max_height())
-                            .children(move || {
-                                header(ui, width);
-                                let e = ui.get();
-                                if e.page != Page::Layout && !e.status.is_empty() {
-                                    note(e.status.clone(), if e.busy { TEAL } else { WARN });
-                                }
-                                if e.page != Page::Layout && e.request_read && !e.busy {
-                                    wrap(move || {
-                                        chip("Keep local edits", true, move || {
-                                            transfer(ui, false, true)
-                                        });
-                                        chip("Replace with keyboard settings", false, move || {
-                                            transfer(ui, false, false)
-                                        });
-                                        chip("Cancel", false, move || {
-                                            ui.with_mut(|s| {
-                                                s.request_read = false;
-                                                s.status.clear();
-                                            })
-                                        });
-                                    });
-                                }
-                                row()
-                                    .modifier(Modifier::new().weight(1.).fill_max_width())
+                    column()
+                        .modifier(Modifier::new().fill_max_size())
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .children(move || {
+                            host::bar(ui);
+                            box_with_constraints(move |c: compost_ui::Constraint| {
+                                let width = c
+                                    .width
+                                    .max
+                                    .map(|x| Dp::from(x).0)
+                                    .unwrap_or(1100.)
+                                    .min(1560.);
+                                let margin = (width * 0.015).max(16.);
+                                let wide = width >= 900.;
+                                column()
+                                    .modifier(Modifier::new().width(Dp(width)).fill_max_height())
                                     .children(move || {
-                                        if wide {
-                                            nav(ui, true)
-                                        } else {
-                                            spacer().modifier(size(margin, 1.));
+                                        header(ui, width);
+                                        let e = ui.get();
+                                        if e.page != Page::Layout && !e.status.is_empty() {
+                                            note(
+                                                e.status.clone(),
+                                                if e.busy { TEAL } else { WARN },
+                                            );
                                         }
-                                        let space =
-                                            width - margin - if wide { 96. } else { margin };
-                                        let scroll =
-                                            compost_ui::key(ui.with(|s| s.page as usize), || {
-                                                remember(ScrollableController::new)
-                                            });
-                                        boxed()
-                                            .modifier(
-                                                Modifier::new()
-                                                    .weight(1.)
-                                                    .fill_max_height()
-                                                    .vertical_scroll(scroll),
-                                            )
-                                            .children(move || {
-                                                column().item_spacing(Dp(12.)).children(
-                                                    move || {
-                                                        if !wide {
-                                                            nav(ui, false)
-                                                        }
-                                                        body(ui, space)
-                                                    },
+                                        if e.page != Page::Layout && e.request_read && !e.busy {
+                                            wrap(move || {
+                                                chip("Keep local edits", true, move || {
+                                                    transfer(ui, false, true)
+                                                });
+                                                chip(
+                                                    "Replace with keyboard settings",
+                                                    false,
+                                                    move || transfer(ui, false, false),
                                                 );
+                                                chip("Cancel", false, move || {
+                                                    ui.with_mut(|s| {
+                                                        s.request_read = false;
+                                                        s.status.clear();
+                                                    })
+                                                });
                                             });
-                                        spacer().modifier(size(margin, 1.));
+                                        }
+                                        row()
+                                            .modifier(Modifier::new().weight(1.).fill_max_width())
+                                            .children(move || {
+                                                if wide {
+                                                    nav(ui, true)
+                                                } else {
+                                                    spacer().modifier(size(margin, 1.));
+                                                }
+                                                let space = width
+                                                    - margin
+                                                    - if wide { 96. } else { margin };
+                                                let scroll = compost_ui::key(
+                                                    ui.with(|s| s.page as usize),
+                                                    || remember(ScrollableController::new),
+                                                );
+                                                boxed()
+                                                    .modifier(
+                                                        Modifier::new()
+                                                            .weight(1.)
+                                                            .fill_max_height()
+                                                            .vertical_scroll(scroll),
+                                                    )
+                                                    .children(move || {
+                                                        column().item_spacing(Dp(12.)).children(
+                                                            move || {
+                                                                if !wide {
+                                                                    nav(ui, false)
+                                                                }
+                                                                body(ui, space)
+                                                            },
+                                                        );
+                                                    });
+                                                spacer().modifier(size(margin, 1.));
+                                            });
                                     });
-                            });
-                    })
-                    .modifier(Modifier::new().fill_max_size())
-                    .alignment(Alignment::TopCenter);
+                            })
+                            .modifier(Modifier::new().weight(1.).fill_max_width())
+                            .alignment(Alignment::TopCenter);
+                        });
                 });
         });
 }
 fn entry() -> EntryPoint {
-    let mut config = CompostConfig {
-        window_title: "dittoKEYS".into(),
-        ..Default::default()
-    };
+    let mut config = CompostConfig::default();
     config.window.initial_inner_size = Some([Dp(1280.), Dp(900.)]);
     config.window.minimum_outer_size = Some([Dp(660.), Dp(550.)]);
     config.web = config.web.with_canvas_id("configurator");
+    host::configure(&mut config);
     EntryPoint::new(app)
         .config(config)
         .package(ComponentsPackage)

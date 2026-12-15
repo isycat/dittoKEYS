@@ -191,7 +191,9 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 - A proper visual product, not a UI-ified YAML editor.
 
 ### Screens and interactions
-- **Top bar**: device (name, connection, firmware crate, protocol); **Num / Caps / Scroll as matching pills** showing host lock state (Scroll pill shows "Mic muted" when on); saved-on-keyboard status; undo/redo; Update firmware.
+- The desktop window opens without a console. Match the dittoCODE host frame with a plain keyboard icon, dittoKEYS title, menu, undo and redo with history, and window controls. Omit document tabs. The browser uses its own frame.
+- Keep the Base layer strip directly above the board. Only layers with a parent need fall-through controls. Omit the permanent key interaction tutorial and Base explanation.
+- **Top bar**: device (name, connection, firmware crate, protocol); **Num / Caps / Scroll as matching pills** showing host lock state (Scroll pill shows "Mic muted" when on); saved-on-keyboard status, undo/redo on web and Update firmware.
 - **Board stage**: clickable board drawn from `hardware_layout.yaml` incl. underglow; live LED preview; layer tabs with parent setting per layer; legend.
 - **Keymap**: select key → detail card; key picker with categories and search; modifiers combine with keys; drag and drop from picker onto keys and between keys; per-layer view showing fall-through.
 - **Behaviours**: nav remaps (per-group switch, rules shown), modifier handling options, tap dance (with tap test pad), tap/hold slots (with hold test pad), timing sliders.

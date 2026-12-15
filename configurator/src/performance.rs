@@ -1,0 +1,239 @@
+//! Local GPU benchmark. Run with an optimized build on an otherwise idle machine.
+//! cargo test --release --locked -p configurator performance::interactions -- --ignored --nocapture --test-threads=1
+//! Times include host-side rendering and submission, including any queue backpressure.
+//! There is no window, display synchronization or timed pixel readback.
+
+use compost_ui::{
+    MOUSE_POINTER_ID, PressKeyEventType, PxPosition,
+    headless::{HeadlessConfig, HeadlessRenderer},
+};
+use std::time::{Duration, Instant};
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 900;
+const BUDGET: Duration = Duration::from_nanos(16_666_667);
+const FRAMES: usize = 120;
+const ROUNDS: usize = 6;
+
+fn present(r: &HeadlessRenderer, label: &str) -> bool {
+    r.inspect_components()
+        .matching_label(label)
+        .next()
+        .is_some()
+}
+
+fn press(r: &mut HeadlessRenderer, label: &str) -> PxPosition {
+    let b = r
+        .inspect_components()
+        .matching_label(label)
+        .filter_map(|node| node.bounds())
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("Missing control {label}"));
+    let x = b.x + b.width / 2.;
+    let y = b.y + b.height / 2.;
+    assert!(
+        (0.0..WIDTH as f32).contains(&x) && (0.0..HEIGHT as f32).contains(&y),
+        "Offscreen control {label} at {x},{y}"
+    );
+    let p = PxPosition::from_f32_xy(x, y);
+    r.pointer_move(MOUSE_POINTER_ID, p);
+    r.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+    r.step_frame();
+    p
+}
+
+fn click(r: &mut HeadlessRenderer, label: &str) {
+    let p = press(r, label);
+    r.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+    r.render_frames(3);
+}
+
+// Measure release through submission of the first frame containing the destination.
+// Exclude inspection, cursor positioning and the intentional pressed frame.
+fn switch(r: &mut HeadlessRenderer, label: &str, destination: &str) -> Duration {
+    assert!(
+        !present(r, destination),
+        "{destination} was already visible before switching to {label}"
+    );
+    let p = press(r, label);
+    let mut elapsed = Duration::ZERO;
+    for frame in 0..4 {
+        let start = Instant::now();
+        if frame == 0 {
+            r.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+        }
+        r.step_frame();
+        elapsed += start.elapsed();
+        if present(r, destination) {
+            r.render_frames(2);
+            return elapsed;
+        }
+    }
+    panic!("Click on {label} did not reach {destination}");
+}
+
+fn report(label: &str, samples: &mut [Duration]) {
+    samples.sort_unstable();
+    let n = samples.len();
+    let ms = |percent: usize| samples[(n * percent).div_ceil(100) - 1].as_secs_f64() * 1000.;
+    let over = samples.iter().filter(|&&d| d > BUDGET).count();
+    println!(
+        "{label:<27} n={n:3} p50={:7.2} ms p95={:7.2} ms max={:7.2} ms over 16.67 ms={over}",
+        ms(50),
+        ms(95),
+        ms(100)
+    );
+}
+
+// Read only outside the timed interval. Check an interior patch of the A key,
+// so unrelated animation (such as hover ripples) cannot fake a working preview.
+fn key_pixels(r: &HeadlessRenderer) -> Vec<u8> {
+    let bounds = r
+        .inspect_components()
+        .matching_label("a: A")
+        .find_map(|n| n.bounds())
+        .expect("A key");
+    let x = (bounds.x + bounds.width / 2.) as usize;
+    let y = (bounds.y + bounds.height / 2.) as usize;
+    let rgba = r.read_pixels().unwrap();
+    let mut patch = Vec::new();
+    for row in y - 5..y + 5 {
+        let offset = (row * WIDTH as usize + x - 5) * 4;
+        patch.extend_from_slice(&rgba[offset..offset + 40]);
+    }
+    patch
+}
+
+fn lighting(r: &mut HeadlessRenderer, label: &str, moving: bool) {
+    r.render_frames(20);
+    let before = key_pixels(r);
+    let mut samples = [Duration::ZERO; FRAMES];
+    let mut dispatches = 0;
+    for elapsed in &mut samples {
+        let start = Instant::now();
+        r.step_frame();
+        *elapsed = start.elapsed();
+        dispatches += r.work().executions().len();
+    }
+    let after = key_pixels(r);
+    assert_eq!(before != after, moving, "Unexpected key motion in {label}");
+    report(label, &mut samples);
+    println!(
+        "  mean UI dispatches per frame = {:.1}",
+        dispatches as f64 / FRAMES as f64
+    );
+}
+
+fn idle(r: &mut HeadlessRenderer, label: &str) {
+    r.render_frames(18);
+    let mut frames = [Duration::ZERO; 24];
+    for frame in &mut frames {
+        let start = Instant::now();
+        r.step_frame();
+        *frame = start.elapsed();
+    }
+    report(&format!("Idle {label}"), &mut frames);
+}
+
+fn scroll(r: &mut HeadlessRenderer, label: &str, marker: &str) {
+    let marker_y = |r: &HeadlessRenderer| {
+        r.inspect_components()
+            .matching_label(marker)
+            .find_map(|node| node.bounds())
+            .expect("Scroll marker")
+            .y
+    };
+    let p = PxPosition::from_f32_xy(112., 520.);
+    r.pointer_move(MOUSE_POINTER_ID, p);
+    let mut samples = Vec::new();
+    let top = marker_y(r);
+    for dy in [-18., 18.] {
+        for _ in 0..16 {
+            let start = Instant::now();
+            r.pointer_scroll(MOUSE_POINTER_ID, p, 0., dy);
+            r.step_frame();
+            samples.push(start.elapsed());
+        }
+        r.render_frames(24);
+        if dy < 0. {
+            assert!(marker_y(r) < top - 1., "No scroll movement on {label}");
+        }
+    }
+    report(&format!("Scroll {label}"), &mut samples);
+}
+
+#[test]
+#[ignore = "Local performance benchmark, requires a graphics adapter"]
+fn interactions() {
+    println!(
+        "Compost headless · {WIDTH}×{HEIGHT} · 60 Hz virtual clock · {} · {}-{}",
+        if cfg!(debug_assertions) {
+            "debug assertions on"
+        } else {
+            "debug assertions off"
+        },
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let mut r = super::entry()
+        .into_headless(HeadlessConfig {
+            width: WIDTH,
+            height: HEIGHT,
+            frame_time: BUDGET,
+            ..Default::default()
+        })
+        .unwrap();
+    r.render_frames(5);
+    // Warm up pipelines and normalize the OS reduced-motion preference.
+    click(&mut r, "Lighting");
+    if present(&r, "Pause preview") {
+        click(&mut r, "Pause preview");
+    }
+    assert!(present(&r, "Play preview"));
+    click(&mut r, "Horizontal");
+    click(&mut r, "Keymap");
+    const ROUTE: [(&str, &str); 11] = [
+        ("Behaviours", "Navigation remaps"),
+        ("Typing", "Save text"),
+        ("Lighting", "Breathing"),
+        ("Game mode", "F1 replacement    Alt+F23"),
+        ("Device", "Load YAML"),
+        ("Macros", "Add delay"),
+        ("Firmware IDE", "Custom Rust"),
+        ("Update firmware", "Firmware check"),
+        ("Device", "Load YAML"),
+        ("Hardware layout", "Open hardware layout"),
+        ("Keymap", "a: A"),
+    ];
+    let mut pages = [[Duration::ZERO; ROUNDS]; ROUTE.len()];
+    for round in 0..=ROUNDS {
+        for ((label, destination), samples) in ROUTE.into_iter().zip(&mut pages) {
+            let time = switch(&mut r, label, destination);
+            if round > 0 {
+                samples[round - 1] = time;
+            }
+        }
+    }
+    let mut total = pages.iter().flatten().copied().collect::<Vec<_>>();
+    report("All page switches", &mut total);
+    for (i, ((label, _), samples)) in ROUTE.into_iter().zip(&mut pages).enumerate() {
+        let from = ROUTE[(i + ROUTE.len() - 1) % ROUTE.len()].0;
+        report(&format!("{from} → {label}"), samples);
+    }
+    for (i, (label, destination)) in ROUTE.into_iter().enumerate() {
+        switch(&mut r, label, destination);
+        if ROUTE[..i].iter().any(|&(prior, _)| prior == label) {
+            continue;
+        }
+        idle(&mut r, label);
+        if matches!(label, "Device" | "Keymap" | "Lighting") {
+            scroll(&mut r, label, destination);
+        }
+    }
+    click(&mut r, "Lighting");
+    assert!(present(&r, "Play preview"));
+    lighting(&mut r, "Horizontal rainbow paused", false);
+    click(&mut r, "Play preview");
+    assert!(present(&r, "Pause preview"));
+    lighting(&mut r, "Horizontal rainbow live", true);
+}
