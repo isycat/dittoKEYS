@@ -23,7 +23,7 @@ cargo run --locked --manifest-path web-package/Cargo.toml
 Remove-Item Env:DITTOKEYS_BUNDLE
 ```
 
-The desktop executable and the browser package in `target/web` include the native image, the combined image and its generated VIA definition. The build script checks both binaries against their restored copies. Install the `wasm32-unknown-unknown` target for the browser build. The Windows check on `dev` runs this sequence with a fresh build directory. It does not publish artifacts.
+The desktop executable and the browser package in `target/web` include native, VIA-only and combined images. The build script checks all three binaries against their restored copies and requires identical generated VIA definitions. Install the `wasm32-unknown-unknown` target for the browser build. The Windows check on `dev` runs this sequence with a fresh build directory. It does not publish artifacts.
 
 ## Optional ARM replay
 
