@@ -594,6 +594,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "build-guest"
+version = "0.1.0"
+dependencies = [
+ "build-vm",
+ "firmware-image",
+]
+
+[[package]]
+name = "build-vm"
+version = "0.1.0"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1089,6 +1101,8 @@ dependencies = [
 name = "configurator"
 version = "0.1.0"
 dependencies = [
+ "build-guest",
+ "build-vm",
  "compost-ui",
  "compost-ui-components",
  "compost-ui-foundation",

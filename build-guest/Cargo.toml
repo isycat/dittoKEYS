@@ -1,0 +1,11 @@
+[workspace]
+[package]
+name = "build-guest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+firmware-image = { path = "../firmware-image" }
+[target.'cfg(target_os = "linux")'.dependencies]
+build-vm = { path = "../build-vm" }
