@@ -9,7 +9,14 @@ fn main() {
         .canonicalize()
         .expect("DITTOKEYS_BUNDLE must point to a completed build-check directory");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["native/isycat.bin", "both/isycat.bin", "both/via.json"] {
+    let via_definition = dir.join("via/via.json");
+    println!("cargo:rerun-if-changed={}", via_definition.display());
+    for name in [
+        "native/isycat.bin",
+        "via/isycat.bin",
+        "both/isycat.bin",
+        "both/via.json",
+    ] {
         let path = dir.join(name);
         println!("cargo:rerun-if-changed={}", path.display());
         let data = fs::read(&path).unwrap_or_else(|e| panic!("{} {e}", path.display()));
@@ -21,6 +28,12 @@ fn main() {
                 "firmware differs from restored build"
             );
             firmware_image::drop_ctrl_v1::check_binary(&data).expect("invalid firmware image");
+        } else {
+            assert!(
+                !data.is_empty()
+                    && fs::read(&via_definition).expect("missing VIA-only definition") == data,
+                "VIA-only and combined builds need the same generated definition"
+            );
         }
         fs::write(out.join(name.replace('/', "-")), data).unwrap();
     }

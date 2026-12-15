@@ -361,6 +361,8 @@ mod tests {
         session: Session,
         config: Config,
         writes: usize,
+        flags: u8,
+        refuse_save: bool,
     }
     impl Transport for Sim {
         async fn exchange(&mut self, mut p: Packet) -> Result<Packet> {
@@ -370,12 +372,14 @@ mod tests {
                 Status {
                     locks: 4,
                     millivolts: 5010,
+                    adc: 2505,
+                    flags: self.flags,
                     game: false,
                     ..Status::default()
                 },
                 |_| {
                     self.writes += 1;
-                    true
+                    !self.refuse_save
                 },
             );
             Ok(p)
@@ -436,6 +440,39 @@ mod tests {
             pollster::block_on(transfer(&mut Mismatch, Some(Config::default()), Some(1))).is_err()
         );
     }
+    #[test]
+    fn telemetry_and_save_failures_leave_the_previous_snapshot_intact() {
+        let mut link = Sim {
+            flags: 0x7f,
+            ..Sim::default()
+        };
+        let (_, mv, _, _, info) = pollster::block_on(status(&mut link, 0xd6)).unwrap();
+        assert_eq!((mv, info.adc), (5010, 2505));
+        assert!(info.extra && info.limited && info.recovering && info.debug);
+        assert!(info.pending && info.read_only && info.save_failed);
+        let original = link.config.clone();
+        let mut edited = original.clone();
+        edited.fps = 35;
+        let expected = Some(digest(&original.encode().unwrap()));
+        assert!(
+            pollster::block_on(transfer(&mut link, Some(edited.clone()), expected))
+                .unwrap_err()
+                .contains("read-only")
+        );
+        assert_eq!(link.writes, 0);
+        link.flags = 0;
+        link.refuse_save = true;
+        assert!(
+            pollster::block_on(transfer(&mut link, Some(edited), expected))
+                .unwrap_err()
+                .contains("Storage unavailable")
+        );
+        assert_eq!(link.writes, 1);
+        assert_eq!(link.config, original);
+        let (actual, ..) = pollster::block_on(transfer(&mut link, None, None)).unwrap();
+        assert_eq!(actual, original);
+    }
+
     #[test]
     fn read_apply_verify() {
         let mut link = Sim::default();
