@@ -1,0 +1,135 @@
+use std::sync::Arc;
+use isycat::{Config, binding, KEYS};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target { Key, Tap(usize), Hold(usize), Dance(usize), Game, Mask }
+impl Target {
+ pub fn label(self)->String{
+  match self{
+   Self::Tap(i)=>format!("Tap {}",i+1),Self::Hold(i)=>format!("Hold {}",i+1),
+   Self::Dance(i)=>format!("{} tap{}",i+1,if i==0{""}else{"s"}),
+   Self::Game=>"F1 replacement".into(),Self::Mask=>"Alt mask".into(),Self::Key=>"Keymap".into()
+  }
+ }
+ pub fn accepts(self,code:u16)->bool{
+  match self {
+   Self::Key=>true,
+   Self::Mask=>(4..=0x73).contains(&code),
+   _=>code==0 || (code<0x2000 && matches!(code&255,4..=0x73|0xa8..=0xae|0xe0..=0xe7))
+  }
+ }
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Page{Keymap,Behaviour,Typing,Lighting,Game,Device,Ide}
+#[derive(Clone)]
+pub struct Editor{
+ pub config:Arc<Config>,
+ pub saved:Arc<Config>,
+ undo:Vec<Arc<Config>>,redo:Vec<Arc<Config>>,
+ pub key:usize,pub layer:usize,pub page:Page,pub target:Target,
+ pub query:String,pub category:usize,pub mods:u16,
+ pub status:String,pub busy:bool,pub connected:bool,pub locks:u8,pub voltage:u16,
+ pub text_slot:usize,pub draft:String,pub shift:String,pub trial:String,
+ pub painting:bool,pub brush:Option<[u8;3]>,pub colour:usize,
+ pub parent_menu:bool,pub request_read:bool,
+ pub epoch:u32,
+}
+impl Default for Editor{
+ fn default()->Self{
+ let config=Arc::new(Config::default());
+ Self{saved:config.clone(),config,undo:vec![],redo:vec![],key:KEYS.iter().find(|k|k.id=="a").unwrap().index,layer:0,page:Page::Keymap,target:Target::Key,query:String::new(),category:0,mods:0,status:String::new(),busy:false,connected:false,locks:0,voltage:0,text_slot:0,draft:String::new(),shift:String::new(),trial:"åäö — ¡".into(),painting:false,brush:Some([191,255,255]),colour:0,parent_menu:false,request_read:false,epoch:0}
+ }
+}
+impl Editor{
+ pub fn changed(&self)->bool{self.config!=self.saved}
+ pub fn has(&self,undo:bool)->bool{if undo{!self.undo.is_empty()}else{!self.redo.is_empty()}}
+ pub fn edit(&mut self,change:impl FnOnce(&mut Config)){
+  if self.busy{return}
+  let before=self.config.clone();
+  change(Arc::make_mut(&mut self.config));
+  if self.config!=before{
+    if self.undo.len()>=64{self.undo.remove(0);}
+    self.undo.push(before);self.redo.clear();
+    self.status.clear();self.request_read=false;
+  }
+ }
+ pub fn history(&mut self,undo:bool){
+  if self.busy{return}
+  let (from,to)=if undo{(&mut self.undo,&mut self.redo)}else{(&mut self.redo,&mut self.undo)};
+  if let Some(old)=from.pop(){to.push(std::mem::replace(&mut self.config,old));self.status.clear();self.load_text(self.text_slot)}
+ }
+ pub fn read(&mut self,c:Config,locks:u8,voltage:u16){
+  self.config=Arc::new(c);self.saved=self.config.clone();self.connected=true;
+  self.locks=locks;self.voltage=voltage;
+  self.undo.clear();self.redo.clear();self.status.clear();self.request_read=false;self.load_text(self.text_slot);
+ }
+ pub fn select(&mut self,key:usize){
+  self.key=key;
+  if self.page==Page::Lighting && self.painting{
+   let brush=self.brush;self.edit(|c|c.paint[key]=brush)
+  }
+ }
+ pub fn navigate(&mut self,page:Page){
+   self.page=page;self.parent_menu=false;self.target=Target::Key;
+   if page==Page::Typing{self.load_text(self.text_slot)}
+   if page!=Page::Lighting{self.painting=false}
+   self.status.clear();
+ }
+ pub fn pick(&mut self,target:Target){
+  self.navigate(Page::Keymap);self.target=target;self.query.clear();self.category=0;self.mods=0;self.epoch+=1;
+ }
+ pub fn assign(&mut self,code:u16){
+  let (l,k,t)=(self.layer,self.key,self.target);
+  if !t.accepts(code){self.status="Choose a keyboard or media key.".into();return}
+  self.edit(|c|match t{
+   Target::Key=>c.map.keys[l][k]=binding(code),
+   Target::Mask=>c.settings.mask=code as u8,
+   Target::Tap(i)=>c.settings.tap_hold[i].0=code,
+   Target::Hold(i)=>c.settings.tap_hold[i].1=code,
+   Target::Dance(i)=>c.settings.dance[i]=code,
+   Target::Game=>c.game.target=code,
+  });
+  self.mods=0;
+  match t{Target::Key=>{},Target::Game=>self.navigate(Page::Game),_=>self.navigate(Page::Behaviour)}
+ }
+ pub fn load_text(&mut self,index:usize){
+   self.text_slot=index;self.epoch=self.epoch.wrapping_add(1);
+   self.draft=self.config.texts[index].plain().into();self.shift=self.config.texts[index].shift().into();
+ }
+ pub fn save_text(&mut self,assign:bool){
+   let i=self.text_slot;
+   let Some(text)=isycat::Text::new(&self.draft,&self.shift) else{self.status="Each text can contain up to 255 UTF-8 bytes.".into();return};
+   let mut next=self.config.clone();Arc::make_mut(&mut next).texts[i]=text;
+   if next.text_bytes()>480{self.status="This keyboard has 480 bytes for text. Shorten this entry or remove another one.".into();return}
+   let (l,k)=(self.layer,self.key);
+   self.edit(|c|{c.texts[i]=text;if assign{c.map.keys[l][k]=binding(0x7e10+i as u16)}});
+   if assign{self.navigate(Page::Keymap)}
+ }
+ pub fn pack(&mut self,letters:&str,upper:&str){
+  let mut next=self.config.clone();
+  for (i,ch) in letters.chars().enumerate(){
+    let plain=ch.to_string();
+    if next.texts.iter().any(|t|t.plain()==plain){continue}
+    let Some(slot)=next.texts.iter().position(|t|t.plain().is_empty()) else{self.status="Not enough empty text slots for this pack.".into();return};
+    let shift=upper.chars().nth(i).map(|c|c.to_string()).unwrap_or_default();
+    Arc::make_mut(&mut next).texts[slot]=isycat::Text::new(&plain,&shift).unwrap();
+  }
+  if next.text_bytes()>480{self.status="Not enough text storage for this pack.".into();return}
+  self.edit(|c|c.texts=next.texts.clone());self.load_text(self.text_slot);
+ }
+}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test]fn edit_history_and_branch(){
+ let mut e=Editor::default();e.assign(22);assert!(e.changed());e.history(true);assert!(!e.changed());e.history(false);assert_eq!(e.config.map.keys[0][25].code,22);
+ e.history(true);e.assign(23);assert!(!e.has(false))
+ }
+ #[test]fn assign_text_is_one_undo(){
+ let mut e=Editor::default();e.load_text(15);e.draft="Älg".into();e.save_text(true);assert_eq!(e.config.map.keys[0][25].code,0x7e1f);e.history(true);assert!(!e.changed())
+ }
+ #[test]fn pack_adds_only_missing_letters(){
+ let mut e=Editor::default();e.pack("åÆø","ÅÆØ");e.pack("åÆø","ÅÆØ");assert_eq!(e.config.texts.iter().filter(|t|t.plain()=="å").count(),1);
+ }
+}

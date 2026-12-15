@@ -1,0 +1,414 @@
+use super::*;
+use isycat::lighting::{Hit, Led};
+
+pub fn rgb([r, g, b]: [u8; 3]) -> u32 {
+    u32::from_be_bytes([0, r, g, b])
+}
+fn preview(e: &Editor, led: Led) -> u32 {
+    let c = &*e.config;
+    let light = c.light;
+    let k = led.key.unwrap_or(87);
+    let indicator = match k {
+        24 if e.locks & 2 != 0 => light.caps,
+        54 if e.locks & 4 != 0 => light.scroll,
+        1 if c.game.active && c.game.led => light.game,
+        _ => None,
+    };
+    let hit = LEDS.iter().find(|p| p.key == Some(e.key)).map(|p| Hit {
+        at: 0,
+        x: p.x,
+        y: p.y,
+    });
+    rgb(light.pixel(led, 130, hit, c.paint[k], indicator))
+}
+
+pub fn name(c: &Config, id: u16) -> String {
+    match id {
+        4..=29 => char::from(b'A' + id as u8 - 4).to_string(),
+        30..=39 => ((id - 29) % 10).to_string(),
+        58..=69 => format!("F{}", id - 57),
+        104..=115 => format!("F{}", id - 91),
+        89..=98 => format!("Num {}", (id - 88) % 10),
+        0x100..=0x1fff => {
+            let mut mods = String::new();
+            for (i, m) in ["Ctrl", "Shift", "Alt", "Win"].into_iter().enumerate() {
+                if id & (256 << i) != 0 {
+                    if id & 0x1000 != 0 {
+                        mods.push('R')
+                    }
+                    mods.push_str(m);
+                    mods.push('+')
+                }
+            }
+            return mods + &name(c, id & 255);
+        }
+        0x7e10..=0x7e1f => {
+            let i = (id - 0x7e10) as usize;
+            let s = c.texts[i].plain();
+            if s.is_empty() {
+                format!("Text {}", i + 1)
+            } else {
+                s.chars().take(16).collect()
+            }
+        }
+        0x7e0a..=0x7e0d => format!("Tap/hold {}", id - 0x7e09),
+        0x5221..=0x5224 => format!("MO({})", c.map.layers[(id - 0x5220) as usize].name),
+        _ => match id {
+            0 => "None",
+            1 => "Inherit",
+            40..=57 => [
+                "Enter", "Esc", "Bksp", "Tab", "Space", "-", "=", "[", "]", "\\", "#", ";", "'",
+                "\x60", ",", ".", "/", "Caps",
+            ][id as usize - 40],
+            70..=88 => [
+                "PrtSc", "ScrLk", "Pause", "Ins", "Home", "PgUp", "Del", "End", "PgDn", "→", "←",
+                "↓", "↑", "Num", "Num /", "Num *", "Num -", "Num +", "Num ↵",
+            ][id as usize - 70],
+            99 => "Num .",
+            100 => "ISO \\",
+            101 => "Menu",
+            102 => "Power",
+            103 => "Num =",
+            0xe0..=0xe7 => [
+                "Ctrl", "Shift", "Alt", "Win", "RCtrl", "RShift", "AltGr", "RWin",
+            ][id as usize - 224],
+            0xa8..=0xae => {
+                ["Mute", "Vol +", "Vol −", "Next", "Prev", "Stop", "Play"][id as usize - 168]
+            }
+            0x7820..=0x782a => [
+                "Zone", "FX +", "FX −", "Hue +", "Hue −", "Sat +", "Sat −", "Bri +", "Bri −",
+                "Spd +", "Spd −",
+            ][id as usize - 0x7820],
+            0x7e00 => "USB port",
+            0x7e01 => "Power limit",
+            0x7e02 => "Debug",
+            0x7e06 => "Boot hold",
+            0x7c00 => "Boot",
+            0x7013 => "NKRO",
+            0x7e07 => "Dance",
+            0x7e0e => "Game",
+            _ => return format!("0x{id:04X}"),
+        }
+        .into(),
+    }
+}
+fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64) {
+    let l = e.layer;
+    let r = e.config.map.resolve(l, k).unwrap();
+    let selected = e.key == k;
+    let inherited = r.source != l;
+    let mut label = name(&e.config, r.binding.code);
+    if r.mods != 0 {
+        label.insert(0, '+');
+    }
+    let ink = if selected {
+        DARK
+    } else if inherited {
+        MUTED
+    } else {
+        INK
+    };
+    let bg = if selected {
+        ACCENT
+    } else if inherited {
+        HIGH
+    } else if l > 0 {
+        ACCENT_BG
+    } else {
+        CHIP
+    };
+    let bar = LEDS
+        .iter()
+        .find(|l| l.key == Some(k))
+        .map(|led| preview(e, *led))
+        .unwrap_or(0);
+    let sz = (w / (0.6 * label.chars().count().max(1) as f64))
+        .clamp(9., 14.)
+        .min(h * 0.52);
+    let n = ((w - 3.) / (sz * 0.58)).max(1.) as usize;
+    let text: String = label.chars().take(n).collect();
+    surface()
+        .modifier(size(w, h))
+        .shape(rounded(9.))
+        .style(fill(bg))
+        .content_alignment(Alignment::Center)
+        .accessibility_label(format!(
+            "{}: {label}",
+            KEYS.iter().find(|p| p.index == k).unwrap().id
+        ))
+        .on_click(move || ui.with_mut(|s| s.select(k)))
+        .child(move || {
+            let text = text.clone();
+            column()
+                .item_spacing(Dp((h * 0.09).min(5.)))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(move || {
+                    title(text.clone(), sz, ink);
+                    surface()
+                        .modifier(size(w * 0.54, 2.5))
+                        .shape(rounded(1.25))
+                        .style(fill(bar));
+                });
+        });
+}
+pub fn stage(ui: Ui, width: f64) {
+    card(width, PANEL, move || {
+        let e = ui.get();
+        let l = e.layer;
+        wrap(move || {
+            let e = ui.get();
+            for (i, info) in e.config.map.layers.iter().enumerate() {
+                chip(info.name, l == i, move || {
+                    ui.with_mut(|s| {
+                        s.layer = i;
+                        s.parent_menu = false
+                    })
+                });
+            }
+            if l > 0 {
+                let p = e.config.map.layers[l].parent;
+                chip(
+                    format!("Parent   {}  ▾", e.config.map.layers[p].name),
+                    e.parent_menu,
+                    move || ui.with_mut(|s| s.parent_menu = !s.parent_menu),
+                );
+            }
+            if e.painting {
+                badge("Painting", ACCENT_BG, ACCENT)
+            }
+        });
+        if e.parent_menu && l > 0 {
+            wrap(move || {
+                let e = ui.get();
+                for (i, info) in e.config.map.layers.iter().enumerate() {
+                    let mut test = e.config.map.clone();
+                    if test.set_parent(l, i) {
+                        chip(info.name, e.config.map.layers[l].parent == i, move || {
+                            ui.with_mut(|s| {
+                                s.edit(|c| {
+                                    c.map.set_parent(l, i);
+                                });
+                                s.parent_menu = false;
+                            })
+                        });
+                    }
+                }
+            });
+        }
+        let span = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max) as f64;
+        let unit = (width - 48.) / span;
+        let h = unit.min(53.);
+        let gap = (unit * 0.09).min(5.);
+        column().item_spacing(Dp(gap)).children(move || {
+            let mut y = 0.;
+            for keys in KEYS.chunk_by(|a, b| a.y == b.y) {
+                if keys[0].y > y {
+                    spacer().modifier(size(1., (keys[0].y - y) as f64 * h));
+                }
+                y = keys[0].y + 1.;
+                row().children(move || {
+                    let e = ui.get();
+                    let mut x = 0.;
+                    for key in keys {
+                        let dx = (key.x - x) as f64 * unit;
+                        if dx > 0.1 {
+                            spacer().modifier(size(dx, 1.));
+                        }
+                        keycap(ui, &e, key.index, key.width as f64 * unit - gap, h - gap);
+                        spacer().modifier(size(gap, 1.));
+                        x = key.x + key.width;
+                    }
+                });
+            }
+        });
+        row().children(move || {
+            let e = ui.get();
+            let count = LEDS.iter().filter(|l| l.key.is_none()).count();
+            for led in LEDS.iter().filter(|l| l.key.is_none()) {
+                surface()
+                    .modifier(size((width - 60.) / count as f64, 3.))
+                    .shape(rounded(1.5))
+                    .style(fill(preview(&e, *led)));
+            }
+        });
+    });
+}
+
+const GROUPS: &[(&str, &[(u16, u16)])] = &[
+    ("Basic", &[(4, 57), (224, 231), (101, 101)]),
+    ("Navigation", &[(70, 83)]),
+    ("Function", &[(58, 69), (104, 115)]),
+    ("Media", &[(168, 174)]),
+    ("Numpad", &[(84, 100), (103, 103)]),
+    ("Layers", &[(0x5221, 0x5224), (1, 1)]),
+    ("Text", &[(0x7e10, 0x7e1f)]),
+    ("Behaviours", &[(0x7e07, 0x7e07), (0x7e0a, 0x7e0e)]),
+    ("Lighting", &[(0x7820, 0x782a)]),
+    (
+        "Device",
+        &[
+            (0x7e00, 0x7e02),
+            (0x7013, 0x7013),
+            (0x7e06, 0x7e06),
+            (0x7c00, 0x7c00),
+            (0, 1),
+        ],
+    ),
+];
+fn picker(ui: Ui, width: f64) {
+    card(width, PANEL, move || {
+        let e = ui.get();
+        heading("Key picker", false);
+        compost_ui::key(e.epoch, || {
+            field(
+                "Search by name or hexadecimal code",
+                e.query.clone(),
+                move |s| ui.with_mut(|e| e.query = s),
+            )
+        });
+        wrap(move || {
+            let e = ui.get();
+            for (i, (cat, _)) in GROUPS.iter().enumerate() {
+                chip(*cat, e.category == i && e.query.is_empty(), move || {
+                    ui.with_mut(|s| {
+                        s.category = i;
+                        s.query.clear();
+                        s.epoch += 1;
+                    })
+                });
+            }
+        });
+        if e.target != Target::Mask {
+            wrap(move || {
+                title("Combine with", 13., MUTED);
+                for (i, m) in ["Ctrl", "Shift", "Alt", "Win", "Right side"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    chip(m, e.mods & (1 << i) != 0, move || {
+                        ui.with_mut(|s| s.mods ^= 1 << i)
+                    });
+                }
+            });
+        }
+        wrap(move || {
+            let e = ui.get();
+            let mut count = 0;
+            let q = e.query.trim().to_lowercase();
+            for (i, (cat, ranges)) in GROUPS.iter().enumerate() {
+                if q.is_empty() && i != e.category {
+                    continue;
+                }
+                for &(start, end) in *ranges {
+                    for id in start..=end {
+                        let label = name(&e.config, id);
+                        if !q.is_empty()
+                            && !format!("{cat} {label} 0x{id:04x}")
+                                .to_lowercase()
+                                .contains(&q)
+                        {
+                            continue;
+                        }
+                        let code = if (1..=255).contains(&id) && e.mods & 15 != 0 {
+                            id | (e.mods << 8)
+                        } else {
+                            id
+                        };
+                        let enabled = e.target.accepts(code);
+                        button(
+                            label,
+                            e.config.map.keys[e.layer][e.key].code == code
+                                && e.target == Target::Key,
+                            enabled,
+                            move || ui.with_mut(|s| s.assign(code)),
+                        );
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                note("No matching keys", MUTED)
+            }
+        });
+    });
+}
+
+fn detail(ui: Ui, width: f64) {
+    card(width, PANEL, move || {
+        let e = ui.get();
+        let (k, l) = (e.key, e.layer);
+        let c = &*e.config;
+        let key = name(c, isycat::board::DEFAULT.keys[0][k].code);
+        if e.target != Target::Key {
+            title(e.target.label(), 18., INK);
+            note("Choose a key or chord for this action.", MUTED);
+            chip("Cancel", false, move || {
+                ui.with_mut(|s| {
+                    s.navigate(if s.target == Target::Game {
+                        Page::Game
+                    } else {
+                        Page::Behaviour
+                    })
+                })
+            });
+            return;
+        }
+        title(
+            format!("{}   ·   {}", key, c.map.layers[l].name),
+            15.,
+            MUTED,
+        );
+        let r = c.map.resolve(l, k).unwrap();
+        let code = c.map.keys[l][k].code;
+        title(name(c, r.binding.code), 28., INK);
+        if r.source != l {
+            note(
+                format!(
+                    "From {}{}",
+                    c.map.layers[r.source].name,
+                    if r.mods != 0 {
+                        format!(" with modifiers 0x{:02X}", r.mods)
+                    } else {
+                        String::new()
+                    }
+                ),
+                TEAL,
+            );
+        }
+        note(
+            format!("0x{code:04X}   ·   Matrix {}, {}", k / 11, k % 11),
+            MUTED,
+        );
+        wrap(move || {
+            chip("Type text", false, move || {
+                ui.with_mut(|s| {
+                    s.navigate(Page::Typing);
+                    if (0x7e10..=0x7e1f).contains(&code) {
+                        s.load_text(usize::from(code - 0x7e10))
+                    } else if let Some(i) = s.config.texts.iter().position(|t| t.plain().is_empty())
+                    {
+                        s.load_text(i)
+                    }
+                })
+            });
+            if l > 0 {
+                chip("Inherit", code == 1, move || ui.with_mut(|s| s.assign(1)))
+            }
+            chip("None", code == 0, move || ui.with_mut(|s| s.assign(0)));
+            chip("Reset key", false, move || {
+                ui.with_mut(|s| s.assign(DEFAULT.keys[l][k].code))
+            });
+        });
+    });
+}
+pub fn panel(ui: Ui, width: f64) {
+    if width < 810. {
+        detail(ui, width);
+        picker(ui, width);
+    } else {
+        row().item_spacing(Dp(14.)).children(move || {
+            detail(ui, 246.);
+            picker(ui, width - 260.);
+        });
+    }
+}

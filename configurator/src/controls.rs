@@ -1,0 +1,71 @@
+use super::*;
+use compost_components::md3::{text_field::text_field,switch::switch,slider::slider};
+pub const BG:u32=0x111118;
+pub const PANEL:u32=0x1d1c28;
+pub const WELL:u32=0x15151d;
+pub const HIGH:u32=0x242330;
+pub const CHIP:u32=0x2b2a3a;
+pub const ACCENT:u32=0xbcb1f1;
+pub const ACCENT_BG:u32=0x322e63;
+pub const DARK:u32=0x1f1650;
+pub const TEAL:u32=0x9fd0e0;
+pub const INK:u32=0xecebf5;
+pub const MUTED:u32=0xa9a7c1;
+pub const WARN:u32=0xf2c14e;
+pub fn color(rgb:u32)->Color{Color::from_srgba8((rgb>>16) as u8,(rgb>>8) as u8,rgb as u8,255)}
+pub fn fill(rgb:u32)->SurfaceStyle{SurfaceStyle::Filled{color:color(rgb)}}
+pub fn rounded(radius:f64)->Shape{let c=RoundedCorner::relative(0.,Dp(radius),2.);Shape::RoundedRectangle{top_left:c,top_right:c,bottom_left:c,bottom_right:c}}
+pub fn size(w:f64,h:f64)->Modifier{Modifier::new().size(Dp(w),Dp(h))}
+pub fn title(s:impl Into<String>,sz:f64,ink:u32){text(s.into()).size(Dp(sz)).color(color(ink)).single_line(true);}
+pub fn note(s:impl Into<String>,ink:u32){text(s.into()).size(Dp(14.)).color(color(ink));}
+pub fn symbol(asset:Asset,ink:u32,sz:f64){icon().painter(asset).size(Dp(sz)).tint(color(ink));}
+pub fn icon_button(asset:Asset,label:&'static str,enabled:bool,click:impl Fn()+Send+Sync+'static){
+ surface().style(fill(BG)).shape(rounded(20.)).modifier(size(40.,40.)).enabled(enabled).accessibility_label(label).content_alignment(Alignment::Center).on_click(click).child(move||symbol(asset,if enabled{INK}else{0x69667b},22.));
+}
+pub fn badge(label:impl Into<String>,bg:u32,ink:u32){
+ let label=label.into();
+ surface().shape(rounded(14.)).style(fill(bg)).content_alignment(Alignment::Center).child(move||{
+ let label=label.clone();row().modifier(Modifier::new().padding_symmetric(Dp(11.),Dp(5.))).children(move||title(label.clone(),12.,ink));
+ });
+}
+pub fn button(s:impl Into<String>,selected:bool,enabled:bool,click:impl Fn()+Send+Sync+'static){
+ let s=s.into();
+ surface().shape(rounded(if selected{18.}else{12.})).modifier(Modifier::new().height(Dp(36.))).style(fill(if selected&&enabled{ACCENT}else{CHIP})).content_alignment(Alignment::Center).accessibility_label(s.clone()).enabled(enabled).on_click(click).child(move||{
+   let name=s.clone();
+   row().modifier(Modifier::new().padding_symmetric(Dp(13.),Dp(2.))).children(move||title(name.clone(),13.,if !enabled{MUTED}else if selected{DARK}else{INK}));
+ });
+}
+pub fn chip(s:impl Into<String>,selected:bool,click:impl Fn()+Send+Sync+'static){button(s,selected,true,click)}
+pub fn card(width:f64,bg:u32,content:impl Fn()+Send+Sync+'static){
+ let content=std::sync::Arc::new(content);surface().modifier(Modifier::new().width(Dp(width))).style(fill(bg)).shape(rounded(24.)).child(move||{
+ let content=content.clone();column().item_spacing(Dp(12.)).modifier(Modifier::new().fill_max_width().padding_all(Dp(18.))).children(move||content());
+ });
+}
+pub fn heading(name:&'static str,board:bool){
+ row().cross_axis_alignment(CrossAxisAlignment::Center).item_spacing(Dp(9.)).children(move||{
+ title(name,19.,INK);
+ if board{badge("drop-ctrl-v1",0x1e4652,TEAL)}else{badge("isycat",ACCENT_BG,ACCENT)}
+ });
+}
+pub fn field(placeholder:&'static str,value:String,changed:impl Fn(String)+Send+Sync+'static){
+ text_field().modifier(Modifier::new().fill_max_width()).min_width(Dp(0.)).min_height(Dp(44.)).font_size(Dp(15.)).initial_text(value).accessibility_label(placeholder).placeholder(placeholder).show_scrollbar(false).background_color(color(WELL)).text_color(color(INK)).shape(rounded(12.)).on_change(move|s:String|{changed(s.clone());s});
+}
+pub fn toggle(label:impl Into<String>,value:bool,set:impl Fn(bool)+Send+Sync+'static){
+ let label=label.into();let set=std::sync::Arc::new(set);
+ row().modifier(Modifier::new().fill_max_width()).item_spacing(Dp(8.)).cross_axis_alignment(CrossAxisAlignment::Center).children(move||{
+ text(label.clone()).modifier(Modifier::new().weight(1.)).size(Dp(14.)).color(color(INK));
+ let set=set.clone();switch(value).on_toggle(move|v|set(v));
+ });
+}
+pub fn range(label:&'static str,value:u32,min:u32,max:u32,step:u32,suffix:&'static str,set:impl Fn(u32)+Send+Sync+'static){
+ let set=std::sync::Arc::new(set);
+ row().modifier(Modifier::new().fill_max_width()).item_spacing(Dp(12.)).cross_axis_alignment(CrossAxisAlignment::Center).children(move||{
+ title(label,14.,INK);let set=set.clone();
+ slider(value as f32).modifier(Modifier::new().weight(1.)).value_range(min as f32..=max as f32).on_change(move|v:f32|set(((v/step as f32).round() as u32*step).clamp(min,max)));
+ title(format!("{value}{suffix}"),13.,ACCENT);
+ });
+}
+pub fn wrap(content:impl Fn()+Send+Sync+'static){flow_row().item_spacing(Dp(6.)).line_spacing(Dp(6.)).cross_axis_alignment(CrossAxisAlignment::Center).children(content);}
+
+use compost_components::shape_def::{Shape,RoundedCorner};
+

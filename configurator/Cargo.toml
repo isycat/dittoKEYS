@@ -23,3 +23,7 @@ futures-channel = "0.3"
 hidapi = { version = "2.6", default-features = false, features = ["windows-native","linux-native-basic-udev"] }
 pollster = "0.4"
 
+
+[dev-dependencies]
+# Desktop UI snapshot tests use Compost's own renderer.
+compost-ui = { version = "0.1.4", features = ["headless", "testing"] }
