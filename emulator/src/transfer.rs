@@ -1,6 +1,13 @@
 //! A raw-HID host exercising either VIA or the native settings transaction.
 //! Uses just the public byte format, independently of firmware internals.
 const SIGNATURE: &[u8; 12] = b"dittoKEYS-v1";
+const DOCS: [&[u8]; 5] = [
+    include_bytes!("../../drop-ctrl-v1/board.yaml"),
+    include_bytes!("../../drop-ctrl-v1/hardware_layout.yaml"),
+    include_bytes!("../../isycat/keymap.yaml"),
+    include_bytes!("../../drop-ctrl-v1/features.yaml"),
+    include_bytes!("../../isycat/features.yaml"),
+];
 const SIZE: usize = 1952;
 const KEY_A: usize = 3 + 5 * 2 + 2 * 25;
 type Packet = [u8; 32];
@@ -18,10 +25,13 @@ enum Step {
     ViaSet,
     ViaRead,
     Info,
+    Directory,
+    Document(usize, usize),
     BeginRead,
     Read(usize),
     BeginWrite,
     Write(usize),
+    Status,
     Commit,
     Done,
 }
@@ -75,6 +85,13 @@ impl Transfer {
             ViaSet => p[..6].copy_from_slice(&[5, 0, 3, 1, 0, 5]),
             ViaRead => p[..4].copy_from_slice(&[4, 0, 3, 1]),
             Info => p[0] = 0xd0,
+            Directory => p[0] = 0xd7,
+            Document(section, offset) => {
+                p[0] = 0xd1;
+                p[1] = section as u8;
+                p[2..4].copy_from_slice(&(offset as u16).to_be_bytes());
+            }
+            Status => p[0] = 0xd6,
             BeginRead => p[0] = 0xd2,
             BeginWrite => {
                 p[0] = 0xd2;
@@ -119,12 +136,45 @@ impl Transfer {
                 assert_eq!(&p[..6], &[4, 0, 3, 1, 0, 5]);
                 Done
             }
-            Info => {
-                assert_eq!(p[0], 0xd0);
+            Info | Status => {
+                let info = matches!(self.step, Info);
+                assert_eq!(p[0], if info { 0xd0 } else { 0xd6 });
                 assert_eq!(&p[1..13], SIGNATURE);
                 assert_eq!(p[13], 1);
                 assert_eq!(u16::from_le_bytes([p[18], p[19]]) as usize, SIZE);
-                BeginRead
+                assert_eq!(p[20..24], digest(DOCS[1]));
+                assert_eq!(p[28] & 3, 3, "macro and commit guard flags");
+                if info { Directory } else { Commit }
+            }
+            Directory => {
+                assert_eq!(&p[..2], &[0xd7, DOCS.len() as u8]);
+                for (entry, doc) in p[2..].as_chunks::<6>().0.iter().zip(DOCS) {
+                    assert_eq!(
+                        usize::from(u16::from_le_bytes([entry[0], entry[1]])),
+                        doc.len()
+                    );
+                    assert_eq!(entry[2..], digest(doc));
+                }
+                Document(0, 0)
+            }
+            Document(section, offset) => {
+                let doc = DOCS[section];
+                assert_eq!(&p[..2], &[0xd1, section as u8]);
+                assert_eq!(usize::from(u16::from_be_bytes([p[2], p[3]])), offset);
+                let n = 27.min(doc.len() - offset);
+                assert_eq!(usize::from(p[4]), n);
+                assert_eq!(p[5..5 + n], doc[offset..offset + n]);
+                assert!(p[5 + n..].iter().all(|&b| b == 0));
+                if offset == 0 {
+                    Document(section, doc.len() - 13)
+                } else if n != 0 {
+                    Document(section, doc.len())
+                } else if section + 1 < DOCS.len() {
+                    Document(section + 1, 0)
+                } else {
+                    println!("Verified all five document hashes and first, final and EOF chunks");
+                    BeginRead
+                }
             }
             BeginRead => {
                 assert_eq!(p[0], 0xd2);
@@ -149,7 +199,8 @@ impl Transfer {
                     }
                 } else {
                     assert_eq!(p[0], 0xd4);
-                    if i + n < SIZE { Write(i + n) } else { Commit }
+                    // Telemetry requests must leave the pending upload intact.
+                    if i + n < SIZE { Write(i + n) } else { Status }
                 }
             }
             BeginWrite => {
