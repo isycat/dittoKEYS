@@ -740,7 +740,7 @@ fn detail(ui: Ui, width: f64) {
         let c = &*e.config;
         let key = name(c, isycat::board::DEFAULT.keys[0][k].code);
         if e.target != Target::Key {
-            title(e.target.label(), 18., INK);
+            title(e.target_label(e.target), 18., INK);
             note("Choose a key or chord for this action.", MUTED);
             chip("Cancel", false, move || {
                 ui.with_mut(|s| {

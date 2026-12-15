@@ -202,6 +202,14 @@ impl Editor {
             !self.redo.is_empty()
         }
     }
+    pub fn target_label(&self, target: Target) -> String {
+        let b = &self.info().behaviour;
+        match target {
+            Target::Tap(i) => b.tap_label.replace("{n}", &(i + 1).to_string()),
+            Target::Hold(i) => b.hold_label.replace("{n}", &(i + 1).to_string()),
+            _ => target.label(),
+        }
+    }
     pub fn edit(&mut self, change: impl FnOnce(&mut Config)) {
         self.adjusting = None;
         if self.busy {

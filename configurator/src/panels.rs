@@ -32,7 +32,8 @@ pub fn show(ui: Ui, page: Page, width: f64) {
 
 fn choose(ui: Ui, t: Target, code: u16) {
     let label = ui.with(|s| name(&s.config, code));
-    chip(format!("{}    {label}", t.label()), false, move || {
+    let title = ui.with(|s| s.target_label(t));
+    chip(format!("{title}    {label}"), false, move || {
         ui.with_mut(|s| s.pick(t))
     });
 }
@@ -41,41 +42,29 @@ fn remaps(ui: Ui, w: f64) {
         let e = ui.get();
         let s = e.config.settings;
         heading("Navigation remaps", false);
-        for rules in s.rules.chunk_by(|a, b| a.group == b.group) {
-            let id = rules[0].group;
+        let defaults = &e.info().behaviour;
+        for (id, label) in e.info().remaps.iter().enumerate() {
             let bit = 1 << id;
-            toggle(
-                e.info()
-                    .remaps
-                    .get(id as usize)
-                    .map(String::as_str)
-                    .unwrap_or("Custom shortcut"),
-                s.groups & bit != 0,
-                move |v| {
-                    ui.with_mut(|s| {
-                        s.edit(|c| {
-                            if v {
-                                c.settings.groups |= bit
-                            } else {
-                                c.settings.groups &= !bit
-                            }
-                        })
+            toggle(label, s.groups & bit != 0, move |v| {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        if v {
+                            c.settings.groups |= bit
+                        } else {
+                            c.settings.groups &= !bit
+                        }
                     })
-                },
-            );
-            let text = rules
-                .iter()
-                .map(|r| {
-                    format!(
-                        "{} → {}",
-                        name(&e.config, (u16::from(r.need) << 8) | u16::from(r.key)),
-                        name(&e.config, r.send | (u16::from(r.need & !r.remove) << 8))
-                    )
                 })
-                .collect::<Vec<_>>()
-                .join("     ");
-            note(text, if s.groups & bit != 0 { TEAL } else { MUTED });
+            });
+            note(
+                &defaults.rules[id],
+                if s.groups & bit != 0 { TEAL } else { MUTED },
+            );
         }
+        let groups = defaults.groups;
+        button("Reset remaps", false, s.groups != groups, move || {
+            ui.with_mut(|s| s.edit(|c| c.settings.groups = groups))
+        });
     });
     card(w, PANEL, move || {
         heading("Modifier handling", false);
@@ -92,6 +81,23 @@ fn remaps(ui: Ui, w: f64) {
             "Add new modifiers before removing old ones",
             s.add_first,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.add_first = v)),
+        );
+        let (hide, first) = ui.with(|s| {
+            let b = &s.info().behaviour;
+            (b.hide, b.add_first)
+        });
+        button(
+            "Reset switches",
+            false,
+            (s.hide, s.add_first) != (hide, first),
+            move || {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        c.settings.hide = hide;
+                        c.settings.add_first = first
+                    })
+                })
+            },
         );
     });
 }
@@ -176,26 +182,36 @@ fn taps(ui: Ui, w: f64) {
                 choose(ui, Target::Dance(i), code)
             }
         });
+        let e = ui.get();
+        let dance = &e.info().behaviour.dance;
+        let b = dance.bounds;
         range(
-            "Double tap",
+            &dance.label,
             s.dance_ms,
-            100,
-            2550,
-            10,
+            b.min,
+            b.max,
+            b.step,
             " ms",
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.dance_ms = v)),
         );
         pad(ui, None);
+        button("Reset window", false, s.dance_ms != b.default, move || {
+            ui.with_mut(|s| s.edit(|c| c.settings.dance_ms = b.default))
+        });
     });
     card(w, PANEL, move || {
         heading("Tap or hold", false);
         let s = ui.with(|s| s.config.settings);
+        let e = ui.get();
+        let hold = &e.info().behaviour.hold;
+        let b = hold.bounds;
+        let interrupt = e.info().behaviour.interrupt_hold;
         range(
-            "Hold after",
+            &hold.label,
             s.hold_ms,
-            50,
-            2550,
-            10,
+            b.min,
+            b.max,
+            b.step,
             " ms",
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.hold_ms = v)),
         );
@@ -214,6 +230,19 @@ fn taps(ui: Ui, w: f64) {
         note(
             "Test pads show the action locally. No keystrokes are sent.",
             MUTED,
+        );
+        button(
+            "Reset hold timing",
+            false,
+            s.hold_ms != b.default || s.interrupt_hold != interrupt,
+            move || {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        c.settings.hold_ms = b.default;
+                        c.settings.interrupt_hold = interrupt;
+                    })
+                })
+            },
         );
     });
 }
@@ -553,10 +582,30 @@ fn game(ui: Ui, w: f64) {
         heading(&game.name, false);
         for field in &game.items {
             let label = &field.label;
-            if !field.when.is_empty() && !(field.when == "f1_swap" && g.swap) {
+            if !field.visible(&e.config) {
                 continue;
             }
             match (field.id.as_str(), field.kind.as_str()) {
+                ("active", "toggle") if g.follow => {
+                    let active = if e.connected {
+                        g.active
+                    } else {
+                        e.locks & 1 != 0
+                    };
+                    badge(
+                        format!(
+                            "{}   ·   {}",
+                            if active { "On" } else { "Off" },
+                            if e.connected {
+                                "Live · Num Lock"
+                            } else {
+                                "Num Lock preview"
+                            }
+                        ),
+                        CHIP,
+                        if active { TEAL } else { MUTED },
+                    );
+                }
                 ("active", "toggle") if !g.follow => toggle(
                     if field.live {
                         format!("{label}   ·   Live")
@@ -594,19 +643,28 @@ fn game_light(ui: Ui, w: f64) {
         heading("F1 indicator", false);
         for field in &game.items {
             let label = &field.label;
-            if !field.when.is_empty() && !(field.when == "led" && e.config.game.led) {
+            if !field.visible(&e.config) {
                 continue;
             }
+            let hsv = e.config.light.game.unwrap_or(e.info().defaults.game_colour);
             match (field.id.as_str(), field.kind.as_str()) {
                 ("led", "toggle") => toggle(label, e.config.game.led, move |v| {
                     ui.with_mut(|s| s.edit(|c| c.game.led = v))
                 }),
                 ("led_colour", "colour") => {
                     note(label, MUTED);
-                    colour_sliders(
-                        ui,
-                        5,
-                        e.config.light.game.unwrap_or(e.info().defaults.game_colour),
+                    colour_sliders(ui, 5, hsv);
+                }
+                ("led_brightness", "range") => {
+                    let b = field.bounds;
+                    range(
+                        label,
+                        hsv[2].into(),
+                        b.min,
+                        b.max,
+                        b.step,
+                        "",
+                        move |v, id| set_colour(ui, 5, [hsv[0], hsv[1], v as u8], id),
                     );
                 }
                 _ => {}
@@ -631,6 +689,9 @@ fn usb(ui: Ui, w: f64) {
             ui.with_mut(|s| s.edit(|c| c.nkro = v))
         });
         for field in &d.usb.items {
+            if !field.visible(&e.config) {
+                continue;
+            }
             match (field.id.as_str(), field.kind.as_str()) {
                 ("power_limit", "toggle") => toggle(&field.label, e.config.power_limit, move |v| {
                     ui.with_mut(|s| s.edit(|c| c.power_limit = v))
@@ -756,7 +817,7 @@ fn device(ui: Ui, w: f64) {
     files::profile(ui, w);
     card(w, PANEL, move || {
         let e = ui.get();
-        heading("VBUS calibration", true);
+        group_title("VBUS calibration", Some(&e.info().id));
         let reference = e.config.vbus_at_5v;
         if reference == 0 {
             note(
@@ -812,7 +873,7 @@ fn device(ui: Ui, w: f64) {
 fn effects(ui: Ui, w: f64) {
     use isycat::lighting::{EFFECTS, ZONES};
     card(w, PANEL, move || {
-        heading("Effects", true);
+        group_title("Effects", Some(&ui.with(|s| s.info().id.clone())));
         let light = ui.with(|s| s.config.light);
         wrap(move || {
             for (i, z) in ZONES.into_iter().enumerate() {
@@ -870,7 +931,7 @@ fn effects(ui: Ui, w: f64) {
             "LED refresh",
             ui.with(|s| s.config.fps.into()),
             10,
-            90,
+            100,
             1,
             " fps",
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.fps = v as u8)),
@@ -946,6 +1007,10 @@ fn colour_sliders(ui: Ui, which: usize, hsv: [u8; 3]) {
         .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))))
         .shape(rounded(4.));
     for (i, label) in ["Hue", "Saturation", "Brightness"].into_iter().enumerate() {
+        // The game brightness range has independent visibility and bounds.
+        if which == 5 && i == 2 {
+            continue;
+        }
         range(label, hsv[i].into(), 0, 255, 1, "", move |v, id| {
             let mut next = hsv;
             next[i] = v as u8;
@@ -1028,8 +1093,8 @@ fn colours(ui: Ui, w: f64) {
         }
     });
     card(w, PANEL, move || {
-        heading("Lock indicators", true);
         let e = ui.get();
+        group_title("Lock indicators", Some(&e.info().id));
         let l = e.config.light;
         toggle(
             "Keep indicators visible when lighting is off",
@@ -1040,6 +1105,9 @@ fn colours(ui: Ui, w: f64) {
             let which = i + 3;
             let col = [l.caps, l.scroll][i];
             let default_colour = indicator.colour;
+            if indicator.personal {
+                badge("isycat defaults", ACCENT_BG, ACCENT);
+            }
             toggle(&indicator.label, col.is_some(), move |v| {
                 ui.with_mut(|s| {
                     s.edit(|c| {
@@ -1054,6 +1122,24 @@ fn colours(ui: Ui, w: f64) {
             if let Some(hsv) = col {
                 colour_sliders(ui, which, hsv)
             }
+            let default = indicator.enabled.then_some(default_colour);
+            button(
+                format!("Reset {}", indicator.label),
+                false,
+                col != default,
+                move || {
+                    ui.with_mut(|s| {
+                        s.edit(|c| {
+                            if which == 3 {
+                                c.light.caps = default
+                            } else {
+                                c.light.scroll = default;
+                                c.scroll_hsv = default_colour
+                            }
+                        })
+                    })
+                },
+            );
         }
         if !e.connected {
             title("Offline lock preview", 14., MUTED);

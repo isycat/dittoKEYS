@@ -63,6 +63,22 @@ pub struct Setting {
     pub options: Vec<String>,
     pub when: String,
     pub live: bool,
+    pub bounds: Bounds,
+}
+impl Setting {
+    pub fn visible(&self, c: &isycat::Config) -> bool {
+        let g = c.game;
+        match self.when.as_str() {
+            "" => true,
+            "active" => g.active,
+            "follow_num_lock" => g.follow,
+            "f1_swap" => g.swap,
+            "bypass" => g.bypass,
+            "led" => g.led,
+            "power_limit" => c.power_limit,
+            _ => false,
+        }
+    }
 }
 #[derive(Debug, Default)]
 pub struct Group {
@@ -87,7 +103,11 @@ impl Group {
         for (key, v) in map {
             let id = label(key, "setting ID")?;
             let title = if v["label"].is_badvalue() {
-                id.replace('_', " ")
+                match id.as_str() {
+                    "led_colour" => "Colour".into(),
+                    "led_brightness" => "Brightness".into(),
+                    _ => id.replace('_', " "),
+                }
             } else {
                 label(&v["label"], "setting label")?
             };
@@ -104,9 +124,142 @@ impl Group {
                 options,
                 when: optional(&v["show_if"], "visibility condition")?,
                 live: v["live"].as_bool().unwrap_or(false),
+                bounds: Bounds::parse(v, 0, 255, 1, 255, false),
             });
         }
         Ok(group)
+    }
+}
+/// Device ranges may narrow the limits of the corresponding wire field.
+#[derive(Debug, Clone, Copy)]
+pub struct Bounds {
+    pub min: u32,
+    pub max: u32,
+    pub step: u32,
+    pub default: u32,
+}
+impl Bounds {
+    fn parse(node: &Yaml, low: u32, high: u32, step: u32, fallback: u32, duration: bool) -> Self {
+        let value = |id: &str, fallback: u32| {
+            let v = &node[id];
+            if duration {
+                ms(v, fallback)
+            } else {
+                v.as_i64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(fallback)
+            }
+        };
+        let min = value("min", low).clamp(low, high);
+        let max = value("max", high).clamp(low, high);
+        let (min, max) = if min < max { (min, max) } else { (low, high) };
+        let step = value("step", step).clamp(1, max - min);
+        Self {
+            min,
+            max,
+            step,
+            default: value("default", fallback).clamp(min, max),
+        }
+    }
+}
+#[derive(Debug)]
+pub struct Term {
+    pub label: String,
+    pub bounds: Bounds,
+}
+impl Term {
+    fn parse(source: &Yaml, name: &str, min: u32, default: u32) -> Self {
+        let setting = &source["term"]["setting"];
+        Self {
+            label: title_or(&setting["label"], name),
+            bounds: Bounds::parse(setting, min, 2550, 10, default, true),
+        }
+    }
+}
+#[derive(Debug)]
+pub struct Behaviour {
+    pub dance: Term,
+    pub hold: Term,
+    pub tap_label: String,
+    pub hold_label: String,
+    pub interrupt_hold: bool,
+    pub hide: bool,
+    pub add_first: bool,
+    pub groups: u32,
+    pub rules: Vec<String>,
+}
+impl Behaviour {
+    fn parse(personal: &Yaml) -> Result<Self> {
+        let hold = &personal["tap_hold"];
+        let remaps = &personal["remaps"];
+        let mut groups = 0;
+        let mut rules = Vec::new();
+        if let Some(items) = remaps["groups"].as_hash() {
+            if items.len() > 32 {
+                return Err("Too many remap groups for this keyboard.".into());
+            }
+            for (i, item) in items.values().enumerate() {
+                if item["setting"]["default"].as_bool() == Some(true) {
+                    groups |= 1 << i;
+                }
+                let mut summary = Vec::new();
+                for rule in item["rules"].as_vec().into_iter().flatten().take(32) {
+                    let mods = |field: &str| {
+                        let node = &rule[field];
+                        node.as_vec()
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|m| label(m, field).ok())
+                                    .take(8)
+                                    .collect::<Vec<_>>()
+                                    .join("+")
+                            })
+                            .unwrap_or_else(|| title_or(node, ""))
+                    };
+                    let need = mods("need");
+                    let forbidden = mods("forbid");
+                    let removed = mods("remove");
+                    let key = label(&rule["on"], "remap key")?;
+                    let send = label(&rule["send"], "remap output")?;
+                    let mut chord = need
+                        .split('+')
+                        .filter(|m| !m.is_empty() && !removed.split('+').any(|r| r == *m))
+                        .collect::<Vec<_>>();
+                    chord.push(&send);
+                    let input = if need.is_empty() {
+                        key
+                    } else {
+                        format!("{need}+{key}")
+                    };
+                    let except = if forbidden.is_empty() {
+                        String::new()
+                    } else {
+                        format!("   ·   without {}", forbidden.replace('+', " or "))
+                    };
+                    summary.push(format!("{input} → {}{except}", chord.join("+")));
+                }
+                rules.push(summary.join("\n"));
+            }
+        }
+        let s = isycat::SETTINGS;
+        Ok(Self {
+            dance: Term::parse(
+                &personal["tap_dance"]["pause"],
+                "Double tap",
+                100,
+                s.dance_ms,
+            ),
+            hold: Term::parse(hold, "Hold after", 50, s.hold_ms),
+            tap_label: title_or(&hold["slot"]["tap"]["setting"]["label"], "Tap {n}"),
+            hold_label: title_or(&hold["slot"]["hold"]["setting"]["label"], "Hold {n}"),
+            interrupt_hold: hold["hold_when_other_key_pressed"]
+                .as_bool()
+                .unwrap_or(s.interrupt_hold),
+            hide: remaps["hide_until_released"].as_bool().unwrap_or(s.hide),
+            add_first: remaps["add_before_remove"].as_bool().unwrap_or(s.add_first),
+            groups,
+            rules,
+        })
     }
 }
 #[derive(Debug)]
@@ -132,6 +285,8 @@ pub struct Lock {
     pub key: Option<usize>,
     pub label: String,
     pub colour: Rgb,
+    pub personal: bool,
+    pub enabled: bool,
 }
 fn byte(v: &Yaml, fallback: u8) -> u8 {
     v.as_i64()
@@ -237,6 +392,11 @@ impl Defaults {
             let custom = &options["indicators"][id]["defaults"];
             Lock {
                 label: title_or(&setting["label"], id),
+                personal: !custom.is_badvalue(),
+                enabled: custom["enabled"]
+                    .as_bool()
+                    .or_else(|| items["enabled"]["default"].as_bool())
+                    .unwrap_or(false),
                 key: indicator["led"].as_str().and_then(key),
                 colour: hsv(&custom["colour"], &custom["brightness"], default_colour),
             }
@@ -247,7 +407,7 @@ impl Defaults {
             timing,
             effect,
             speed: byte(&defaults["speed"], base.speed),
-            fps: byte(&leds["fps"], isycat::board::LED_FPS).clamp(10, 90),
+            fps: byte(&leds["fps"], isycat::board::LED_FPS).clamp(10, 100),
             hsv: hsv(&defaults["color"], &defaults["brightness"], base.hsv),
             under_name: title_or(&choices["label"], "Underglow"),
             under: under(&choices["default"]).unwrap_or(base.under),
@@ -277,6 +437,7 @@ impl Defaults {
 }
 #[derive(Debug)]
 pub struct Device {
+    pub behaviour: Behaviour,
     pub defaults: Defaults,
     pub id: String,
     pub name: String,
@@ -345,6 +506,7 @@ impl Device {
         }
         let usb = &board["usb"];
         Ok(Self {
+            behaviour: Behaviour::parse(&personal)?,
             defaults: Defaults::parse(&features, &personal, &board["leds"]),
             id: label(&board["id"], "board ID")?,
             name: label(&board["name"], "name")?,
@@ -377,7 +539,7 @@ mod tests {
     #[test]
     fn defaults_come_from_both_feature_documents() {
         let mut docs = docs();
-        docs[0] = docs[0].replace("fps: 90", "fps: 55");
+        docs[0] = docs[0].replace(&format!("fps: {}", isycat::board::LED_FPS), "fps: 55");
         docs[3] = docs[3].replace("speed: 128", "speed: 17");
         docs[4] = docs[4]
             .replace("key_delay: 5ms", "key_delay: 12ms")
@@ -390,6 +552,27 @@ mod tests {
         assert_eq!(d.defaults.locks[1].key, key("scrl"));
         assert_eq!(d.defaults.locks[1].colour, [0, 255, 255]);
         assert_eq!(d.defaults.palette, isycat::PALETTE);
+    }
+    #[test]
+    fn reported_behaviour_drives_ranges_and_rules() {
+        let mut d = docs();
+        d[4] = d[4]
+            .replace("min: 50ms", "min: 75ms")
+            .replace("Hold after", "Threshold")
+            .replace("step: 10ms", "step: 25ms")
+            .replace("send: Ctrl+Left", "send: Ctrl+Enter");
+        let d = Device::parse(&d).unwrap();
+        assert_eq!(d.behaviour.hold.label, "Threshold");
+        assert_eq!(d.behaviour.hold.bounds.min, 75);
+        assert_eq!(d.behaviour.hold.bounds.step, 25);
+        assert_eq!(d.behaviour.groups, isycat::SETTINGS.groups);
+        assert!(d.behaviour.rules.iter().any(|r| r.contains("Ctrl+Enter")));
+        assert!(
+            d.behaviour
+                .rules
+                .iter()
+                .any(|r| r.contains("Ctrl+Alt+Left → Ctrl+Shift+Tab"))
+        );
     }
     #[test]
     fn reported_identity_and_controls() {
