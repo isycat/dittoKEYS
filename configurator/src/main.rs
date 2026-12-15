@@ -426,6 +426,37 @@ fn preview_snapshot() {
             renderer.resize(530, 840);
             renderer.render_frames(3);
         }
+        if page == "behaviour" {
+            for (name, times, frames, expected) in [
+                ("Tap once or twice", 2, 1, "Double tap"),
+                ("Press and hold", 1, 16, "Hold   ·"),
+            ] {
+                let area = renderer
+                    .inspect_components()
+                    .matching_label(name)
+                    .filter_map(|n| n.bounds())
+                    .min_by(|a, b| a.y.total_cmp(&b.y))
+                    .unwrap();
+                let p =
+                    PxPosition::from_f32_xy(area.x + area.width / 2., area.y + area.height / 2.);
+                for _ in 0..times {
+                    renderer.pointer_move(MOUSE_POINTER_ID, p);
+                    renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+                    renderer.render_frames(frames);
+                    renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+                    renderer.render_frames(2);
+                }
+                assert!(
+                    renderer
+                        .inspect_components()
+                        .nodes()
+                        .iter()
+                        .filter_map(|n| n.semantics()?.label.as_deref())
+                        .any(|s| s.contains(expected)),
+                    "No result from {name}"
+                );
+            }
+        }
         let (width, height) = if page == "narrow" {
             (530, 840)
         } else {

@@ -348,7 +348,7 @@ fn typing(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         let e = ui.get();
         heading("Try any text", false);
-        field("Preview text", e.trial.clone(), move |v| {
+        text_input("Preview text", e.trial.clone(), true, move |v| {
             ui.with_mut(|s| s.trial = v)
         });
         let mut warning = false;
@@ -391,14 +391,39 @@ fn typing(ui: Ui, w: f64) {
                 WARN,
             )
         }
+        button("Save as text", false, !e.trial.is_empty(), move || {
+            ui.with_mut(Editor::save_trial)
+        });
     });
     card(w, PANEL, move || {
-        let t = ui.with(|s| s.config.timing);
-        heading("Windows · US layout", false);
-        note(
-            "Characters outside the US layout use Windows Alt codes where possible. Num Lock is restored after typing.",
-            MUTED,
+        let e = ui.get();
+        let t = e.config.timing;
+        let defaults = &e.info().defaults;
+        let timing = defaults.timing;
+        heading(
+            if defaults.host == "windows" {
+                "Windows · US layout"
+            } else {
+                defaults.host.as_str()
+            },
+            false,
         );
+        wrap(move || {
+            let e = ui.get();
+            badge("US keys", CHIP, INK);
+            for method in &e.info().defaults.methods {
+                badge(
+                    match method.as_str() {
+                        "alt_code_cp1252" => "Alt + numpad (CP1252)",
+                        "alt_x" => "Unicode Alt+X",
+                        other => other,
+                    },
+                    CHIP,
+                    TEAL,
+                );
+            }
+        });
+        note("Num Lock is restored after typing.", MUTED);
         range("Key delay", t.key_ms, 1, 100, 1, " ms", move |v, id| {
             ui.with_mut(|s| s.adjust(id, |c| c.timing.key_ms = v))
         });
@@ -420,13 +445,16 @@ fn typing(ui: Ui, w: f64) {
             " ms",
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.restore_ms = v)),
         );
+        button("Reset timing", false, t != timing, move || {
+            ui.with_mut(|s| s.edit(|c| c.timing = timing))
+        });
     });
     card(w, PANEL, move || {
         heading("AltGr", false);
         let e = ui.get();
         let s = e.config.settings;
         let assigned = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
-        toggle("Enable the AltGr layer", s.altgr_enabled, move |v| {
+        toggle("Enable text on AltGr", s.altgr_enabled, move |v| {
             ui.with_mut(|s| s.edit(|c| c.settings.altgr_enabled = v))
         });
         toggle(
@@ -435,7 +463,14 @@ fn typing(ui: Ui, w: f64) {
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.plain_ralt = v)),
         );
         toggle(
-            "Use [  ;  ' as additional letter keys",
+            format!(
+                "Additional letter keys   {}",
+                s.extra_keys
+                    .iter()
+                    .map(|&code| name(&e.config, code))
+                    .collect::<Vec<_>>()
+                    .join("   ")
+            ),
             s.altgr_extra,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.altgr_extra = v)),
         );
@@ -541,7 +576,11 @@ fn game_light(ui: Ui, w: f64) {
                 }),
                 ("led_colour", "colour") => {
                     note(label, MUTED);
-                    colour_sliders(ui, 5, e.config.light.game.unwrap_or([85, 255, 255]));
+                    colour_sliders(
+                        ui,
+                        5,
+                        e.config.light.game.unwrap_or(e.info().defaults.game_colour),
+                    );
                 }
                 _ => {}
             }
@@ -710,23 +749,48 @@ fn effects(ui: Ui, w: f64) {
             ui.with_mut(|s| s.adjust(id, |c| c.light.speed = v as u8))
         });
         colour_sliders(ui, 0, light.hsv);
+        chip("Reset effect", false, move || {
+            ui.with_mut(|s| {
+                let d = &s.info().defaults;
+                let (effect, hsv, speed) = (d.effect, d.hsv, d.speed);
+                s.edit(|c| {
+                    c.light.effect = effect;
+                    c.light.hsv = hsv;
+                    c.light.speed = speed;
+                });
+            })
+        });
     });
     card(w, PANEL, move || {
-        heading("Underglow", false);
-        let l = ui.with(|s| s.config.light);
+        let e = ui.get();
+        let d = &e.info().defaults;
+        heading(&d.under_name, false);
+        let l = e.config.light;
+        let choices = d.under_choices.clone();
+        let (under, hsv) = (d.under, d.under_hsv);
         wrap(move || {
-            for (i, name) in ["Follow keys", "Solid", "Breathing", "Rainbow", "Off"]
-                .into_iter()
-                .enumerate()
-            {
-                chip(name, l.under == i as u8, move || {
-                    ui.with_mut(|s| s.edit(|c| c.light.under = i as u8))
+            for &i in &choices {
+                chip(descriptor::UNDER[i as usize].1, l.under == i, move || {
+                    ui.with_mut(|s| s.edit(|c| c.light.under = i))
                 });
             }
         });
         if (1..=3).contains(&l.under) {
             colour_sliders(ui, 1, l.under_hsv);
         }
+        button(
+            "Reset underglow",
+            false,
+            l.under != under || l.under_hsv != hsv,
+            move || {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        c.light.under = under;
+                        c.light.under_hsv = hsv
+                    })
+                })
+            },
+        );
     });
 }
 fn set_colour(ui: Ui, which: usize, hsv: [u8; 3], id: std::sync::Arc<()>) {
@@ -766,7 +830,7 @@ fn colours(ui: Ui, w: f64) {
         let e = ui.get();
         heading("Paint keys", false);
         toggle(
-            "Show painted colours",
+            &e.info().defaults.paint_label,
             e.config.light.show_paint,
             move |v| ui.with_mut(|s| s.edit(|c| c.light.show_paint = v)),
         );
@@ -794,7 +858,7 @@ fn colours(ui: Ui, w: f64) {
                 move || {
                     ui.with_mut(|s| {
                         s.painting = true;
-                        s.brush = Some(s.brush_colour().unwrap_or(isycat::PALETTE[9]));
+                        s.brush = Some(s.brush_colour().unwrap_or(s.config.palette[0]));
                         s.slot = None;
                     })
                 },
@@ -810,6 +874,9 @@ fn colours(ui: Ui, w: f64) {
                 ui.with_mut(|s| s.painting = false)
             });
             chip("Fill", false, move || ui.with_mut(|s| s.paint(None)));
+            chip("Reset palette", false, move || {
+                ui.with_mut(Editor::reset_palette)
+            });
             chip("Clear all", false, move || {
                 ui.with_mut(|s| {
                     s.edit(|c| {
@@ -834,21 +901,22 @@ fn colours(ui: Ui, w: f64) {
     });
     card(w, PANEL, move || {
         heading("Lock indicators", true);
-        let l = ui.with(|s| s.config.light);
+        let e = ui.get();
+        let l = e.config.light;
         toggle(
             "Keep indicators visible when lighting is off",
             l.indicators_over_off,
             move |v| ui.with_mut(|s| s.edit(|c| c.light.indicators_over_off = v)),
         );
-        for (which, label, col) in [
-            (3, "Caps Lock", l.caps),
-            (4, "Scroll Lock · Mic muted", l.scroll),
-        ] {
-            toggle(label, col.is_some(), move |v| {
+        for (i, indicator) in e.info().defaults.locks.iter().enumerate() {
+            let which = i + 3;
+            let col = [l.caps, l.scroll][i];
+            let default_colour = indicator.colour;
+            toggle(&indicator.label, col.is_some(), move |v| {
                 ui.with_mut(|s| {
                     s.edit(|c| {
                         if which == 3 {
-                            c.light.caps = v.then_some([0, 0, 255])
+                            c.light.caps = v.then_some(default_colour)
                         } else {
                             c.light.scroll = v.then_some(c.scroll_hsv)
                         }
@@ -858,6 +926,20 @@ fn colours(ui: Ui, w: f64) {
             if let Some(hsv) = col {
                 colour_sliders(ui, which, hsv)
             }
+        }
+        if !e.connected {
+            title("Offline lock preview", 14., MUTED);
+            wrap(move || {
+                for (bit, label) in [(1, "Num"), (2, "Caps"), (4, "Mic muted")] {
+                    chip(label, e.locks & bit != 0, move || {
+                        ui.with_mut(|s| {
+                            if !s.connected {
+                                s.locks ^= bit
+                            }
+                        })
+                    });
+                }
+            });
         }
     });
 }
