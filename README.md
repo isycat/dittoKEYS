@@ -12,6 +12,18 @@ From the repository root with a stable Rust development toolchain, run
 cargo run --locked -p configurator
 ```
 
+For a standalone Windows build, run the following from the repository root and launch `target\release\configurator.exe`. The speed setting applies only to this command so the ARM build keeps its size optimizations.
+
+```powershell
+cargo build --locked --release --config profile.release.opt-level=3 -p configurator
+```
+
+To measure page switches, scrolling, idle frames and live lighting locally, run the GPU benchmark on an otherwise idle machine. It times input through frame submission and excludes display synchronization and pixel readback.
+
+```powershell
+cargo test --locked --release --config profile.release.opt-level=3 -p configurator performance::interactions -- --ignored --nocapture --test-threads=1
+```
+
 Editing a local profile needs no device. For the [web preview](web-package/README.md), install the `wasm32-unknown-unknown` target, then run
 
 ```powershell

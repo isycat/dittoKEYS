@@ -162,16 +162,20 @@ pub(super) fn header(ui: Ui, width: f64) {
         ("Connect keyboard", MUTED)
     };
     flow_row()
-        .modifier(
-            Modifier::new()
-                .fill_max_width()
-                .padding_symmetric(Dp(margin), Dp(12.)),
-        )
+        .modifier(Modifier::new().fill_max_width().padding_symmetric(
+            Dp(margin),
+            Dp(if cfg!(target_family = "wasm") {
+                12.
+            } else {
+                8.
+            }),
+        ))
         .item_spacing(Dp(12.))
         .line_spacing(Dp(10.))
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .children(move || {
             let area = width - 2. * margin;
+            #[cfg(target_family = "wasm")]
             row()
                 .modifier(Modifier::new().width(Dp(if !layout && area > 1030. {
                     (area - 860.).max(196.)
@@ -182,11 +186,15 @@ pub(super) fn header(ui: Ui, width: f64) {
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .children(|| {
                     symbol(round::KEYBOARD_SVG, ACCENT, 30.);
-                    weighted("Configurator", 22., INK, 700);
+                    weighted("dittoKEYS", 22., INK, 700);
                 });
             if layout {
                 files::layout::header(ui);
                 return;
+            }
+            #[cfg(not(target_family = "wasm"))]
+            if wide {
+                spacer().modifier(size((area - 740.) / 2., 1.));
             }
             device(ui, width <= 600.);
             row()
@@ -221,6 +229,7 @@ pub(super) fn header(ui: Ui, width: f64) {
                                     title(label, 13., ink);
                                 })
                         });
+                    #[cfg(target_family = "wasm")]
                     for undo in [true, false] {
                         icon_button(
                             if undo {

@@ -204,6 +204,15 @@ impl Editor {
     pub fn changed(&self) -> bool {
         self.config != self.saved
     }
+    #[cfg(not(target_family = "wasm"))]
+    pub fn history_len(&self, undo: bool) -> usize {
+        if undo {
+            self.undo.len()
+        } else {
+            self.redo.len()
+        }
+    }
+    #[cfg(any(test, target_family = "wasm"))]
     pub fn has(&self, undo: bool) -> bool {
         if undo {
             !self.undo.is_empty()
