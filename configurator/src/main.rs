@@ -403,8 +403,14 @@ fn preview_snapshot() {
             renderer.resize(530, 840);
             renderer.render_frames(3);
         }
-        if matches!(page, "behaviour" | "typing" | "layout") {
-            let cases: &[(&str, usize, u32, &str)] = if page == "layout" {
+        if matches!(page, "altgr" | "behaviour" | "typing" | "layout") {
+            let cases: &[(&str, usize, u32, &str)] = if page == "altgr" {
+                &[
+                    ("Fall through to · Base", 1, 1, "Chain"),
+                    ("Also hold · AltGr", 1, 1, "Nothing"),
+                    ("Also hold · AltGr", 1, 1, "Chain"),
+                ]
+            } else if page == "layout" {
                 &[
                     ("Layout key f1 row 0 column 1", 1, 1, "Edit f1"),
                     ("Swap matrix positions", 1, 1, "Cancel swap"),
