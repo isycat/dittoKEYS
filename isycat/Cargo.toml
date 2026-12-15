@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = ["native", "via"]
-via = ["keyboard-core/via"]
+via = ["keyboard-core/via", "keyboard-config/via"]
 native = ["keyboard-core/native"]
 
 [dependencies]

@@ -3,6 +3,10 @@
 # `keys:` is rows (physical rows in hardware_layout.yaml) or a map of key ids.
 # Unlisted keys are transparent.
 ---
+custom_keycodes:
+  - Custom(usb_extra_port)
+  - Custom(usb_power_limit)
+  - Hold(500ms, Bootloader)
 layers:
   base:
     keys:
