@@ -40,6 +40,39 @@ fn replay(probe: &mut Probe, steps: usize) {
 }
 
 #[test]
+fn simulator_requires_completed_transcript_and_matching_memory() {
+    use firmware_image::update::{Error as UpdateError, Simulator};
+    let mut new = image(8193);
+    let mut old = image(981);
+    let tags = b"Massdrop\0CTRL Keyboard\0v2.18Jun 22 2018 17:28:08";
+    for app in [&mut new, &mut old] {
+        app.bytes[700..700 + tags.len()].copy_from_slice(tags);
+    }
+    let mut flash = vec![0xff; 256 * 1024];
+    flash[0x4000..0x4000 + old.bytes.len()].copy_from_slice(&old.bytes);
+    let mut p = Probe::new(&new, &old.bytes).unwrap();
+    replay(&mut p, 7);
+    assert_eq!(
+        Simulator::from_probe(&p, &flash).err(),
+        Some(UpdateError::Probe)
+    );
+    for bytes in flash[0x4000..0x8000].chunks(500) {
+        p.receive(bytes, true).unwrap();
+    }
+    let mut sim = Simulator::from_probe(&p, &flash).unwrap();
+    assert_eq!(sim.progress().blocks, p.preview().unwrap().erase_blocks);
+    assert_eq!(sim.run().unwrap().pages, p.preview().unwrap().program_pages);
+    sim.recover().unwrap();
+    sim.run().unwrap();
+    assert_eq!(sim.flash(), flash);
+    flash[0x7fff] = 0;
+    assert_eq!(
+        Simulator::from_probe(&p, &flash).err(),
+        Some(UpdateError::BackupMismatch(0x7fff))
+    );
+}
+
+#[test]
 fn read_only_transcript_and_rounded_erase_bounds() {
     let new = image(8193);
     let mut old = image(981);
