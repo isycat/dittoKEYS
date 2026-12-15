@@ -24,7 +24,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = target.join("web");
     fs::create_dir_all(&dir)?;
     wasm_bindgen_cli_support::Bindgen::new()
-        .input_path(target.join("wasm32-unknown-unknown/debug/configurator.wasm"))
+        .input_path(target.join("wasm32-unknown-unknown/debug/dittoKEYS.wasm"))
+        // Keep the existing web entry point and preview server URLs stable.
+        .out_name("configurator")
         .web(true)?
         .typescript(false)
         .generate(&dir)?;

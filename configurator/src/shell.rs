@@ -3,6 +3,11 @@ use compost_components::alignment::MainAxisAlignment;
 use compost_foundation::modifier::InteractionState;
 const SECONDARY: u32 = 0x37364b;
 const ON_SECONDARY: u32 = 0xe4ddff;
+const HEADER_INSET: f64 = if cfg!(target_family = "wasm") {
+    12.
+} else {
+    8.
+};
 fn locks(ui: Ui) {
     let e = ui.get();
     row()
@@ -115,29 +120,36 @@ fn device(ui: Ui, small: bool) {
 fn update(ui: Ui, wide: bool) {
     surface()
         .modifier(if wide {
-            size(56., 56.)
+            size(48., 48.)
         } else {
             size(194., 48.)
         })
-        .shape(rounded(if wide { 16. } else { 24. }))
-        .style(fill(if wide { ACCENT_BG } else { ACCENT }))
+        .shape(rounded(24.))
+        .style(if wide {
+            SurfaceStyle::default()
+        } else {
+            fill(ACCENT)
+        })
         .accessibility_label("Update firmware")
         .content_alignment(Alignment::Center)
         .on_click(move || ui.with_mut(|s| s.navigate(Page::Update)))
         .child(move || {
+            if wide {
+                surface()
+                    .modifier(size(36., 36.))
+                    .shape(rounded(12.))
+                    .style(fill(ACCENT_BG))
+                    .content_alignment(Alignment::Center)
+                    .child(|| symbol(round::SYSTEM_UPDATE_ALT_SVG, ON_SECONDARY, 20.));
+                return;
+            }
             row()
                 .item_spacing(Dp(8.))
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .children(move || {
-                    symbol(
-                        round::SYSTEM_UPDATE_ALT_SVG,
-                        if wide { ON_SECONDARY } else { DARK },
-                        22.,
-                    );
-                    if !wide {
-                        weighted("Update firmware", 15., DARK, 600);
-                    }
-                })
+                    symbol(round::SYSTEM_UPDATE_ALT_SVG, DARK, 22.);
+                    weighted("Update firmware", 15., DARK, 600);
+                });
         });
 }
 pub(super) fn header(ui: Ui, width: f64, wide: bool) {
@@ -163,14 +175,11 @@ pub(super) fn header(ui: Ui, width: f64, wide: bool) {
         ("Connect keyboard", MUTED)
     };
     flow_row()
-        .modifier(Modifier::new().fill_max_width().padding_symmetric(
-            Dp(margin),
-            Dp(if cfg!(target_family = "wasm") {
-                12.
-            } else {
-                8.
-            }),
-        ))
+        .modifier(
+            Modifier::new()
+                .fill_max_width()
+                .padding_symmetric(Dp(margin), Dp(HEADER_INSET)),
+        )
         .item_spacing(Dp(12.))
         .line_spacing(Dp(10.))
         .main_axis_alignment(if wide && !layout && !cfg!(target_family = "wasm") {
@@ -256,7 +265,6 @@ pub(super) fn nav(ui: Ui, wide: bool) {
     let items = move || {
         if wide {
             update(ui, true);
-            spacer().modifier(size(1., 4.));
         }
         for (page, name, asset) in [
             (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
@@ -334,7 +342,7 @@ pub(super) fn nav(ui: Ui, wide: bool) {
             .modifier(
                 Modifier::new()
                     .width(Dp(96.))
-                    .padding_symmetric(Dp(0.), Dp(4.))
+                    .padding_symmetric(Dp(0.), Dp(HEADER_INSET))
                     .vertical_scroll(scroll),
             )
             .item_spacing(Dp(10.))
