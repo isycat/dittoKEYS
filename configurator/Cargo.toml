@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+firmware-image = { path = "../firmware-image" }
 yaml-rust = "0.4.5"
 keyboard-core = {path="../keyboard-core"}
 compost-ui = "0.1.4"
