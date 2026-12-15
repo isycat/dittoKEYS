@@ -855,6 +855,8 @@ dependencies = [
  "parking_lot 0.13.0",
  "pollster 1.0.3",
  "rustc-hash 2.1.4",
+ "serde",
+ "serde_json",
  "slotmap",
  "smallbox",
  "smallvec",
