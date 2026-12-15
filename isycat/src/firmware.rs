@@ -38,13 +38,18 @@ fn main() -> ! {
         .max_packet_size_0(64)
         .unwrap()
         .build();
-    let mut config = Config::default();
-    let writable = restore(&hw.storage, &mut config);
+    let config = &mut Config::default();
+    #[cfg(feature = "native")]
+    let mut config = config;
+    let writable = restore(&hw.storage, config);
     hw.leds.paint = config.paint;
     hw.leds.fps = config.fps;
     let mut dirty = None;
     let mut save_failed = false;
     let mut session = Session::default();
+    let mut applying = false;
+    #[cfg(feature = "native")]
+    let mut candidate = &mut Config::default();
     let mut engine = Engine::new(config.settings);
     let mut queue = [Event::Hid(Report::default()); 64];
     let mut typing = isycat::typing::Typing::new(config.timing);
@@ -105,8 +110,39 @@ fn main() -> ! {
             toggle_num = false;
         }
         online = active;
-        if online {
-            raw.service(|p| {
+        // The accepted commit owns the journal until readback. A USB reset
+        // drops its pending reply but cannot undo pages already programmed.
+        let mut changed = false;
+        let mut journal_step = applying;
+        if journal_step {
+            save_failed = hw.storage.poll_save().is_err();
+            if !hw.storage.saving() {
+                applying = false;
+                if save_failed {
+                    if let Some(reply) = &mut raw.pending {
+                        reply[0] = 0xfe;
+                    }
+                } else {
+                    #[cfg(feature = "native")]
+                    core::mem::swap(&mut config, &mut candidate);
+                    game.active = config.game.active;
+                    dirty = None;
+                    changed = true;
+                }
+            }
+        }
+        if online && !journal_step {
+            if let Some(mut packet) = raw.receive(|command| {
+                // Finish a previous autosave before checking D5's stale-edit
+                // guard. Never drain the journal in a single scan.
+                if cfg!(feature = "native") && command == 0xd5 && hw.storage.saving() {
+                    journal_step = true;
+                    save_failed = hw.storage.poll_save().is_err();
+                    return false;
+                }
+                true
+            }) {
+                let p = &mut packet;
                 let status = Status {
                     uptime: now,
                     matrix: previous,
@@ -122,16 +158,21 @@ fn main() -> ! {
                         | (u8::from(dirty.is_some() || hw.storage.saving()) << 6),
                     game: game.active,
                 };
-                if session.request(&mut config, p, status, |data| {
-                    save_failed = !writable
-                        || !isycat::persistence::save(data, |b| hw.storage.save(b).is_ok());
-                    !save_failed
-                }) {
+                let commit = cfg!(feature = "native") && p[0] == 0xd5;
+                #[cfg(feature = "native")]
+                if commit {
+                    applying = session.prepare_commit(config, candidate, p, status, |data| {
+                        save_failed = !writable
+                            || !isycat::persistence::save(data, |b| {
+                                hw.storage.begin_save(b).is_ok()
+                            });
+                        !save_failed
+                    });
+                    journal_step = applying;
+                }
+                if !commit && session.request(config, p, status, |_| false) {
+                    changed = true;
                     match p[..3] {
-                        [0xd5, ..] => {
-                            game.active = config.game.active;
-                            dirty = None;
-                        }
                         [7, 0, 16] => paint_at = now,
                         [7, 0, 60] => {
                             if config.game.active != game.active {
@@ -142,15 +183,23 @@ fn main() -> ! {
                         [7, ..] => {}
                         _ => dirty = Some(now),
                     }
-                    engine.settings = config.settings;
-                    typing.timing = config.timing;
-                    let active = game.active;
-                    game = config.game;
-                    game.active = active;
-                    hw.leds.paint = config.paint;
-                    hw.leds.fps = config.fps;
                 }
-            });
+                raw.pending = Some(packet);
+            }
+        }
+        if changed {
+            engine.settings = config.settings;
+            typing.timing = config.timing;
+            let active = game.active;
+            game = config.game;
+            game.active = active;
+            hw.leds.paint = config.paint;
+            hw.leds.fps = config.fps;
+        }
+        if online {
+            if !applying {
+                raw.flush();
+            }
             if last == Report::default() && len == 0 && !typing.busy() && resume.is_none() {
                 use_nkro = config.nkro && !keyboard.boot_protocol()
             }
@@ -178,6 +227,7 @@ fn main() -> ! {
                 .wrapping_mul(1000)
                 .wrapping_add(DWT::cycle_count().wrapping_sub(cycles) / 120);
             if writable
+                && !journal_step
                 && (hw.storage.saving() || dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000))
                 && (!awake || !power.enabled() || hw.leds.between_frames())
                 && rows == [0; 11]

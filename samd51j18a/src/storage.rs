@@ -21,6 +21,7 @@ const HEADER: usize = 16;
 const SLOT: usize = 2048;
 pub const CAPACITY: usize = SLOT - HEADER;
 const PAGE: usize = 512;
+const SEE_CHUNK: usize = 64;
 const BLOCK: usize = 8192;
 const MAGIC: [u8; 4] = *b"DKS1";
 
@@ -28,6 +29,14 @@ const MAGIC: [u8; 4] = *b"DKS1";
 pub enum Backend {
     SmartEeprom,
     PageLog,
+}
+impl Backend {
+    fn chunk(self) -> usize {
+        match self {
+            Self::PageLog => PAGE,
+            Self::SmartEeprom => SEE_CHUNK,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -131,7 +140,8 @@ fn decode(bytes: &[u8; SLOT]) -> Option<(u32, &[u8])> {
 trait Medium {
     fn read(&self, slot: usize, buf: &mut [u8; SLOT]) -> Result<(), Error>;
     fn erase(&mut self, slot: usize) -> Result<(), Error>;
-    fn program(&mut self, slot: usize, data: &[u8; SLOT]) -> Result<(), Error>;
+    fn program(&mut self, slot: usize, offset: usize, data: &[u8]) -> Result<(), Error>;
+    fn flush(&mut self, slot: usize) -> Result<(), Error>;
 }
 
 struct Journal<M> {
@@ -154,7 +164,8 @@ enum Step {
     Compare,
     Prepare,
     Erase(usize),
-    Program(usize),
+    Program(usize, usize),
+    Flush(usize),
     Verify(usize),
 }
 
@@ -239,8 +250,8 @@ impl<M: Medium> Journal<M> {
         Ok(Some(data.len()))
     }
 
-    // At most one journal slot per call. Leave the state idle on every
-    // failure so a subsequent request starts with a fresh media scan.
+    // At most one slot read, block erase, program chunk or flush per call.
+    // On failure return to idle so a retry starts with a fresh scan.
     fn advance(&mut self, pending: &mut Pending) -> Result<(), Error> {
         use Step::*;
         let step = core::mem::take(&mut pending.step);
@@ -275,13 +286,14 @@ impl<M: Medium> Journal<M> {
                 });
                 pending.bytes = record(&pending.bytes[..pending.len], seq)?;
                 if self.layout.backend == Backend::SmartEeprom {
-                    Program(start)
+                    Program(start, 0)
                 } else if scan.blank != 0 {
                     Program(
                         (0..self.layout.slots())
                             .map(|delta| (start + delta) % self.layout.slots())
                             .find(|&slot| scan.blank & (1 << slot) != 0)
                             .unwrap(),
+                        0,
                     )
                 } else {
                     // Erase only the block opposite the newest intact snapshot,
@@ -296,10 +308,22 @@ impl<M: Medium> Journal<M> {
             }
             Erase(first) => {
                 self.medium.erase(first)?;
-                Program(first)
+                Program(first, 0)
             }
-            Program(slot) => {
-                self.medium.program(slot, &pending.bytes)?;
+            Program(slot, offset) => {
+                let end = offset + self.layout.backend.chunk();
+                self.medium
+                    .program(slot, offset, &pending.bytes[offset..end])?;
+                if end < SLOT {
+                    Program(slot, end)
+                } else if self.layout.backend == Backend::SmartEeprom {
+                    Flush(slot)
+                } else {
+                    Verify(slot)
+                }
+            }
+            Flush(slot) => {
+                self.medium.flush(slot)?;
                 Verify(slot)
             }
             Verify(slot) => {
@@ -517,13 +541,15 @@ mod device {
             })
         }
 
-        fn program(&mut self, slot: usize, data: &[u8; SLOT]) -> Result<(), Error> {
-            let base = self.writable(slot)?;
+        fn program(&mut self, slot: usize, offset: usize, data: &[u8]) -> Result<(), Error> {
+            let chunk = self.layout.backend.chunk();
+            if data.len() != chunk || offset > SLOT - chunk || !offset.is_multiple_of(chunk) {
+                return Err(Error::Unsupported);
+            }
+            let base = self.writable(slot)? + offset;
             if self.layout.backend == Backend::SmartEeprom {
-                // Respect the current SEE buffering policy. Explicitly flush any
-                // outstanding page before reporting success in buffered mode.
-                for (i, word) in data.chunks_exact(4).enumerate() {
-                    let value = u32::from_le_bytes(word.try_into().unwrap());
+                for (i, word) in data.as_chunks::<4>().0.iter().enumerate() {
+                    let value = u32::from_le_bytes(*word);
                     let addr = (base + i * 4) as *mut u32;
                     // SAFETY: slot within the unlocked virtual window, after QMK.
                     if unsafe { read_volatile(addr) } != value {
@@ -532,29 +558,33 @@ mod device {
                         self.ready()?;
                     }
                 }
-                if self.nvm.seestat().read().load().bit() {
-                    self.command(Command::Flush)?;
-                }
                 return self.ready();
             }
             self.manual(|| {
-                for (page, bytes) in data.chunks_exact(PAGE).enumerate() {
-                    self.command(Command::ClearBuffer)?;
-                    for (i, word) in bytes.chunks_exact(4).enumerate() {
-                        let dest = (base + page * PAGE + i * 4) as *mut u32;
-                        let value = u32::from_le_bytes(word.try_into().unwrap());
-                        // SAFETY: full aligned page inside the unlocked slot.
-                        // Writes fill the page buffer and select ADDR for WP.
-                        unsafe { write_volatile(dest, value) };
-                    }
-                    dsb();
-                    if self.nvm.addr().read().addr().bits() as usize / PAGE != base / PAGE + page {
-                        return Err(Error::Verification);
-                    }
-                    self.command(Command::WritePage)?;
+                self.command(Command::ClearBuffer)?;
+                for (i, word) in data.as_chunks::<4>().0.iter().enumerate() {
+                    let dest = (base + i * 4) as *mut u32;
+                    // SAFETY: full aligned page inside the unlocked slot.
+                    // Writes fill the page buffer and select ADDR for WP.
+                    unsafe { write_volatile(dest, u32::from_le_bytes(*word)) };
                 }
-                Ok(())
+                dsb();
+                if self.nvm.addr().read().addr().bits() as usize / PAGE != base / PAGE {
+                    return Err(Error::Verification);
+                }
+                self.command(Command::WritePage)
             })
+        }
+
+        fn flush(&mut self, slot: usize) -> Result<(), Error> {
+            if self.layout.backend != Backend::SmartEeprom {
+                return Err(Error::Unsupported);
+            }
+            self.writable(slot)?;
+            if self.nvm.seestat().read().load().bit() {
+                self.command(Command::Flush)?;
+            }
+            self.ready()
         }
     }
 }
@@ -568,6 +598,9 @@ mod tests {
         slots: [[u8; SLOT]; 8],
         limit: usize,
         writes: usize,
+        flushes: usize,
+        buffered: Option<(usize, [u8; SEE_CHUNK])>,
+        cut_flush: bool,
         erases: usize,
         cut_erase: bool,
         flash: bool,
@@ -587,17 +620,42 @@ mod tests {
             }
             Ok(())
         }
-        fn program(&mut self, slot: usize, data: &[u8; SLOT]) -> Result<(), Error> {
+        fn program(&mut self, slot: usize, offset: usize, data: &[u8]) -> Result<(), Error> {
+            let chunk = if self.flash { PAGE } else { SEE_CHUNK };
+            assert_eq!(data.len(), chunk);
+            assert_eq!(offset % chunk, 0);
             if self.flash {
-                assert_eq!(self.slots[slot], [0xff; SLOT]);
+                assert!(
+                    self.slots[slot][offset..offset + PAGE]
+                        .iter()
+                        .all(|&b| b == 0xff)
+                );
             } else {
                 assert!(slot < 2);
             }
             self.writes += 1;
-            self.slots[slot][..self.limit].copy_from_slice(&data[..self.limit]);
-            if self.limit < SLOT {
+            let written = self.limit.saturating_sub(offset).min(chunk);
+            // Model a buffered SEE device that retains the final chunk
+            // until the explicit flush. Power loss drops that buffer.
+            if !self.flash && offset + written == SLOT {
+                self.buffered = Some((slot, data.try_into().unwrap()));
+                return Ok(());
+            }
+            self.slots[slot][offset..offset + written].copy_from_slice(&data[..written]);
+            if written < chunk {
                 return Err(Error::Hardware);
             }
+            Ok(())
+        }
+        fn flush(&mut self, slot: usize) -> Result<(), Error> {
+            assert!(!self.flash);
+            self.flushes += 1;
+            let (pending, bytes) = self.buffered.take().unwrap();
+            assert_eq!(slot, pending);
+            if self.cut_flush {
+                return Err(Error::Hardware);
+            }
+            self.slots[slot][SLOT - SEE_CHUNK..].copy_from_slice(&bytes);
             Ok(())
         }
     }
@@ -610,6 +668,9 @@ mod tests {
                 slots: [[0xff; SLOT]; 8],
                 limit: SLOT,
                 writes: 0,
+                flushes: 0,
+                buffered: None,
+                cut_flush: false,
                 erases: 0,
                 cut_erase: false,
                 flash,
@@ -649,8 +710,21 @@ mod tests {
                 j.advance(&mut pending).unwrap();
                 assert_eq!(j.load(&mut out), Ok(None));
             }
-            assert!(matches!(pending.step, Step::Program(_)));
-            j.advance(&mut pending).unwrap();
+            let chunk = j.layout.backend.chunk();
+            for offset in (0..SLOT).step_by(chunk) {
+                assert!(matches!(pending.step, Step::Program(0,n) if n==offset));
+                assert_eq!(pending.begin(&data), Err(Error::Busy));
+                assert_eq!(j.load(&mut out), Ok(None));
+                j.advance(&mut pending).unwrap();
+                assert_eq!(j.medium.writes, offset / chunk + 1);
+                assert_eq!(j.medium.flushes, 0);
+            }
+            if !flash {
+                assert!(matches!(pending.step, Step::Flush(0)));
+                assert_eq!(j.load(&mut out), Ok(None));
+                j.advance(&mut pending).unwrap();
+                assert_eq!(j.medium.flushes, 1);
+            }
             assert!(matches!(pending.step, Step::Verify(0)));
             assert_eq!(j.load(&mut out), Ok(Some(CAPACITY)));
             assert_eq!(out, [42; CAPACITY]);
@@ -676,13 +750,33 @@ mod tests {
                 assert_eq!(j.load(&mut out), Ok(Some(1952)));
                 assert_eq!(out, [value; 1952]);
             }
-            assert_eq!(j.medium.writes, 21);
+            assert_eq!(j.medium.writes, 21 * SLOT / j.layout.backend.chunk());
+            assert_eq!(j.medium.flushes, if flash { 0 } else { 21 });
             assert_eq!(j.medium.erases, if flash { 4 } else { 0 });
             let latest = j.scan().unwrap().newest.unwrap().0;
             j.medium.slots[latest][4] ^= 1;
             assert_eq!(j.load(&mut out), Ok(Some(1952)));
             assert_eq!(out, [19; 1952]);
         }
+    }
+
+    #[test]
+    fn interrupted_flush_requires_a_fresh_save() {
+        let mut j = setup(false);
+        j.save(b"old").unwrap();
+        let mut pending = Pending::new();
+        pending.begin(b"new").unwrap();
+        j.medium.cut_flush = true;
+        assert_eq!(j.finish(&mut pending), Err(Error::Hardware));
+        assert!(matches!(pending.step, Step::Idle));
+        let mut out = [0; 3];
+        assert_eq!(j.load(&mut out), Ok(Some(3)));
+        assert_eq!(&out, b"old");
+        j.medium.cut_flush = false;
+        pending.begin(b"new").unwrap();
+        j.finish(&mut pending).unwrap();
+        assert_eq!(j.load(&mut out), Ok(Some(3)));
+        assert_eq!(&out, b"new");
     }
 
     #[test]
@@ -703,7 +797,10 @@ mod tests {
                 3 * PAGE,
                 SLOT - 4,
                 SLOT - 1,
-            ] {
+            ]
+            .into_iter()
+            .chain((0..SLOT).step_by(j.layout.backend.chunk()))
+            {
                 let mut interrupted = Journal {
                     layout: j.layout,
                     medium: j.medium.clone(),

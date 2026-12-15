@@ -32,6 +32,7 @@ pub struct Hid<'a, B: UsbBus> {
     idle: u8,
     last_sent: u32,
     pub lights: Option<u8>,
+    request: Option<[u8; 32]>,
     pub pending: Option<[u8; 32]>,
     last: [u8; 32],
     len: usize,
@@ -49,6 +50,7 @@ impl<'a, B: UsbBus> Hid<'a, B> {
             idle: 0,
             last_sent: 0,
             lights: None,
+            request: None,
             pending: None,
             last: [0; 32],
             len: len as usize,
@@ -83,18 +85,29 @@ impl<'a, B: UsbBus> Hid<'a, B> {
             self.report(now, &last[..self.len]);
         }
     }
-    pub fn service(&mut self, mut handle: impl FnMut(&mut [u8; 32])) {
-        if self.pending.is_none() {
+    /// Keep a request queued until the application is ready to handle it.
+    /// A USB reset discards both directions of the exchange.
+    pub fn receive(&mut self, ready: impl FnOnce(u8) -> bool) -> Option<[u8; 32]> {
+        if self.pending.is_some() {
+            return None;
+        }
+        if self.request.is_none() {
             let mut packet = [0; 32];
             if self
                 .output
                 .as_ref()
                 .is_some_and(|ep| ep.read(&mut packet) == Ok(32))
             {
-                handle(&mut packet);
-                self.pending = Some(packet);
+                self.request = Some(packet);
             }
         }
+        if ready(self.request?[0]) {
+            self.request.take()
+        } else {
+            None
+        }
+    }
+    pub fn flush(&mut self) {
         if let Some(reply) = self.pending
             && self.send(&reply)
         {
@@ -119,6 +132,7 @@ impl<B: UsbBus> UsbClass<B> for Hid<'_, B> {
         Ok(())
     }
     fn reset(&mut self) {
+        self.request = None;
         self.pending = None;
         self.protocol = 1;
         self.idle = 0;
