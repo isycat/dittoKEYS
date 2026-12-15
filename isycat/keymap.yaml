@@ -40,6 +40,10 @@ layers:
     parent: base
     unlisted_keys: with_right_alt  # anything not listed is a normal AltGr combo (Right Alt + key)
     tap_alone: nothing             # tapping Right Alt on its own sends nothing
+    enabled: true
+    plain_right_alt: true          # plain RAlt bindings can also activate this layer
+    extra_keys: [LBracket, Semicolon, Quote]
+    enable_extra_keys: true
     keys:                          # Type: any text; Shift: what to type with Shift held
       a:    { type: å, shift: Å }   # presets: Swedish letters
       o:    { type: ö, shift: Ö }
@@ -48,8 +52,6 @@ layers:
       scln: { type: ö, shift: Ö }
       quot: { type: ä, shift: Ä }
       mins: { type: —, shift: – }   # preset: dashes
-      slsh: { type: ¿ }             # preset: inverted punctuation (same with Shift)
-      "1":  { type: ¡ }
 
   fn:
     parent: base

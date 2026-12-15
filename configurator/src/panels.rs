@@ -237,28 +237,66 @@ fn texts(ui: Ui, w: f64) {
         });
         title(format!("Slot {}", e.text_slot + 1), 16., INK);
         compost_ui::key(e.epoch, || {
-            field("Text", e.draft.clone(), move |v| {
+            text_input("Text", e.draft.clone(), true, move |v| {
                 ui.with_mut(|s| s.draft = v)
             });
-            field("With Shift (optional)", e.shift.clone(), move |v| {
+            text_input("With Shift (optional)", e.shift.clone(), true, move |v| {
                 ui.with_mut(|s| s.shift = v)
             });
         });
         let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
+        let links = e
+            .config
+            .map
+            .keys
+            .iter()
+            .flatten()
+            .filter(|b| b.code == 0x7e10 + e.text_slot as u16)
+            .count();
+        let usage = e.draft.len() + e.shift.len();
+        let available = 480 - e.config.text_bytes()
+            + e.config.texts[e.text_slot].plain().len()
+            + e.config.texts[e.text_slot].shift().len();
+        let fits = usage <= available && e.draft.len() <= 255 && e.shift.len() <= 255;
+        if !fits {
+            note(
+                "Each field allows 255 bytes. All slots share 480 bytes.",
+                WARN,
+            )
+        }
+        note(
+            format!("{usage} of {available} bytes available here   ·   {links} bindings"),
+            MUTED,
+        );
         let layer = keymap::layer(e.config.map.layers[e.layer].name);
         wrap(move || {
-            chip("Save text", false, move || {
+            button("Save text", false, fits && usage != 0, move || {
                 ui.with_mut(|s| s.save_text(false))
             });
-            chip(format!("Assign to {k} · {layer}"), true, move || {
-                ui.with_mut(|s| s.save_text(true))
-            });
+            button(
+                format!("Assign to {k} · {layer}"),
+                true,
+                fits && usage != 0,
+                move || ui.with_mut(|s| s.save_text(true)),
+            );
+            let e = ui.get();
+            if e.config.texts[e.text_slot] != isycat::Text::EMPTY {
+                chip(
+                    if links == 0 {
+                        "Clear slot"
+                    } else {
+                        "Clear slot and bindings"
+                    },
+                    false,
+                    move || ui.with_mut(|s| s.clear_text()),
+                );
+            }
         });
     });
     card(w, PANEL, move || {
         heading("Character packs", false);
         note(
-            "Add missing letters as text actions, then assign them from the key picker.",
+            "Add missing letters as text actions. Removing a pack clears those letters and their bindings.",
             MUTED,
         );
         wrap(move || {
@@ -371,7 +409,24 @@ fn typing(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         heading("AltGr", false);
         let e = ui.get();
+        let s = e.config.settings;
         let assigned = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
+        toggle("Enable the AltGr layer", s.altgr_enabled, move |v| {
+            ui.with_mut(|s| s.edit(|c| c.settings.altgr_enabled = v))
+        });
+        toggle(
+            "Use plain Right Alt bindings for AltGr",
+            s.plain_ralt,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.plain_ralt = v)),
+        );
+        toggle(
+            "Use [  ;  ' as additional letter keys",
+            s.altgr_extra,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.altgr_extra = v)),
+        );
+        toggle("Send Right Alt when tapped alone", s.tap_ralt, move |v| {
+            ui.with_mut(|s| s.edit(|c| c.settings.tap_ralt = v))
+        });
         toggle(
             "Hold Right Alt on inherited keys",
             e.config.map.layers[1].fallback_mods & 64 != 0,

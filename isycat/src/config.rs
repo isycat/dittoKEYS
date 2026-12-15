@@ -244,6 +244,13 @@ impl Config {
             w.put(&[pair[0] | (pair[1] << 4)]);
         }
         w.put(&self.scroll_hsv);
+        w.put(&[
+            1,
+            s.altgr_enabled as u8,
+            s.plain_ralt as u8,
+            s.altgr_extra as u8,
+            s.tap_ralt as u8,
+        ]);
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -330,6 +337,16 @@ impl Config {
                     pair.copy_from_slice(&[byte & 15, byte >> 4]);
                 }
                 c.scroll_hsv = r.rgb()?;
+                match r.byte()? {
+                    0 => {}
+                    1 => {
+                        c.settings.altgr_enabled = r.flag()?;
+                        c.settings.plain_ralt = r.flag()?;
+                        c.settings.altgr_extra = r.flag()?;
+                        c.settings.tap_ralt = r.flag()?;
+                    }
+                    _ => return None,
+                }
             }
             _ => return None,
         }

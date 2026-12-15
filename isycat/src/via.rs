@@ -114,7 +114,10 @@ fn transfer(c: &mut Config, channel: u8, id: u8, v: &mut [u8], write: bool) -> b
                 byte(&mut hsv[2], v)
             }
         }
+        6 => flag(&mut s.altgr_enabled, v),
         7 => term(&mut s.dance_ms, v, 10),
+        11 => flag(&mut s.plain_ralt, v),
+        12 => flag(&mut s.altgr_extra, v),
         13 if write && v[0] >= 5 => l.under = 0,
         13 => byte(&mut l.under, v),
         14 => colour(&mut l.under_hsv, v),
@@ -199,7 +202,7 @@ mod tests {
         let mut c = Config::default();
         let before = c.clone();
         for id in 0..=255 {
-            let supported = matches!(id,1..=5|7..=10|13..=68);
+            let supported = matches!(id, 1..=68);
             assert_eq!(
                 command(&mut c, [8, 0, id, 0, 0])[0] == 8,
                 supported,

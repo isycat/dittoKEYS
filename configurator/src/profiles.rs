@@ -147,6 +147,16 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
         Ok(())
     })?;
     doc.value("texts", &mut c.texts)?;
+    // Older v1 exports preceded these controls. Keep the firmware defaults for them.
+    if source.is_none_or(|src| !src["altgr"].is_badvalue()) {
+        doc.child("altgr", |d| {
+            let s = &mut c.settings;
+            d.value("enabled", &mut s.altgr_enabled)?;
+            d.value("plain_ralt", &mut s.plain_ralt)?;
+            d.value("extra", &mut s.altgr_extra)?;
+            d.value("tap_ralt", &mut s.tap_ralt)
+        })?;
+    }
     doc.child("typing", |d| {
         d.value("key_ms", &mut c.timing.key_ms)?;
         d.value("confirm_ms", &mut c.timing.confirm_ms)?;
@@ -293,6 +303,10 @@ mod tests {
         c.paint_slots[26] = 2;
         c.paint[10] = Some([7, 9, 13]);
         c.timing.key_ms = 17;
+        c.settings.altgr_enabled = false;
+        c.settings.plain_ralt = false;
+        c.settings.altgr_extra = false;
+        c.settings.tap_ralt = true;
         let s = export(&c);
         assert!(s.ends_with("...\n"));
         assert_eq!(import(&s).unwrap(), c)

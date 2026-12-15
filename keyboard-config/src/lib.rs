@@ -152,6 +152,16 @@ pub fn generate(board: &str, layout: &str, map: &str) {
                         .and_then(|n| n.strip_suffix(')'))
                     {
                         0x5220 + layer_id(n) as u16
+                    } else if let Some(n) = label
+                        .strip_prefix("ToggleLayer(")
+                        .and_then(|n| n.strip_suffix(')'))
+                    {
+                        0x5260 + layer_id(n) as u16
+                    } else if let Some(n) = label
+                        .strip_prefix("SwitchLayer(")
+                        .and_then(|n| n.strip_suffix(')'))
+                    {
+                        0x5200 + layer_id(n) as u16
                     } else {
                         keycode(label, &custom)
                     };
@@ -245,7 +255,23 @@ fn chord(y: &Yaml) -> u16 {
 fn ms(y: &Yaml) -> u32 {
     string(y).strip_suffix("ms").unwrap().parse().unwrap()
 }
-pub fn settings(board: &str, features: &str) {
+pub fn settings(board: &str, features: &str, keymap: &str) {
+    let map = parse(keymap);
+    let altgr = &map["layers"]["altgr"];
+    let enabled = altgr["enabled"].as_bool().unwrap_or(true);
+    let plain = altgr["plain_right_alt"].as_bool().unwrap_or(false);
+    let extra = altgr["enable_extra_keys"].as_bool().unwrap_or(true);
+    let aliases: Vec<u16> = altgr["extra_keys"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .map(chord)
+        .collect();
+    let tap = match altgr["tap_alone"].as_str() {
+        Some("RAlt") => true,
+        None | Some("nothing") => false,
+        _ => panic!("tap_alone must be nothing or RAlt"),
+    };
     let b = parse(board);
     let f = parse(features);
     let debounce = ms(&b["matrix"]["debounce"]["time"]);
@@ -275,7 +301,7 @@ pub fn settings(board: &str, features: &str) {
         }
     }
     let out = format!(
-        "pub const SETTINGS:keyboard_core::engine::Settings=keyboard_core::engine::Settings{{debounce:{debounce},hold_ms:{},interrupt_hold:{},dance_ms:{},dance:[{},{}],tap_hold:{slots:?},rules:&[{rules}],groups:{groups},mask:{},hide:{},add_first:{}}};",
+        "pub const SETTINGS:keyboard_core::engine::Settings=keyboard_core::engine::Settings{{altgr_enabled:{enabled},plain_ralt:{plain},altgr_extra:{extra},tap_ralt:{tap},extra_keys:&{aliases:?},debounce:{debounce},hold_ms:{},interrupt_hold:{},dance_ms:{},dance:[{},{}],tap_hold:{slots:?},rules:&[{rules}],groups:{groups},mask:{},hide:{},add_first:{}}};",
         ms(&th["term"]["setting"]["default"]),
         th["hold_when_other_key_pressed"].as_bool().unwrap(),
         ms(&td["term"]["setting"]["default"]),

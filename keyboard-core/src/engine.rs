@@ -11,6 +11,11 @@ pub struct Rule {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub altgr_enabled: bool,
+    pub plain_ralt: bool,
+    pub altgr_extra: bool,
+    pub tap_ralt: bool,
+    pub extra_keys: &'static [u16],
     pub debounce: u32,
     pub hold_ms: u32,
     pub interrupt_hold: bool,
@@ -94,6 +99,8 @@ pub struct Engine<const N: usize> {
     hidden: u8,
     pub settings: Settings,
     pub layer: usize,
+    toggled: u32,
+    altgr_tap: Option<usize>,
     pub bypass: bool,
     pub substitute: Option<(u16, u16)>,
     dance: Option<u32>,
@@ -110,6 +117,8 @@ impl<const N: usize> Engine<N> {
             hidden: 0,
             settings,
             layer: 0,
+            toggled: 0,
+            altgr_tap: None,
             bypass: false,
             substitute: None,
             dance: None,
@@ -160,7 +169,7 @@ impl<const N: usize> Engine<N> {
     fn refresh(&mut self, out: &mut impl FnMut(Event)) {
         let mut report = Report::default();
         let mut remove = 0;
-        let mut layers = 0;
+        let mut layers = self.toggled;
         for h in &self.held {
             if !h.down {
                 continue;
@@ -231,16 +240,41 @@ impl<const N: usize> Engine<N> {
         self.tick(now, down, out);
         if !down {
             let h = core::mem::take(&mut self.held[i]);
+            if self.altgr_tap == Some(i) {
+                self.altgr_tap = None;
+                if self.settings.tap_ralt {
+                    self.tap(0xe6, out);
+                }
+            }
             if (0x7e0a..=0x7e0d).contains(&h.code) {
                 self.tap(self.settings.tap_hold[(h.code - 0x7e0a) as usize].0, out)
             }
             self.refresh(out);
             return;
         }
-        let Some(action) = map.resolve(self.layer, i) else {
+        self.altgr_tap = None;
+        let Some(mut action) = map.resolve(self.layer, i) else {
             return;
         };
+        if action.source == 1
+            && (0x7e10..=0x7e1f).contains(&action.binding.code)
+            && (!self.settings.altgr_enabled
+                || (!self.settings.altgr_extra
+                    && self.settings.extra_keys.contains(&map.keys[0][i].code)))
+        {
+            let Some(parent) = map.resolve(map.layers[1].parent, i) else {
+                return;
+            };
+            action.binding = parent.binding;
+            action.mods |= map.layers[1].fallback_mods | parent.mods;
+        }
         let Binding { mut code, .. } = action.binding;
+        if L > 1
+            && (code == 0x7e08
+                || (code == 0xe6 && self.settings.plain_ralt && self.settings.altgr_enabled))
+        {
+            code = 0x5221;
+        }
         if let Some((from, to)) = self.substitute
             && code == from
         {
@@ -254,7 +288,9 @@ impl<const N: usize> Engine<N> {
             remove: 0,
         };
         let mods = self.last.mods;
-        if action.mods & 64 != 0 {
+        if (0xe0..=0xe7).contains(&code) && self.layer == 1 {
+            h.mods &= !64;
+        } else if action.mods & 64 != 0 {
             for held in &mut self.held {
                 if held.down
                     && held.code == 0x5220 + self.layer as u16
@@ -268,12 +304,30 @@ impl<const N: usize> Engine<N> {
         if (0x7e10..=0x7e1f).contains(&code) {
             h.mods = 0;
             out(Event::Text((code - 0x7e10) as usize, mods & 0x22 != 0))
+        } else if matches!(code,0x5200..=0x521f|0x5260..=0x527f) {
+            let layer = usize::from(code & 31);
+            if layer < L {
+                if code < 0x5220 {
+                    self.toggled = 1 << layer;
+                    for held in &mut self.held {
+                        if (0x5220..0x5240).contains(&held.code) {
+                            held.code = 0;
+                            held.mods = 0;
+                        }
+                    }
+                } else {
+                    self.toggled ^= 1 << layer;
+                }
+            }
+            h.code = 0;
         } else if (0x5220..0x5240).contains(&code) {
             let layer = (code - 0x5220) as usize;
             if layer >= L {
                 h.code = 0
-            } else if self.bypass && map.layers[layer].fallback_mods == 64 {
+            } else if self.bypass && layer == 1 {
                 h.code = 0xe6
+            } else if layer == 1 {
+                self.altgr_tap = Some(i);
             }
         } else if code == 0x7e07 {
             if self.dance.take().is_some() {

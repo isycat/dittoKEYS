@@ -149,8 +149,22 @@ pub fn field(
     value: String,
     changed: impl Fn(String) + Send + Sync + 'static,
 ) {
+    text_input(placeholder, value, false, changed)
+}
+pub fn text_input(
+    placeholder: &'static str,
+    value: String,
+    multiline: bool,
+    changed: impl Fn(String) + Send + Sync + 'static,
+) {
+    use compost_components::md3::text_field::TextFieldLineLimit;
     text_field()
         .modifier(Modifier::new().fill_max_width())
+        .line_limit(if multiline {
+            TextFieldLineLimit::MultiLine
+        } else {
+            TextFieldLineLimit::SingleLine
+        })
         .min_width(Dp(0.))
         .min_height(Dp(44.))
         .font_size(Dp(15.))
