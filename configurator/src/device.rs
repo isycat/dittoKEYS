@@ -146,13 +146,12 @@ fn firmware(ui: Ui, w: f64) {
                             "Inspect a .bin or Rust ELF, simulate firmware or export a build.",
                             INK,
                         );
-                        chip("Open firmware tools", true, move || {
+                        button("Open firmware tools", true, true, move || {
                             ui.with_mut(|s| s.navigate(Page::Update))
                         });
                     });
             });
-        weighted("Build for", 15., INK, 600);
-        files::protocol_picker(ui);
+        files::protocol_picker(ui, w);
         note(
             "Connect with native HID to read and apply settings here. VIA-only builds use VIA.",
             MUTED,

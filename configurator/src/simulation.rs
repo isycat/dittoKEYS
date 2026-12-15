@@ -150,95 +150,190 @@ fn running(phase: Phase) -> bool {
         Phase::Erase | Phase::Program | Phase::Verify | Phase::Activate
     )
 }
-fn render_progress(ui: Ui, width: f64, p: Progress, protected: bool, v12: bool) {
+pub(super) fn choices<T: Copy + Eq + Send + Sync + 'static>(
+    selected: T,
+    compact_labels: Option<[&'static str; 3]>,
+    options: [(T, &'static str, bool); 3],
+    on_select: impl Fn(T) + Copy + Send + Sync + 'static,
+) {
+    use compost_components::md3::segmented_buttons::{
+        SegmentedButtonDefaults, segmented_button, single_choice_segmented_button_row,
+    };
+    single_choice_segmented_button_row()
+        .modifier(Modifier::new().width(Dp(540.)))
+        .equal_width(true)
+        .content(move |mode| {
+            for (i, (value, label, enabled)) in options.into_iter().enumerate() {
+                segmented_button(value == selected)
+                    .selection_mode(mode)
+                    .enabled(enabled)
+                    .label(compact_labels.map_or(label, |labels| labels[i]))
+                    .content_padding(compost_foundation::modifier::Padding::symmetric(
+                        Dp(if compact_labels.is_some() { 4. } else { 6. }),
+                        Dp(8.),
+                    ))
+                    .accessibility_label(label)
+                    .shape(SegmentedButtonDefaults::item_shape(
+                        i,
+                        options.len(),
+                        SegmentedButtonDefaults::shape(),
+                    ))
+                    .on_click(move || on_select(value));
+            }
+        });
+}
+
+fn firmware_source(ui: Ui, busy: bool) {
+    let files = ui.with(|s| s.files.clone());
+    let selected = files.simulation.source;
+    let protocol = files.protocol;
+    let custom = files.build.outcome.as_ref().is_some_and(|b| b.is_ok());
+    weighted("Firmware source", 17., INK, 600);
+    choices(
+        selected,
+        None,
+        [
+            (
+                Source::Bundle,
+                "Bundled",
+                !busy && protocol.image().is_some(),
+            ),
+            (
+                Source::Imported,
+                "Imported",
+                !busy && files.simulation.imported.is_some(),
+            ),
+            (Source::Custom, "Custom build", !busy && custom),
+        ],
+        move |source| {
+            ui.with_mut(|s| {
+                let sim = &mut s.files.simulation;
+                if sim.source != source {
+                    sim.reset();
+                    sim.source = source;
+                }
+            })
+        },
+    );
+    if selected == Source::Bundle && protocol.image().is_some() && !busy {
+        select_protocol(ui, protocol, false);
+        defaults_switch(ui);
+    }
+    if let Some(bytes) = files.candidate() {
+        let protocol = match selected {
+            Source::Imported => "Imported application",
+            Source::Bundle => protocol.label(),
+            Source::Custom if files.build.via => "Custom native HID + VIA",
+            Source::Custom => "Custom native HID",
+        };
+        let profile = if selected == Source::Bundle && files.defaults.is_some() {
+            " · Editor defaults"
+        } else {
+            ""
+        };
+        note(
+            format!("{protocol} · {} bytes{profile}", bytes.len()),
+            MUTED,
+        );
+    } else if selected != Source::Bundle || files.defaults.is_none() {
+        note(
+            "Check a firmware file above or choose an available build.",
+            MUTED,
+        );
+    }
+}
+
+fn recovery_file(ui: Ui, busy: bool) {
+    weighted("Recovery image", 17., INK, 600);
+    note(
+        "Choose a separate .bin that works on your board, such as your original QMK v12. Keep a copy outside the app.",
+        MUTED,
+    );
+    if !busy {
+        file_controls(ui, Kind::Recovery);
+    } else if let Some(Ok(info)) = ui.with(|s| s.files.result[Kind::Recovery as usize].clone()) {
+        note(info, TEAL);
+    }
+}
+
+fn divider() {
+    surface()
+        .modifier(Modifier::new().fill_max_width().height(Dp(1.)))
+        .style(fill(CHIP));
+}
+
+fn render_progress(p: Progress, protected: bool, v12: bool) {
     let action = if p.recovering { "Recovery" } else { "Update" };
     let phase = match p.phase {
-        Phase::Erase => "Erase application blocks",
-        Phase::Program => "Write application pages",
-        Phase::Verify => "Verify application bytes",
-        Phase::Activate => "Activate image",
+        Phase::Erase => "Erasing application blocks",
+        Phase::Program => "Writing application pages",
+        Phase::Verify => "Verifying application bytes",
+        Phase::Activate => "Activating image",
         Phase::Complete => "Complete",
         Phase::Interrupted => "Interrupted",
         Phase::Failed => "Failed",
     };
-    note(format!("{action} simulation · {phase}"), INK);
-    note(
-        format!("{} erase blocks   ·   {} program pages", p.blocks, p.pages),
-        MUTED,
-    );
+    weighted(format!("{action} · {phase}"), 17., INK, 600);
     if running(p.phase) {
-        let fraction = if p.total == 0 {
-            0.
-        } else {
-            p.done.min(p.total) as f64 / p.total as f64
-        };
-        surface()
+        let fraction = p.done.min(p.total) as f32 / p.total.max(1) as f32;
+        compost_components::md3::progress::linear_progress_indicator()
+            .progress(fraction)
             .modifier(Modifier::new().fill_max_width().height(Dp(8.)))
-            .style(fill(CHIP))
-            .shape(rounded(4.))
-            .content_alignment(Alignment::CenterStart)
-            .child(move || {
-                if fraction > 0. {
-                    surface()
-                        .modifier(size((width - 36.).max(1.) * fraction, 8.))
-                        .shape(rounded(4.))
-                        .style(fill(ACCENT));
-                }
-            });
-        note(format!("{} / {}", p.done, p.total), MUTED);
-        chip("Interrupt simulation", false, move || {
-            ui.with_mut(|s| {
-                if let Some(m) = &s.files.simulation.machine {
-                    m.lock().unwrap().interrupt();
-                }
-            })
-        });
-    } else if p.phase == Phase::Complete {
+            .color(color(ACCENT))
+            .track_color(color(CHIP))
+            .accessibility_label("Simulation progress");
         note(
-            if p.recovering {
-                "The model restored the recovery image."
-            } else {
-                "The model verified the candidate image."
-            },
-            TEAL,
+            format!(
+                "{} / {} · {} blocks · {} pages",
+                p.done, p.total, p.blocks, p.pages
+            ),
+            MUTED,
         );
     } else {
         note(
-            "The modeled application may be incomplete. Test recovery using the selected backup.",
-            WARN,
+            format!("{} erase blocks · {} program pages", p.blocks, p.pages),
+            MUTED,
         );
+        if p.phase == Phase::Complete {
+            note(
+                if p.recovering {
+                    "The model restored the recovery image."
+                } else {
+                    "The model verified the candidate image."
+                },
+                TEAL,
+            );
+        } else {
+            note(
+                "The simulated application may be incomplete. Test recovery from your backup.",
+                WARN,
+            );
+        }
     }
     note(
         if v12 {
-            "Recovery matches the known v12 QMK SHA-256 digest."
+            "Recovery matches the QMK v12 SHA-256 digest."
         } else {
-            "Recovery passed the model’s image checks. It is not the known v12 QMK binary."
+            "Recovery passed image checks but differs from the known QMK v12 binary."
         },
         MUTED,
     );
     if protected {
-        note("Protected regions unchanged in simulated memory.", TEAL);
+        note("Simulated bootloader and storage unchanged.", TEAL);
     } else {
-        note("Protected regions changed in simulated memory.", WARN);
-    }
-    if !running(p.phase) && !(p.phase == Phase::Complete && p.recovering) {
-        chip("Simulate recovery", true, move || {
-            ui.with_mut(|s| s.files.simulation.recover())
-        });
+        note("Simulated bootloader or storage changed.", WARN);
     }
 }
+
 pub(super) fn panel(ui: Ui, width: f64) {
     card(width, PANEL, move || {
         sync_bundle(ui);
         group_title("Offline update simulation", Some("drop-ctrl-v1"));
         note(
-            "This test uses simulated flash with one SmartEEPROM block per sector. It never writes to the keyboard.",
+            "Runs in memory with one SmartEEPROM block per sector. Nothing is written to the keyboard.",
             TEAL,
         );
-        note(
-            "It cannot verify physical recovery, bootloader access, device identity or whether the firmware runs. A passing result does not establish that flashing is safe.",
-            WARN,
-        );
+        divider();
         let files = ui.with(|s| s.files.clone());
         let simulation = &files.simulation;
         let progress = simulation.machine.as_ref().map(|m| {
@@ -259,82 +354,67 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 }
             }
         });
-        let selected = simulation.source;
-        let protocol = files.protocol;
-        let custom = files.build.outcome.as_ref().is_some_and(|b| b.is_ok());
-        wrap(move || {
-            for (source, label, available) in [
-                (Source::Bundle, "Bundled", protocol.image().is_some()),
-                (
-                    Source::Imported,
-                    "Imported",
-                    ui.with(|s| s.files.simulation.imported.is_some()),
-                ),
-                (Source::Custom, "Custom build", custom),
-            ] {
-                button(label, selected == source, !busy && available, move || {
-                    ui.with_mut(|s| {
-                        let sim = &mut s.files.simulation;
-                        if sim.source != source {
-                            sim.reset();
-                            sim.source = source;
-                        }
-                    })
+
+        if width >= 940. {
+            row()
+                .modifier(Modifier::new().fill_max_width())
+                .item_spacing(Dp(28.))
+                .children(move || {
+                    column()
+                        .modifier(Modifier::new().weight(1.))
+                        .item_spacing(Dp(12.))
+                        .children(move || firmware_source(ui, busy));
+                    column()
+                        .modifier(Modifier::new().weight(1.))
+                        .item_spacing(Dp(12.))
+                        .children(move || recovery_file(ui, busy));
                 });
-            }
-        });
-        if selected == Source::Bundle && protocol.image().is_some() && !busy {
-            select_protocol(ui, protocol);
-            defaults_switch(ui);
+        } else {
+            firmware_source(ui, busy);
+            divider();
+            recovery_file(ui, busy);
         }
-        let candidate = files.candidate();
-        if let Some(bytes) = candidate {
-            let protocol = match selected {
-                Source::Imported => "Imported application",
-                Source::Bundle => protocol.label(),
-                Source::Custom if files.build.via => "Custom native HID + VIA",
-                Source::Custom => "Custom native HID",
-            };
-            let profile = if selected == Source::Bundle && files.defaults.is_some() {
-                " · Editor defaults"
-            } else {
-                ""
-            };
-            note(format!("{protocol} · {} bytes{profile}", bytes.len()), INK);
-        } else if selected != Source::Bundle || files.defaults.is_none() {
-            note(
-                "Check a firmware file above or select a bundled or custom build.",
-                MUTED,
-            );
-        }
-        note(
-            "For recovery, use a separate known-good application .bin such as your original v12 QMK file. Keep a copy outside the app.",
-            MUTED,
-        );
-        if !busy {
-            file_controls(ui, Kind::Recovery);
-            button(
-                "Simulate update",
-                true,
-                candidate.is_some() && simulation.backup.is_some(),
-                move || {
-                    ui.with_mut(|s| {
-                        s.files.sync(&s.config, s.device.as_deref());
-                        s.files.start_simulation();
-                    })
-                },
-            );
-        } else if let Some(Ok(info)) = &files.result[Kind::Recovery as usize] {
-            note(info, TEAL);
-        }
+        divider();
         if let Some(error) = &simulation.error {
             note(error, WARN);
         }
         if let Some((p, protected, v12)) = progress {
-            render_progress(ui, width, p, protected, v12);
+            render_progress(p, protected, v12);
         }
+        note(
+            "A pass cannot confirm safe flashing, device identity, bootloader access, startup or physical recovery.",
+            WARN,
+        );
+        let ready = files.candidate().is_some() && simulation.backup.is_some();
+        let can_recover = progress.is_some_and(|(p, _, _)| {
+            !running(p.phase) && !(p.phase == Phase::Complete && p.recovering)
+        });
+        wrap(move || {
+            if busy {
+                button("Interrupt simulation", false, true, move || {
+                    ui.with_mut(|s| {
+                        if let Some(m) = &s.files.simulation.machine {
+                            m.lock().unwrap().interrupt();
+                        }
+                    })
+                });
+            } else {
+                if can_recover {
+                    button("Simulate recovery", true, true, move || {
+                        ui.with_mut(|s| s.files.simulation.recover())
+                    });
+                }
+                button("Simulate update", !can_recover, ready, move || {
+                    ui.with_mut(|s| {
+                        s.files.sync(&s.config, s.device.as_deref());
+                        s.files.start_simulation();
+                    })
+                });
+            }
+        });
     });
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

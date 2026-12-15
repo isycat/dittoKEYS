@@ -174,34 +174,32 @@ impl Protocol {
         }
     }
 }
-pub fn protocol_picker(ui: Ui) {
+pub fn protocol_picker(ui: Ui, width: f64) {
     sync_bundle(ui);
-    select_protocol(ui, ui.with(|s| s.files.protocol));
+    select_protocol(ui, ui.with(|s| s.files.protocol), width < 500.);
 }
-fn select_protocol(ui: Ui, protocol: Protocol) {
-    wrap(move || {
-        for value in [Protocol::Native, Protocol::Both, Protocol::Via] {
-            button(
-                value.label(),
-                value == protocol,
-                value.image().is_some(),
-                move || {
-                    ui.with_mut(|s| {
-                        if s.files.protocol != value {
-                            s.files.protocol = value;
-                            s.files.prepare(
-                                s.files.defaults.is_some().then_some(&s.config),
-                                s.device.as_deref(),
-                            );
-                        }
-                    })
-                },
-            );
-        }
-    });
+fn select_protocol(ui: Ui, protocol: Protocol, compact: bool) {
+    weighted("Protocol", 15., INK, 600);
+    simulation::choices(
+        protocol,
+        compact.then_some(["HID", "Both", "VIA"]),
+        [Protocol::Native, Protocol::Both, Protocol::Via]
+            .map(|value| (value, value.label(), value.image().is_some())),
+        move |value| {
+            ui.with_mut(|s| {
+                if s.files.protocol != value {
+                    s.files.protocol = value;
+                    s.files.prepare(
+                        s.files.defaults.is_some().then_some(&s.config),
+                        s.device.as_deref(),
+                    );
+                }
+            })
+        },
+    );
     if protocol == Protocol::Via {
         note(
-            "VIA only disables native connectivity. Use VIA to configure this image. This app cannot read it or apply edits.",
+            "VIA only disables native HID. Use VIA to read or edit this firmware.",
             WARN,
         );
     }
@@ -387,7 +385,7 @@ pub fn custom(ui: Ui, width: f64, full: bool) {
                 })
             });
             if ready {
-                chip("Save binary", true, move || save_custom(ui));
+                button("Save binary", true, true, move || save_custom(ui));
             }
         });
         match b.outcome {
@@ -863,7 +861,7 @@ fn file_controls(ui: Ui, kind: Kind) {
             } else {
                 "Check firmware"
             },
-            true,
+            kind != Kind::Recovery,
             ui.with(|s| {
                 if matches!(kind, Kind::Layout | Kind::Board) {
                     !s.files.layout.as_ref().is_some_and(|w| w.dirty())
@@ -947,7 +945,7 @@ pub fn firmware(ui: Ui, width: f64) {
     card(width, PANEL, move || {
         heading("Firmware export", false);
         let protocol = ui.with(|s| s.files.protocol);
-        select_protocol(ui, protocol);
+        select_protocol(ui, protocol, width < 500.);
         let Some((_, definition)) = protocol.image() else {
             note(
                 "No firmware is bundled with this build of the configurator.",
@@ -981,7 +979,7 @@ pub fn firmware(ui: Ui, width: f64) {
         #[cfg(not(any(windows, target_family = "wasm")))]
         note("Enter a new export path in the file field above.", MUTED);
         wrap(move || {
-            chip("Save firmware", true, move || save_firmware(ui));
+            button("Save firmware", true, true, move || save_firmware(ui));
             if let Some(definition) = definition {
                 chip("Save VIA definition", false, move || {
                     save_bundle(

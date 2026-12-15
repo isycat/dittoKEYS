@@ -100,58 +100,41 @@ pub fn badge(label: impl Into<String>, bg: u32, ink: u32) {
 }
 pub fn button(
     s: impl Into<String>,
-    selected: bool,
+    primary: bool,
     enabled: bool,
     click: impl Fn() + Send + Sync + 'static,
 ) {
-    action(Modifier::new(), s, selected, enabled, click);
-}
-pub fn action(
-    modifier: Modifier,
-    s: impl Into<String>,
-    selected: bool,
-    enabled: bool,
-    click: impl Fn() + Send + Sync + 'static,
-) {
-    let s = s.into();
-    let interaction = remember(compost_foundation::modifier::InteractionState::new);
-    surface()
-        .shape(rounded(12.))
-        .modifier(motion::button(
-            modifier.height(Dp(36.)),
-            selected && enabled,
-            interaction,
-            ACCENT,
-            CHIP,
-            [12., 18.],
-        ))
-        .interaction_state(interaction)
-        .style(SurfaceStyle::default())
-        .content_alignment(Alignment::Center)
-        .accessibility_label(s.clone())
+    use compost_components::md3::button::{ButtonSize, ButtonVariant};
+    let label = s.into();
+    compost_components::md3::button::button()
+        .variant(if primary {
+            ButtonVariant::Filled
+        } else {
+            ButtonVariant::Tonal
+        })
+        .size(ButtonSize::Small)
+        .animate_pressed_shape(remember(editor::motion_enabled).get())
         .enabled(enabled)
+        .accessibility_label(label.clone())
         .on_click(click)
         .child(move || {
-            let name = s.clone();
-            row()
-                .modifier(Modifier::new().padding_symmetric(Dp(13.), Dp(2.)))
-                .children(move || {
-                    title(
-                        name.clone(),
-                        13.,
-                        if !enabled {
-                            MUTED
-                        } else if selected {
-                            DARK
-                        } else {
-                            INK
-                        },
-                    )
-                });
+            text(label.clone()).single_line(true);
         });
 }
 pub fn chip(s: impl Into<String>, selected: bool, click: impl Fn() + Send + Sync + 'static) {
-    button(s, selected, true, click)
+    use compost_components::md3::chip::{ChipShapeStyle, ChipVariant};
+    let label = s.into();
+    compost_components::md3::chip::chip()
+        .variant(ChipVariant::Filter)
+        .shape_style(if remember(editor::motion_enabled).get() {
+            ChipShapeStyle::Expressive
+        } else {
+            ChipShapeStyle::Standard
+        })
+        .label(label.clone())
+        .accessibility_label(label)
+        .selected(selected)
+        .on_click(click);
 }
 pub fn card(width: f64, bg: u32, content: impl Fn() + Send + Sync + 'static) {
     let content = std::sync::Arc::new(content);
