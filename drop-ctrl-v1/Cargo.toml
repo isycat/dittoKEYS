@@ -1,0 +1,9 @@
+[package]
+name = "drop-ctrl-v1"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+keyboard-core = { path = "../keyboard-core", version = "0.1.0" }
+
+[build-dependencies]
+keyboard-config = { path = "../keyboard-config", version = "0.1.0" }

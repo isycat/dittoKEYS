@@ -1,0 +1,18 @@
+[package]
+name = "isycat"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["native", "via"]
+via = ["keyboard-core/via"]
+native = ["keyboard-core/native"]
+
+[dependencies]
+keyboard-core = { path = "../keyboard-core" }
+drop-ctrl-v1 = { path = "../drop-ctrl-v1" }
+
+[build-dependencies]
+keyboard-config = { path = "../keyboard-config", version = "0.1.0" }
+drop-ctrl-v1 = { path = "../drop-ctrl-v1" }

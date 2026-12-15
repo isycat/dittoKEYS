@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["keyboard-config", "keyboard-core", "drop-ctrl-v1", "isycat", "configurator"]
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = "s"
+panic = "abort"

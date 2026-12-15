@@ -1,0 +1,8 @@
+[package]
+name = "keyboard-config"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Host-only YAML parsing with ordered mappings, no derive macros.
+yaml-rust = "0.4.5"

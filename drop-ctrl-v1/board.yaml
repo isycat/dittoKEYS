@@ -1,0 +1,58 @@
+# Drop CTRL v1: hardware description.
+# Everything the firmware needs to know about the PCB. No code.
+---
+name: Drop CTRL
+id: drop-ctrl-v1
+chip: samd51j18a              # -> the samd51j18a crate
+bootloader: massdrop          # app starts at 0x4000; flash with mdloader
+
+usb:
+  vid: 0x04D8
+  pid: 0xEED2
+  release: 1.0.1
+  manufacturer: Massdrop Inc.
+  product: CTRL Keyboard
+
+matrix:
+  strobe: [PB04, PB05, PB06, PB07, PB08, PB09, PA10, PA11, PB10, PB11, PB12]  # 11 rows, driven low
+  read:   [PA00, PA01, PA02, PA03, PA04, PA05, PA06, PA07]                    # 8 cols, pull-up
+  settle: 10us
+  debounce: { method: per_key_defer, time: 5ms }
+
+buses:
+  i2c0: { sercom: 0, sda: PA08, scl: PA09, speed: 580kHz, dma: true }
+  sr_spi: { sercom: 2, mosi: PA12, sck: PA13, speed: 8MHz }
+
+leds:
+  driver: is31fl3733        # the is31fl3733 crate
+  bus: i2c0
+  chips: { a: 0x50, b: 0x5F }  # 7-bit addresses (0xA0 / 0xBE in 8-bit form)
+  map: hardware_layout.yaml    # per-key + underglow LED wiring lives with the keys
+  max_current: 165             # global current cap (0..255); power.rs lowers it on weak USB ports
+  fps: 60
+
+# Hardware the core doesn't drive itself. board!() builds these and hands
+# them to our Rust code (src/power.rs) as `Extras`.
+extras:
+  shift_register:              # 74HC595-style 16-bit output expander
+    spi: sr_spi
+    latch: PB14
+    output_enable: PB15        # active low
+    bits: [rsvd4, rsvd3, rsvd2, rsvd1, led_sdb_n, led_reset, src_2, src_1,
+           vbus_2_en, vbus_1_en, dn1_mux_en_n, dn1_sel, up_mux_en_n, up_sel, hub_reset_n, hub_connect]
+  hub:
+    driver: usb2422            # the usb2422 crate
+    bus: i2c0
+    address: 0x2C              # 0x58 in 8-bit form
+    vid: 0x04D8
+    pid: 0xEEC5
+    release: 1.0.1
+    manufacturer: Massdrop Inc.
+    product: Massdrop Hub
+  hub_active: PA18            # plain output pin
+  adc:
+    vbus_5v: { pin: PB00, ain: 12 }
+    con1_cc: { pin: PB02, ain: 14 }
+    con2_cc: { pin: PB01, ain: 13 }
+  debug_led: PA27
+...

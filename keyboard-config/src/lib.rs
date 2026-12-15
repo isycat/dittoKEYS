@@ -1,0 +1,202 @@
+use std::{env, fs, path::PathBuf};
+use yaml_rust::{Yaml, YamlLoader};
+
+fn parse(source: &str) -> Yaml {
+    assert_eq!(
+        source.trim_end().lines().last(),
+        Some("..."),
+        "end YAML with ..."
+    );
+    let mut docs = YamlLoader::load_from_str(source).expect("invalid YAML");
+    assert_eq!(docs.len(), 1);
+    docs.pop().unwrap()
+}
+fn number(v: &Yaml) -> f32 {
+    v.as_i64()
+        .map(|n| n as f32)
+        .unwrap_or_else(|| v.as_f64().unwrap() as f32)
+}
+fn index(v: &Yaml) -> usize {
+    usize::try_from(v.as_i64().unwrap()).unwrap()
+}
+fn string(v: &Yaml) -> &str {
+    v.as_str().expect("expected a string")
+}
+pub fn generate(board: &str, layout: &str, map: &str) {
+    let board = parse(board);
+    let cols = board["matrix"]["read"].as_vec().unwrap().len();
+    let rows = board["matrix"]["strobe"].as_vec().unwrap().len();
+    let count = cols * rows;
+    let layout = parse(layout);
+    let keys = layout["keys"].as_hash().unwrap();
+    let mut out = format!(
+        "pub const NAME:&str={:?};pub const COLS:usize={cols};pub const ROWS:usize={rows};pub const KEYS:[keyboard_core::Key;{}]=[",
+        string(&board["name"]),
+        keys.len()
+    );
+    let mut positions = Vec::new();
+    let mut ids = std::collections::BTreeMap::new();
+    let mut used = vec![false; count];
+    for (id, key) in keys {
+        let id = string(id);
+        let (r, c) = (index(&key["m"][0]), index(&key["m"][1]));
+        assert!(r < rows && c < cols, "invalid position for {id}");
+        let i = r * cols + c;
+        assert!(!used[i], "duplicate matrix position {id}");
+        used[i] = true;
+        ids.insert(id, i);
+        let (x, y) = (number(&key["at"][0]), number(&key["at"][1]));
+        let w = if key["w"].is_badvalue() {
+            1.0
+        } else {
+            number(&key["w"])
+        };
+        positions.push((y, x, i));
+        out += &format!("keyboard_core::Key{{id:{id:?},index:{i},x:{x:?},y:{y:?},width:{w:?}}},");
+    }
+    positions.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let map = parse(map);
+    let layers = map["layers"].as_hash().unwrap();
+    let names: Vec<_> = layers.keys().map(string).collect();
+    assert_eq!(names.first(), Some(&"base"));
+    let layer_id = |name: &str| {
+        names
+            .iter()
+            .position(|&n| n == name)
+            .unwrap_or_else(|| panic!("unknown layer {name}"))
+    };
+    out += &format!(
+        "]; pub type Map=keyboard_core::Keymap<{},{}>;pub const DEFAULT:Map=Map{{layers:[",
+        layers.len(),
+        count
+    );
+    let mut parents = vec![];
+    for (name, l) in layers {
+        let parent = if name == &Yaml::String("base".into()) {
+            assert!(l["parent"].is_badvalue());
+            0
+        } else {
+            layer_id(string(&l["parent"]))
+        };
+        parents.push(parent);
+        let mods = match l["unlisted_keys"].as_str() {
+            None => 0,
+            Some("with_right_alt") => 64,
+            Some(v) => panic!("unknown fallback {v}"),
+        };
+        out += &format!(
+            "keyboard_core::Layer{{name:{:?},parent:{parent},fallback_mods:{mods}}},",
+            string(name)
+        );
+    }
+    for mut p in parents.iter().copied() {
+        for _ in 0..parents.len() {
+            p = parents[p]
+        }
+        assert_eq!(p, 0, "parent cycle")
+    }
+    out += "],keys:[";
+    let mut texts = vec![];
+    for (name, l) in layers {
+        let mut values = vec![None; count];
+        if let Some(rows) = l["keys"].as_vec() {
+            let mut pos = positions.iter().peekable();
+            for row in rows {
+                let y = pos.peek().expect("extra row").0;
+                for action in row.as_vec().unwrap() {
+                    let &(actual, _, i) = pos.next().expect("too many keys");
+                    assert_eq!(actual, y, "row too wide");
+                    values[i] = Some(action);
+                }
+                assert!(pos.peek().is_none_or(|p| p.0 != y), "row too short")
+            }
+            assert!(pos.next().is_none(), "missing rows")
+        } else {
+            for (id, action) in l["keys"].as_hash().unwrap() {
+                values[ids[string(id)]] = Some(action)
+            }
+        }
+        out += "[";
+        for (i, v) in values.into_iter().enumerate() {
+            let (label, code, shift) = match v {
+                Some(v) if v.as_hash().is_some() => {
+                    let text = string(&v["type"]);
+                    let shift = v["shift"].as_str().unwrap_or(text);
+                    let pair = (text, shift);
+                    let slot = texts.iter().position(|p| *p == pair).unwrap_or_else(|| {
+                        texts.push(pair);
+                        texts.len() - 1
+                    });
+                    assert!(slot < 16);
+                    (text, 0x7e10 + slot as u16, Some(shift))
+                }
+                _ => {
+                    let label = v
+                        .map(string)
+                        .unwrap_or(if used[i] && string(name) != "base" {
+                            "Transparent"
+                        } else {
+                            "None"
+                        });
+                    let code = if let Some(n) = label
+                        .strip_prefix("Layer(")
+                        .and_then(|n| n.strip_suffix(')'))
+                    {
+                        0x5220 + layer_id(n) as u16
+                    } else {
+                        keycode(label)
+                    };
+                    (label, code, None)
+                }
+            };
+            out +=
+                &format!("keyboard_core::Binding{{name:{label:?},code:{code},shift:{shift:?}}},");
+        }
+        out += "],";
+    }
+    out += "]};";
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("map.rs"),
+        out,
+    )
+    .unwrap();
+}
+
+fn keycode(name: &str) -> u16 {
+    for (start, list) in [
+        (0, "None Transparent"),
+        (
+            4,
+            "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 1 2 3 4 5 6 7 8 9 0 Enter Esc Backspace Tab Space Minus Equal LBracket RBracket Backslash NonUsHash Semicolon Quote Grave Comma Dot Slash CapsLock F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 PrintScreen ScrollLock Pause Insert Home PgUp Delete End PgDn Right Left Down Up",
+        ),
+        (0xe0, "LCtrl LShift LAlt LGui RCtrl RShift RAlt RGui"),
+        (
+            0xa8,
+            "Consumer.Mute Consumer.VolumeUp Consumer.VolumeDown Consumer.NextTrack Consumer.PreviousTrack Consumer.Stop Consumer.PlayPause",
+        ),
+        (
+            0x7820,
+            "Lighting.NextZone Rgb.Next Rgb.Previous Rgb.HueUp Rgb.HueDown Rgb.SaturationUp Rgb.SaturationDown Rgb.BrightnessUp Rgb.BrightnessDown Rgb.SpeedUp Rgb.SpeedDown",
+        ),
+    ] {
+        if let Some(i) = list.split_whitespace().position(|n| n == name) {
+            return start + i as u16;
+        }
+    }
+    match name {
+        "F24" => 0x73,
+        "App" => 0x65,
+        "Ctrl+Transparent" => 0x101,
+        "Ctrl+Keypad5" => 0x15d,
+        "Bootloader" => 0x7c00,
+        "NkroToggle" => 0x7013,
+        "Custom(usb_extra_port)" => 0x7e00,
+        "Custom(usb_power_limit)" => 0x7e01,
+        "DebugToggle" => 0x7e02,
+        "Hold(500ms, Bootloader)" => 0x7e06,
+        "TapDance(pause)" => 0x7e07,
+        "TapHold(1)" => 0x7e0a,
+        "Custom(game_toggle)" => 0x7e0e,
+        _ => panic!("unknown action {name}"),
+    }
+}
