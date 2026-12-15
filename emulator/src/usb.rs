@@ -88,6 +88,7 @@ fn config(h: &mut Host) {
     );
     assert_eq!(bytes[4], 4);
     let mut i = 0;
+    let mut next_interface = 0;
 
     while i < bytes.len() {
         let len = usize::from(bytes[i]);
@@ -96,13 +97,14 @@ fn config(h: &mut Host) {
         match d[1] {
             4 => {
                 let interface = d[2];
+                assert_eq!(interface, next_interface, "HID interface order");
+                next_interface += 1;
                 assert_eq!(d[5], 3);
                 if interface == 0 {
                     assert_eq!(&d[6..8], &[1, 1])
                 }
             }
             5 if d[4] == 32 => {
-                assert_eq!(d[4], 32);
                 if d[2] & 0x80 != 0 {
                     h.raw_in = d[2] & 0x7f
                 } else {
@@ -113,6 +115,7 @@ fn config(h: &mut Host) {
         }
         i += len;
     }
+    assert_eq!(next_interface, bytes[4]);
     assert!(h.raw_out != 0 && h.raw_in != 0);
 }
 fn input(cpu: &mut Cpu, ep: usize) {

@@ -1,4 +1,4 @@
-use crate::{Cpu, END_US, Reg, TRACE, WARMUP_SCANS, usb, word};
+use crate::{Cpu, Reg, TEXT, TRACE, WARMUP_SCANS, usb, word};
 
 #[derive(Default)]
 pub(super) struct Dma {
@@ -95,7 +95,7 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             m.warmup += 1;
             if m.warmup == WARMUP_SCANS {
                 m.epoch = m.count;
-                m.stop_at = m.deadline(END_US);
+                m.stop_at = m.deadline(if m.extended { 1_020_000 } else { 345_000 });
                 if m.dma.due > m.count {
                     m.dma.due = m.deadline(m.dma.due - m.count)
                 }
@@ -107,7 +107,7 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
     }
     let ms = m.elapsed_us() / 1000;
     let mut pins = 255u8;
-    for &(key, from, until) in TRACE {
+    for &(key, from, until) in TRACE.iter().chain(if m.extended { TEXT } else { &[] }) {
         if key / 8 == row && (from..until).contains(&ms) {
             pins &= !(1 << (key % 8))
         }
