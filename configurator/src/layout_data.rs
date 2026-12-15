@@ -183,7 +183,10 @@ fn lighting(
 }
 impl Plan {
     pub fn load(input: &str) -> Result<Self> {
-        Self::validate(parse(input)?, None)
+        Self::load_with_board(input, None)
+    }
+    pub fn load_with_board(input: &str, board: Option<Arc<Board>>) -> Result<Self> {
+        Self::validate(parse(input)?, board)
     }
     pub fn check(&self, board: Option<Arc<Board>>) -> Result<Self> {
         Self::validate(self.root.clone(), board)

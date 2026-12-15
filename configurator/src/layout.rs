@@ -1,5 +1,10 @@
 //! Layout files are separate from the HID editor and its undo stack.
 use super::*;
+use compost_components::{
+    md3::{text::TextAlign, theme::TextStyle},
+    modifier::ModifierExt as _,
+};
+use compost_foundation::{alignment::Alignment as ContentAlignment, modifier::ClickableArgs};
 #[path = "layout_data.rs"]
 mod data;
 use data::{Board, Fields, LABELS, Plan};
@@ -22,8 +27,7 @@ fn template() -> Arc<Workspace> {
     LOCAL
         .get_or_init(|| {
             let board = Board::parse(isycat::descriptor(0).unwrap()).expect("bundled board");
-            let plan = Plan::load(isycat::descriptor(1).unwrap())
-                .and_then(|p| p.check(Some(Arc::new(board))))
+            let plan = Plan::load_with_board(isycat::descriptor(1).unwrap(), Some(Arc::new(board)))
                 .expect("bundled hardware layout");
             Arc::new(Workspace::new(plan))
         })
@@ -211,7 +215,7 @@ pub fn header(ui: Ui) {
 fn preview(ui: Ui, width: f64) {
     card(width, PANEL, move || {
         let w = current(ui);
-        let plan = &w.plan;
+        let plan = w.plan.clone();
         let matrix = w.matrix;
         let selected = w.index;
         let dirty = w.dirty();
@@ -246,12 +250,22 @@ fn preview(ui: Ui, width: f64) {
             unit
         };
         let gap = (unit * 0.09).clamp(0.5, 4.);
+        let left = (width - 40. - dx * stride).max(0.) / 2.;
+        let font = (unit * 0.41).clamp(8., 14.);
+        let height = (unit - gap).max(1.);
+        let shape = rounded((unit / 5.).min(9.));
+        let style = TextStyle {
+            font_size: Dp(font),
+            line_height: Some(Dp((font * 1.2).round())),
+            font_weight: 400,
+            font_family: Some("Roboto"),
+            letter_spacing: Dp(0.),
+        };
+        let removable = !dirty && !swapping && plan.keys.len() > 1;
         boxed()
             .modifier(size(width - 40., dy * unit))
             .alignment(Alignment::TopStart)
             .children(move || {
-                let w = current(ui);
-                let plan = &w.plan;
                 for (i, k) in plan.keys.iter().enumerate() {
                     let (x, y, wide) = if matrix {
                         (k.col as f64, k.row as f64, 1.)
@@ -269,31 +283,35 @@ fn preview(ui: Ui, width: f64) {
                         ACCENT_BG
                     };
                     let key_width = (wide * stride - gap).max(1.);
-                    let left = (width - 40. - dx * stride).max(0.) / 2.;
-                    let font = (unit * 0.41).clamp(8., 14.);
-                    let label: String =
-                        k.id.chars()
-                            .take((key_width * 1.52 / font) as usize)
-                            .collect();
-                    surface()
-                        .modifier(
-                            Modifier::new()
-                                .offset(Dp((left + x * stride).round()), Dp((y * unit).round()))
-                                .size(Dp(key_width), Dp((unit - gap).max(1.))),
-                        )
-                        .style(fill(bg))
-                        .shape(rounded((unit / 5.).min(9.)))
-                        .content_alignment(Alignment::Center)
-                        .accessibility_label(format!(
-                            "Layout key {} row {} column {}",
-                            k.id, k.row, k.col
-                        ))
-                        .on_click(move || edit(ui, |w| w.choose(i)))
-                        .child(move || {
-                            if unit >= 11. {
-                                title(label.clone(), font, if active { DARK } else { INK });
-                            }
+                    // Put drawing, interaction and semantics on the label itself.
+                    // This also keeps dense matrix hit boxes within their cells.
+                    let cell = Modifier::new()
+                        .offset(Dp((left + x * stride).round()), Dp((y * unit).round()))
+                        .size(Dp(key_width), Dp(height))
+                        .background_with_shape(color(bg), shape)
+                        .clickable(ClickableArgs {
+                            label: Some(format!(
+                                "Layout key {} row {} column {}",
+                                k.id, k.row, k.col
+                            )),
+                            on_click: (move || edit(ui, |w| w.choose(i))).into(),
+                            ..Default::default()
                         });
+                    if unit < 11. {
+                        spacer().modifier(cell);
+                    } else {
+                        let limit = (key_width * 1.52 / font) as usize;
+                        let end =
+                            k.id.char_indices()
+                                .nth(limit)
+                                .map_or(k.id.len(), |(i, _)| i);
+                        text(&k.id[..end])
+                            .modifier(cell.wrap_content_height(ContentAlignment::Center, false))
+                            .style(style)
+                            .text_align(TextAlign::Center)
+                            .color(color(if active { DARK } else { INK }))
+                            .single_line(true);
+                    }
                 }
             });
         wrap(move || {
@@ -310,18 +328,13 @@ fn preview(ui: Ui, width: f64) {
                 !dirty,
                 move || edit(ui, |w| w.swap = !w.swap),
             );
-            button(
-                "Remove key",
-                false,
-                !dirty && !swapping && current(ui).plan.keys.len() > 1,
-                move || {
-                    edit(ui, |w| {
-                        if let Some(i) = w.index {
-                            w.commit(w.plan.remove(i), i)
-                        }
-                    })
-                },
-            );
+            button("Remove key", false, removable, move || {
+                edit(ui, |w| {
+                    if let Some(i) = w.index {
+                        w.commit(w.plan.remove(i), i)
+                    }
+                })
+            });
         });
         if swapping {
             note(
@@ -337,16 +350,17 @@ fn preview(ui: Ui, width: f64) {
     })
 }
 fn inputs(ui: Ui, indices: &'static [usize]) {
+    let workspace = current(ui);
     row()
         .modifier(Modifier::new().fill_max_width())
         .item_spacing(Dp(8.))
         .children(move || {
             for &i in indices {
+                let w = workspace.clone();
                 column()
                     .modifier(Modifier::new().weight(1.))
                     .item_spacing(Dp(5.))
                     .children(move || {
-                        let w = current(ui);
                         title(LABELS[i], 13., MUTED);
                         field(LABELS[i], w.fields[i].clone(), move |text| {
                             edit(ui, |s| {
