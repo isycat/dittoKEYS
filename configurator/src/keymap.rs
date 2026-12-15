@@ -189,6 +189,49 @@ pub fn name(c: &Config, id: u16) -> String {
         .into(),
     }
 }
+fn compact(label: &str) -> String {
+    match label {
+        "Boot hold" => "B½",
+        "Boot" => "BT",
+        "Mute" => "M",
+        "Play" => "▶",
+        "Stop" => "■",
+        "Debug" => "Dbg",
+        "USB port" => "USB",
+        "Power limit" => "Pwr",
+        "Bri +" => "B+",
+        "Bri −" => "B−",
+        "FX +" => "F+",
+        "FX −" => "F−",
+        "Sat +" => "S+",
+        "Sat −" => "S−",
+        "Spd +" => "V+",
+        "Spd −" => "V−",
+        "Hue +" => "H+",
+        "Hue −" => "H−",
+        "Zone" => "Zn",
+        "None" => "×",
+        "NKRO" => "NK",
+        "Game" => "Gm",
+        "PrtSc" => "Prt",
+        "ScrLk" => "Scr",
+        "Dance" => "TD",
+        "PgUp" => "Pg↑",
+        "PgDn" => "Pg↓",
+        "Home" => "Hm",
+        "Shift" => "⇧",
+        "RShift" => "R⇧",
+        "Ctrl" => "Ctl",
+        "RCtrl" => "RCt",
+        "AltGr" => "AG",
+        "RWin" => "RW",
+        "Vol +" => "♪+",
+        "Vol −" => "♪−",
+        "Ctrl+Num 5" => "^N5",
+        _ => return label.replace("Tap/hold ", "T/H "),
+    }
+    .into()
+}
 fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64, now: u32) {
     let l = e.layer;
     let r = e.config.map.resolve(l, k).unwrap();
@@ -221,15 +264,16 @@ fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64, now: u32) {
         .find(|l| l.key == Some(k))
         .map(|led| preview(e, *led, now))
         .unwrap_or(0);
-    let sz = (w / (0.6 * label.chars().count().max(1) as f64))
-        .clamp(9., 14.)
-        .min(h * 0.52);
-    let n = ((w - 3.) / (sz * 0.58)).max(1.) as usize;
-    let text: String = if label.starts_with("Tap/hold ") {
-        label.replace("Tap/hold ", "T/H ")
+    let legend = if w < 39. {
+        compact(&label)
     } else {
-        label.chars().take(n).collect()
+        label.replace("Tap/hold ", "T/H ")
     };
+    let sz = ((w - 2.) / (0.63 * legend.chars().count().max(1) as f64))
+        .clamp(8., 14.)
+        .min(h * 0.52);
+    let n = ((w - 1.) / (sz * 0.61)).max(1.) as usize;
+    let text: String = legend.chars().take(n).collect();
     let mut m = size(w, h);
     if e.page == Page::Keymap && e.target == Target::Key {
         let bounds = e.bounds.clone();
@@ -239,7 +283,7 @@ fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64, now: u32) {
     }
     surface()
         .modifier(m)
-        .shape(rounded(9.))
+        .shape(rounded((w * 0.23).min(9.)))
         .style(fill(bg))
         .content_alignment(Alignment::Center)
         .accessibility_label(format!(
@@ -366,10 +410,31 @@ pub fn stage(ui: Ui, width: f64) {
                 }
             });
         }
-        let span = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max) as f64;
-        let unit = (width - 48.) / span;
-        let h = unit.min(53.);
-        let gap = (unit * 0.09).min(5.);
+        if width < 790. || e.zoom != 0 {
+            wrap(move || {
+                title("View", 13., MUTED);
+                for (i, name) in ["Full", "Left", "Right"].into_iter().enumerate() {
+                    chip(name, e.zoom == i, move || {
+                        ui.with_mut(|s| {
+                            if s.zoom != i {
+                                s.zoom = i;
+                                s.bounds.lock().unwrap().fill(compost_ui::PxRect::ZERO);
+                            }
+                        })
+                    })
+                }
+            });
+        }
+        let edge = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max);
+        let (start, end) = match e.zoom {
+            1 => (0., 10.5),
+            2 => (edge - 10.5, edge),
+            _ => (0., edge),
+        };
+        let unit = (width - 40.).max(40.) / (end - start) as f64;
+        let h = unit.clamp(34., 53.);
+        let gap = (unit * 0.09).clamp(1., 5.).round();
+        let at = move |x: f32| ((x - start) as f64 * unit).round();
         column().item_spacing(Dp(gap)).children(move || {
             let mut y = 0.;
             for keys in KEYS.chunk_by(|a, b| a.y == b.y) {
@@ -379,9 +444,17 @@ pub fn stage(ui: Ui, width: f64) {
                 y = keys[0].y + 1.;
                 row().children(move || {
                     let e = ui.get();
-                    let mut x = 0.;
+                    let mut x = start;
+                    let now = if e.page == Page::Lighting {
+                        frame.get()
+                    } else {
+                        130
+                    };
                     for key in keys {
-                        let dx = (key.x - x) as f64 * unit;
+                        if key.x < start || key.x + key.width > end {
+                            continue;
+                        }
+                        let dx = at(key.x) - at(x);
                         if dx > 0.1 {
                             spacer().modifier(size(dx, 1.));
                         }
@@ -389,13 +462,9 @@ pub fn stage(ui: Ui, width: f64) {
                             ui,
                             &e,
                             key.index,
-                            key.width as f64 * unit - gap,
+                            at(key.x + key.width) - at(key.x) - gap,
                             h - gap,
-                            if e.page == Page::Lighting {
-                                frame.get()
-                            } else {
-                                130
-                            },
+                            now,
                         );
                         spacer().modifier(size(gap, 1.));
                         x = key.x + key.width;

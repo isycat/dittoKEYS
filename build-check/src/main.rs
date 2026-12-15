@@ -1,0 +1,327 @@
+//! Developer-only build matrix. The checkout and live devices are never modified.
+#![forbid(unsafe_code)]
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const TARGET: &str = "thumbv7em-none-eabihf";
+const MODES: [(&str, &str); 3] = [("native", "native"), ("via", "via"), ("both", "native,via")];
+
+fn checked(command: &mut Command) -> Result<()> {
+    let status = command.status()?;
+    if !status.success() {
+        return Err(format!("failed ({status}) {command:?}").into());
+    }
+    Ok(())
+}
+
+fn copy_source(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(format!("unexpected symlink {}", from.display()).into());
+        }
+        if kind.is_dir() {
+            if entry.file_name() != "target" {
+                copy_source(&from, &to)?
+            }
+        } else if kind.is_file() {
+            fs::copy(from, to)?;
+        }
+    }
+    Ok(())
+}
+
+fn stage(root: &Path) -> Result<PathBuf> {
+    let base = root.join("target/build-check");
+    fs::create_dir_all(&base)?;
+    let run = base.join(format!(
+        "{}-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+        std::process::id()
+    ));
+    fs::create_dir(&run)?;
+    let src = run.join("source");
+    fs::create_dir(&src)?;
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        fs::copy(root.join(file), src.join(file))?;
+    }
+    for krate in [
+        "keyboard-core",
+        "keyboard-config",
+        "is31fl3733",
+        "usb2422",
+        "samd51j18a",
+        "drop-ctrl-v1",
+        "isycat",
+        "firmware-image",
+        "configurator",
+    ] {
+        copy_source(&root.join(krate), &src.join(krate))?;
+    }
+    Ok(run)
+}
+
+fn cargo(src: &Path, target: &Path) -> Command {
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(src)
+        .args(["build", "--offline", "--locked", "--target-dir"])
+        .arg(target)
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+    command
+}
+
+fn build(src: &Path, target: &Path, features: &str, label: &str) -> Result<f64> {
+    let mut command = cargo(src, target);
+    command.args([
+        "-p",
+        "isycat",
+        "--bin",
+        "isycat",
+        "--release",
+        "--target",
+        TARGET,
+        "--no-default-features",
+        "--features",
+        features,
+    ]);
+    let start = Instant::now();
+    checked(&mut command)?;
+    let elapsed = start.elapsed().as_secs_f64();
+    println!("{features} {label} {elapsed:.3}s");
+    Ok(elapsed)
+}
+
+fn collect_via(dir: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            collect_via(&e.path(), paths)?
+        } else if e.file_name() == "via.json"
+            && e.path()
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with("isycat"))
+        {
+            paths.push(e.path())
+        }
+    }
+    Ok(())
+}
+
+fn save_definition(build_dir: &Path, out: &Path) -> Result<()> {
+    let mut paths = Vec::new();
+    collect_via(build_dir, &mut paths)?;
+    let first = fs::read(paths.first().ok_or("missing generated VIA definition")?)?;
+    if first.is_empty() {
+        return Err("empty VIA definition".into());
+    }
+    for p in paths.iter().skip(1) {
+        if fs::read(p)? != first {
+            return Err("ambiguous generated VIA definitions".into());
+        }
+    }
+    fs::write(out.join("via.json"), first)?;
+    Ok(())
+}
+
+fn export(validator: &Path, elf: &Path, out: &Path) -> Result<Vec<u8>> {
+    let bin = out.join("isycat.bin");
+    let saved = out.join("isycat.elf");
+    fs::copy(elf, &saved)?;
+    checked(Command::new(validator).arg(&saved).arg(&bin))?;
+    Ok(fs::read(bin)?)
+}
+
+fn matrix(run: &Path, cold_all: bool) -> Result<()> {
+    let src = run.join("source");
+    let tool = run.join("tools");
+    checked(&mut cargo(&src.join("firmware-image"), &tool))?;
+    let validator = tool
+        .join("debug")
+        .join(format!("firmware-image{}", env::consts::EXE_SUFFIX));
+    let path = src.join("isycat/keymap.yaml");
+    let original = fs::read_to_string(&path)?;
+    let edited = original.replacen("[F24, A,", "[F23, A,", 1);
+    if edited == original {
+        return Err("expected v12 Caps binding in staged YAML".into());
+    }
+    let mut timings =
+        String::from("mode,initial_cache,initial_s,keymap_edit_s,restore_s,binary_bytes\n");
+    for (mode, features) in MODES {
+        let out = run.join(mode);
+        fs::create_dir(&out)?;
+        let target = if cold_all {
+            out.join("cargo")
+        } else {
+            run.join("cargo")
+        };
+        let release = target.join(TARGET).join("release");
+        let elf = release.join("isycat");
+        let cache = if target.exists() { "shared" } else { "cold" };
+        let initial = build(&src, &target, features, cache)?;
+        let baseline = export(&validator, &elf, &out)?;
+        if mode != "native" {
+            save_definition(&release.join("build"), &out)?;
+        }
+
+        // Change a binding in the staged copy. An unchanged binary is a
+        // failed test, even when Cargo reports a very fast elapsed time.
+        fs::write(&path, &edited)?;
+        let edit_time = build(&src, &target, features, "keymap edit")?;
+        let edit = out.join("edit");
+        fs::create_dir(&edit)?;
+        if export(&validator, &elf, &edit)? == baseline {
+            return Err("keymap edit did not change firmware".into());
+        }
+        fs::write(&path, &original)?;
+        let restore_time = build(&src, &target, features, "restore")?;
+        let restored = out.join("restore");
+        fs::create_dir(&restored)?;
+        if export(&validator, &elf, &restored)? != baseline {
+            return Err("restored firmware did not match baseline".into());
+        }
+        timings.push_str(&format!(
+            "{mode},{cache},{initial:.3},{edit_time:.3},{restore_time:.3},{}\n",
+            baseline.len()
+        ));
+        fs::write(run.join("timings.csv"), &timings)?;
+    }
+    println!("{timings}");
+    Ok(())
+}
+
+fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
+    let built = root
+        .join("emulator/target/debug")
+        .join(format!("ctrl-emulator{}", env::consts::EXE_SUFFIX));
+    if !built.is_file() {
+        return Err("build ctrl-emulator first using emulator/README.md".into());
+    }
+    if !qmk.is_file() {
+        return Err(format!("missing v12 reference {}", qmk.display()).into());
+    }
+    // Keep an identical emulator for every scenario and leave Cargo's
+    // executable unlocked for concurrent Windows builds.
+    let cache = root.join("target/build-check");
+    fs::create_dir_all(&cache)?;
+    let snapshot = cache.join(format!(
+        "replay-{}-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+        std::process::id()
+    ));
+    fs::create_dir(&snapshot)?;
+    let exe = snapshot.join(built.file_name().unwrap());
+    fs::copy(built, &exe)?;
+    let play = |mode: &str, name: &str, compare: bool, flags: &[(&str, &str)]| -> Result<()> {
+        let mut command = Command::new(&exe);
+        command.arg(run.join(mode).join("isycat.elf"));
+        if compare {
+            command.arg(qmk);
+        }
+        // The emulator enables options by presence, including values like "0".
+        for (key, _) in env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("CTRL_")
+            {
+                command.env_remove(key);
+            }
+        }
+        command.envs(flags.iter().copied());
+        println!("Emulating {mode} {name} {flags:?}");
+        checked(&mut command)
+    };
+    for (mode, _) in MODES {
+        play(mode, "baseline", true, &[])?;
+    }
+    play(
+        "both",
+        "extended",
+        true,
+        &[("CTRL_EXTENDED", "1"), ("CTRL_PORT_TWO", "1")],
+    )?;
+    play("both", "behavior", true, &[("CTRL_BEHAVIOR", "1")])?;
+    play("both", "benchmark", true, &[("CTRL_BENCH", "1")])?;
+    play(
+        "both",
+        "traffic",
+        false,
+        &[("CTRL_BENCH", "1"), ("CTRL_TRAFFIC", "1")],
+    )?;
+    for layout in ["flash", "shared", "see"] {
+        play("native", "reboot", false, &[("CTRL_STORAGE", layout)])?;
+        play(
+            "via",
+            "reboot",
+            false,
+            &[("CTRL_STORAGE", layout), ("CTRL_VIA_SAVE", "1")],
+        )?;
+    }
+    Ok(())
+}
+
+fn run() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut cold_all = false;
+    let mut emulate = false;
+    let mut existing = None;
+    let mut qmk = root.join("../keyboard-firmware/isycat/massdrop_ctrl_isycat_v12_emdash.bin");
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str().ok_or("invalid option")? {
+            "--cold-all" => cold_all = true,
+            "--emulate" => emulate = true,
+            "--reference" => {
+                qmk = PathBuf::from(args.next().ok_or("expected v12 path")?);
+                emulate = true;
+            }
+            "--replay" => {
+                existing = Some(PathBuf::from(
+                    args.next().ok_or("expected build directory")?,
+                ));
+                emulate = true;
+            }
+            "--help" | "-h" => {
+                println!(
+                    "build-check [--cold-all] [--emulate] [--reference v12.bin] [--replay existing-run]"
+                );
+                return Ok(());
+            }
+            _ => return Err(format!("unknown option {arg:?}").into()),
+        }
+    }
+    let run = if let Some(existing) = existing {
+        if cold_all {
+            return Err("--cold-all and --replay are mutually exclusive".into());
+        }
+        existing
+    } else {
+        let run = stage(root)?;
+        println!("Staged workspace and artifacts in {}", run.display());
+        matrix(&run, cold_all)?;
+        run
+    };
+    if emulate {
+        replay(root, &run, &qmk)?;
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    if let Err(e) = run() {
+        eprintln!("build-check: {e}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
