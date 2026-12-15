@@ -29,6 +29,31 @@ pub fn usb_active() -> bool {
     }
 }
 
+pub fn usb_suspended() -> bool {
+    // SAFETY: same read-only register as usb_active.
+    unsafe {
+        (*pac::Usb::ptr())
+            .device()
+            .fsmstatus()
+            .read()
+            .fsmstate()
+            .is_suspend()
+    }
+}
+
+pub fn request_resume() {
+    // SAFETY: USB is polled on this thread. No HAL transaction is in progress.
+    // Preserve all other CTRLB bits and recheck L2 after the matrix scan.
+    if usb_suspended() {
+        unsafe {
+            (*pac::Usb::ptr())
+                .device()
+                .ctrlb()
+                .modify(|_, w| w.uprsm().set_bit())
+        }
+    }
+}
+
 pub struct Delay;
 impl DelayNs for Delay {
     fn delay_ns(&mut self, ns: u32) {

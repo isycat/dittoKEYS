@@ -8,6 +8,7 @@ mod led;
 mod matrix;
 mod peripherals;
 mod power;
+mod remote;
 mod storage;
 mod suspend;
 mod symbols;
@@ -57,6 +58,7 @@ enum Scenario {
     AltGr,
     Power,
     Suspend,
+    Remote,
     Hid,
 }
 impl Scenario {
@@ -71,6 +73,7 @@ impl Scenario {
             ("CTRL_ALTGR", Self::AltGr),
             ("CTRL_POWER", Self::Power),
             ("CTRL_SUSPEND", Self::Suspend),
+            ("CTRL_REMOTE", Self::Remote),
             ("CTRL_HID", Self::Hid),
         ] {
             if env::var_os(flag).is_some() {
@@ -94,6 +97,7 @@ impl Scenario {
             Self::AltGr => altgr::END_US,
             Self::Power => power::END_US,
             Self::Suspend => suspend::END_US,
+            Self::Remote => remote::END_US,
             Self::Hid => hid::END_US,
         }
     }
@@ -105,6 +109,7 @@ impl Scenario {
             Self::AltGr => altgr::TRACE,
             Self::Hid => hid::TRACE,
             Self::Suspend => suspend::TRACE,
+            Self::Remote => remote::TRACE,
             Self::Basic | Self::Extended => TRACE,
             Self::Bench | Self::Power => &[],
         };
@@ -142,8 +147,8 @@ impl Machine {
     fn new(qmk: bool) -> Self {
         let scenario = Scenario::selected();
         assert!(
-            !qmk || scenario != Scenario::Hid,
-            "CTRL_HID expects only the Rust ARM ELF"
+            !qmk || !matches!(scenario, Scenario::Hid | Scenario::Remote),
+            "CTRL_HID and CTRL_REMOTE expect only the Rust ARM ELF"
         );
         let traffic = env::var_os("CTRL_TRAFFIC").is_some();
         assert!(
@@ -157,7 +162,7 @@ impl Machine {
         Self {
             qmk,
             scenario,
-            usb: usb::Host::new(frame, traffic, scenario == Scenario::Hid),
+            usb: usb::Host::new(frame, traffic, scenario),
             port_two: env::var_os("CTRL_PORT_TWO").is_some(),
             rate: if qmk { 24 } else { 60 },
             stop_at: 8_000_000,
@@ -443,7 +448,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         m.port_two,
         matches!(
             m.scenario,
-            Scenario::Power | Scenario::Suspend | Scenario::Hid
+            Scenario::Power | Scenario::Suspend | Scenario::Hid | Scenario::Remote
         ),
     );
     if !qmk {
@@ -491,6 +496,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         Scenario::AltGr => altgr::verify(m),
         Scenario::Power => power::verify(m),
         Scenario::Suspend => suspend::verify(m),
+        Scenario::Remote => remote::verify(m),
         Scenario::Hid => hid::verify(m),
         Scenario::Basic | Scenario::Extended => verify_basic(m),
     }
