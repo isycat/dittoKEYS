@@ -186,6 +186,9 @@ fn export(ui: Ui) {
         });
     });
 }
+pub fn history(ui: Ui, undo: bool) {
+    edit(ui, |s| s.history(undo))
+}
 pub fn header(ui: Ui) {
     let w = current(ui);
     let dirty = w.dirty();

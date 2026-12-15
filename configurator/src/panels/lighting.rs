@@ -54,7 +54,14 @@ pub(super) fn toolbar(ui: Ui, width: f64) {
         segments(
             ["Effect", "Paint keys"],
             usize::from(e.painting),
-            move |i| ui.with_mut(|s| s.painting = i == 1),
+            move |i| {
+                ui.with_mut(|s| {
+                    s.painting = i == 1;
+                    if !s.painting {
+                        s.paint_until = None;
+                    }
+                })
+            },
         );
         segments(
             isycat::lighting::ZONES,
@@ -286,6 +293,17 @@ pub(super) fn colour_sliders(ui: Ui, which: usize, hsv: [u8; 3]) {
     }
 }
 fn paint(ui: Ui, w: f64) {
+    let deadline = ui.with(|s| s.paint_until);
+    compost_ui::launch(deadline, async move {
+        if let Some(until) = deadline {
+            compost_ui::time::sleep_until(until).await;
+            ui.with_mut(|s| {
+                if s.paint_until == deadline {
+                    s.paint_until = None
+                }
+            });
+        }
+    });
     card(w, PANEL, move || {
         let e = ui.get();
         heading("Paint keys", false);
@@ -364,8 +382,26 @@ fn paint(ui: Ui, w: f64) {
                 })
             });
             chip("Done", !e.painting, move || {
-                ui.with_mut(|s| s.painting = false)
+                ui.with_mut(|s| {
+                    s.painting = false;
+                    s.paint_until = None;
+                })
             });
+            chip(
+                if e.paint_until.is_some() {
+                    "Stop keyboard painting"
+                } else {
+                    "Paint on keyboard · 60 s"
+                },
+                e.paint_until.is_some(),
+                move || {
+                    ui.with_mut(|s| {
+                        s.paint_until = s.paint_until.is_none().then(|| {
+                            compost_ui::time::Instant::now() + std::time::Duration::from_secs(60)
+                        });
+                    })
+                },
+            );
             button("Fill", false, e.brush_colour().is_some(), move || {
                 ui.with_mut(|s| s.paint(None))
             });

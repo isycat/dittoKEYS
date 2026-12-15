@@ -5,7 +5,7 @@ For the agent building this. Terse on purpose; every line is a requirement unles
 - **DECIDED**: agreed with the owner. Do not change without asking.
 - **OPEN**: not decided. Pick what fits, say why, and keep it swappable. Do not treat examples as choices.
 
-Use the owner's running Drop CTRL v1 firmware as the authority for the existing layout. Section 6 records the verified firmware defaults. Live VIA overrides take precedence where known. Use `ctrl-diff/drop-ctrl-v1.diff` and the QMK fork `isycat/qmk_firmware` to interpret behaviour. The Rust mockup sketches crate structure. The [configurator design](../configurator-mockup/index.html) defines the desktop and web UI. Match its layout, typography, spacing, visual states, responsive behavior and interactions. Use actual device data for the key positions, assignments, counts and host state.
+Use the owner's running Drop CTRL v1 firmware as the authority for the existing layout. Section 6 records the verified firmware defaults. Live VIA overrides take precedence where known. Use `ctrl-diff/drop-ctrl-v1.diff` and the QMK fork `isycat/qmk_firmware` to interpret behaviour. The Rust mockup sketches crate structure. The [configurator design](../configurator-mockup/index.html) defines the desktop and web UI. Match its layout, typography, spacing, visual states, responsive behavior and interactions. Every value shown in the design is sample data, including the selected key, layers, mappings, example text, colours, counts, connection and lock states. Derive defaults from the firmware and board, use verified device data when connected and keep offline previews clearly identified.
 
 Work on `dev` until the owner changes branches. Use Conventional Commits.
 
