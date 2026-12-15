@@ -1,0 +1,16 @@
+[package]
+name = "samd51j18a"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Standard I2C and GPIO traits keep hardware drivers independent of the board.
+embedded-hal = "1"
+
+[target.'cfg(target_os = "none")'.dependencies]
+# Chip register access, clock setup and USB peripheral implementation.
+atsamd-hal = { version = "0.22", default-features = false, features = ["samd51j", "usb", "dma", "samd51j-rt"] }
+usb-device = "0.3"
+# Processor intrinsics and exception vectors.
+cortex-m = "0.7"
+cortex-m-rt = "0.7"

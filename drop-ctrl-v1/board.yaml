@@ -49,7 +49,7 @@ extras:
     release: 1.0.1
     manufacturer: Massdrop Inc.
     product: Massdrop Hub
-  hub_active: PA18            # plain output pin
+  hub_active: PA18            # input from the USB hub
   adc:
     vbus_5v: { pin: PB00, ain: 12 }
     con1_cc: { pin: PB02, ain: 14 }
