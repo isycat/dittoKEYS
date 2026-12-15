@@ -16,14 +16,14 @@ impl Target {
             _ => Err("unknown guest architecture".into()),
         }
     }
-    fn triple(self) -> &'static str {
+    pub(super) fn triple(self) -> &'static str {
         match self {
             Self::DesktopX86 => "x86_64-unknown-linux-gnu",
             Self::DesktopArm => "aarch64-unknown-linux-gnu",
             Self::Web => "i686-unknown-linux-gnu",
         }
     }
-    fn check_elf(self, header: &[u8; 20]) -> Result<()> {
+    pub(super) fn check_elf(self, header: &[u8; 20]) -> Result<()> {
         let (class, machine) = match self {
             Self::DesktopX86 => (2, 62),
             Self::DesktopArm => (2, 183),

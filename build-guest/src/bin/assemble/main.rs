@@ -4,6 +4,7 @@ mod image;
 #[cfg(target_os = "linux")]
 mod provision;
 mod stage;
+mod toolchain;
 use std::{env, path::Path, process::ExitCode};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -11,6 +12,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [cmd,kind,sysroot,destination] if cmd=="toolchain" => {
+            toolchain::prepare(kind,Path::new(sysroot),Path::new(destination))
+        }
         [cmd,destination] if cmd=="stage" => {
             let root=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             stage::prepare(root, Path::new(destination))
@@ -22,7 +26,7 @@ fn run() -> Result<()> {
         [cmd,kind,root,output] if cmd=="pack" => {
             image::pack(kind,Path::new(root),Path::new(output))
         }
-        _=>Err("usage: assemble stage NEW_DIRECTORY | provision KIND KIT NEW_ROOT | pack KIND PREPARED_ROOT NEW_IMAGE".into()),
+        _=>Err("usage: assemble stage NEW_DIRECTORY | toolchain KIND SYSROOT NEW_RUST | provision KIND KIT NEW_ROOT | pack KIND PREPARED_ROOT NEW_IMAGE".into()),
     }
 }
 fn main() -> ExitCode {
