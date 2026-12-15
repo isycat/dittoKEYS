@@ -208,7 +208,7 @@ pub fn range(
     max: u32,
     step: u32,
     suffix: &'static str,
-    set: impl Fn(u32) + Send + Sync + 'static,
+    set: impl Fn(u32, std::sync::Arc<()>) + Send + Sync + 'static,
 ) {
     let set = std::sync::Arc::new(set);
     row()
@@ -218,12 +218,17 @@ pub fn range(
         .children(move || {
             title(label, 14., INK);
             let set = set.clone();
+            let gesture = remember(|| std::sync::Arc::new(()));
             slider(value as f32)
                 .modifier(Modifier::new().weight(1.))
                 .value_range(min as f32..=max as f32)
                 .on_change(move |v: f32| {
-                    set(((v / step as f32).round() as u32 * step).clamp(min, max))
-                });
+                    set(
+                        ((v / step as f32).round() as u32 * step).clamp(min, max),
+                        gesture.get(),
+                    )
+                })
+                .on_change_finished(move || gesture.set(std::sync::Arc::new(())));
             title(format!("{value}{suffix}"), 13., ACCENT);
         });
 }

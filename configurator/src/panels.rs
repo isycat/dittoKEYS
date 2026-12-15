@@ -182,17 +182,29 @@ fn taps(ui: Ui, w: f64) {
                 choose(ui, Target::Dance(i), code)
             }
         });
-        range("Double tap", s.dance_ms, 100, 2550, 10, " ms", move |v| {
-            ui.with_mut(|s| s.edit(|c| c.settings.dance_ms = v))
-        });
+        range(
+            "Double tap",
+            s.dance_ms,
+            100,
+            2550,
+            10,
+            " ms",
+            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.dance_ms = v)),
+        );
         pad(ui, None);
     });
     card(w, PANEL, move || {
         heading("Tap or hold", false);
         let s = ui.with(|s| s.config.settings);
-        range("Hold after", s.hold_ms, 50, 2550, 10, " ms", move |v| {
-            ui.with_mut(|s| s.edit(|c| c.settings.hold_ms = v))
-        });
+        range(
+            "Hold after",
+            s.hold_ms,
+            50,
+            2550,
+            10,
+            " ms",
+            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.hold_ms = v)),
+        );
         toggle(
             "Hold when another key is pressed",
             s.interrupt_hold,
@@ -387,8 +399,8 @@ fn typing(ui: Ui, w: f64) {
             "Characters outside the US layout use Windows Alt codes where possible. Num Lock is restored after typing.",
             MUTED,
         );
-        range("Key delay", t.key_ms, 1, 100, 1, " ms", move |v| {
-            ui.with_mut(|s| s.edit(|c| c.timing.key_ms = v))
+        range("Key delay", t.key_ms, 1, 100, 1, " ms", move |v, id| {
+            ui.with_mut(|s| s.adjust(id, |c| c.timing.key_ms = v))
         });
         range(
             "Num Lock wait",
@@ -397,7 +409,7 @@ fn typing(ui: Ui, w: f64) {
             2500,
             10,
             " ms",
-            move |v| ui.with_mut(|s| s.edit(|c| c.timing.confirm_ms = v)),
+            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.confirm_ms = v)),
         );
         range(
             "Restore after",
@@ -406,7 +418,7 @@ fn typing(ui: Ui, w: f64) {
             5000,
             10,
             " ms",
-            move |v| ui.with_mut(|s| s.edit(|c| c.timing.restore_ms = v)),
+            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.restore_ms = v)),
         );
     });
     card(w, PANEL, move || {
@@ -584,7 +596,7 @@ fn usb(ui: Ui, w: f64) {
             100,
             1,
             " ms",
-            move |v| ui.with_mut(|s| s.edit(|c| c.settings.debounce = v)),
+            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.debounce = v)),
         );
     });
     files::firmware(ui, w);
@@ -694,8 +706,8 @@ fn effects(ui: Ui, w: f64) {
                     });
             }
         });
-        range("Speed", light.speed.into(), 0, 255, 1, "", move |v| {
-            ui.with_mut(|s| s.edit(|c| c.light.speed = v as u8))
+        range("Speed", light.speed.into(), 0, 255, 1, "", move |v, id| {
+            ui.with_mut(|s| s.adjust(id, |c| c.light.speed = v as u8))
         });
         colour_sliders(ui, 0, light.hsv);
     });
@@ -717,13 +729,13 @@ fn effects(ui: Ui, w: f64) {
         }
     });
 }
-fn set_colour(ui: Ui, which: usize, hsv: [u8; 3]) {
+fn set_colour(ui: Ui, which: usize, hsv: [u8; 3], id: std::sync::Arc<()>) {
     ui.with_mut(|s| {
         if which == 2 {
-            s.update_colour(hsv);
+            s.update_colour(hsv, id);
             s.painting = true
         } else {
-            s.edit(|c| match which {
+            s.adjust(id, |c| match which {
                 0 => c.light.hsv = hsv,
                 1 => c.light.under_hsv = hsv,
                 3 => c.light.caps = Some(hsv),
@@ -742,10 +754,10 @@ fn colour_sliders(ui: Ui, which: usize, hsv: [u8; 3]) {
         .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))))
         .shape(rounded(4.));
     for (i, label) in ["Hue", "Saturation", "Brightness"].into_iter().enumerate() {
-        range(label, hsv[i].into(), 0, 255, 1, "", move |v| {
+        range(label, hsv[i].into(), 0, 255, 1, "", move |v, id| {
             let mut next = hsv;
             next[i] = v as u8;
-            set_colour(ui, which, next);
+            set_colour(ui, which, next, id);
         });
     }
 }

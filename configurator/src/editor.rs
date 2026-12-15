@@ -57,6 +57,7 @@ pub struct Editor {
     pub config: Arc<Config>,
     pub saved: Arc<Config>,
     undo: Vec<Arc<Config>>,
+    adjusting: Option<Arc<()>>,
     redo: Vec<Arc<Config>>,
     pub key: usize,
     pub zoom: usize,
@@ -102,6 +103,7 @@ impl Default for Editor {
             saved: config.clone(),
             config,
             undo: vec![],
+            adjusting: None,
             redo: vec![],
             key: KEYS.iter().find(|k| k.id == "a").unwrap().index,
             layer: 0,
@@ -151,6 +153,7 @@ impl Editor {
         }
     }
     pub fn edit(&mut self, change: impl FnOnce(&mut Config)) {
+        self.adjusting = None;
         if self.busy {
             return;
         }
@@ -166,7 +169,31 @@ impl Editor {
             self.request_read = false;
         }
     }
+    /// Keep a slider drag live without consuming the undo history per pixel.
+    pub fn adjust(&mut self, gesture: Arc<()>, change: impl FnOnce(&mut Config)) {
+        if self.busy {
+            return;
+        }
+        if self
+            .adjusting
+            .as_ref()
+            .is_some_and(|id| Arc::ptr_eq(id, &gesture))
+        {
+            change(Arc::make_mut(&mut self.config));
+            if self.undo.last() == Some(&self.config) {
+                self.undo.pop();
+                self.adjusting = None;
+            }
+        } else {
+            let before = self.config.clone();
+            self.edit(change);
+            if self.config != before {
+                self.adjusting = Some(gesture)
+            }
+        }
+    }
     pub fn history(&mut self, undo: bool) {
+        self.adjusting = None;
         if self.busy {
             return;
         }
@@ -182,6 +209,7 @@ impl Editor {
         }
     }
     pub fn read(&mut self, c: Config, locks: u8, voltage: u16) {
+        self.adjusting = None;
         self.config = Arc::new(c);
         self.saved = self.config.clone();
         self.connected = true;
@@ -214,9 +242,9 @@ impl Editor {
             }
         });
     }
-    pub fn update_colour(&mut self, hsv: [u8; 3]) {
+    pub fn update_colour(&mut self, hsv: [u8; 3], gesture: Arc<()>) {
         if let Some(i) = self.slot {
-            self.edit(|c| {
+            self.adjust(gesture, |c| {
                 c.palette[i] = hsv;
                 for (p, &link) in c.paint.iter_mut().zip(&c.paint_slots) {
                     if usize::from(link) == i + 1 {
@@ -394,12 +422,30 @@ mod tests {
         e.brush = Some([0, 2, 4]);
         e.paint(Some(25));
         e.slot = Some(0);
-        e.update_colour([3, 5, 7]);
+        e.update_colour([3, 5, 7], Arc::new(()));
         assert_eq!(e.config.paint_slots[25], 0);
         assert_eq!(e.config.paint[25], Some([0, 2, 4]));
         assert_eq!(e.config.paint[26], Some([3, 5, 7]));
         e.history(true);
         assert_eq!(e.config.paint[26], Some(isycat::PALETTE[0]));
+    }
+    #[test]
+    fn slider_drag_is_a_single_edit() {
+        let mut e = Editor::default();
+        let id = Arc::new(());
+        for value in 0..=255 {
+            e.adjust(id.clone(), |c| c.light.hsv[0] = value);
+        }
+        assert_eq!(e.undo.len(), 1);
+        e.history(true);
+        assert!(!e.changed());
+        e.history(false);
+        assert_eq!(e.config.light.hsv[0], 255);
+        let id = Arc::new(());
+        for value in [128, 255] {
+            e.adjust(id.clone(), |c| c.light.hsv[0] = value);
+        }
+        assert_eq!(e.undo.len(), 1);
     }
     #[test]
     fn edit_history_and_branch() {
