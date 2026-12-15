@@ -77,3 +77,4 @@ mod tests {
 pub use keyboard_core::Binding;
 #[cfg(feature = "via")]
 pub const VIA_DEFINITION: &str = include_str!(concat!(env!("OUT_DIR"), "/via.json"));
+include!(concat!(env!("OUT_DIR"), "/settings.rs"));
