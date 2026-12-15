@@ -80,6 +80,23 @@ pub fn layer(name: &'static str) -> &'static str {
         other => other,
     }
 }
+const MODS: [&str; 8] = [
+    "Ctrl",
+    "Shift",
+    "Alt",
+    "Win",
+    "Right Ctrl",
+    "Right Shift",
+    "AltGr",
+    "Right Win",
+];
+fn mod_names(mask: u8) -> String {
+    MODS.into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| (mask & (1 << i) != 0).then_some(name))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
 use isycat::lighting::{Hit, Led};
 
 pub fn rgb([r, g, b]: [u8; 3]) -> u32 {
@@ -339,6 +356,15 @@ pub fn stage(ui: Ui, width: f64) {
                     }
                 }
             });
+            let mask = e.config.map.layers[l].fallback_mods;
+            wrap(move || {
+                title("Add when inheriting", 13., MUTED);
+                for (i, name) in MODS.into_iter().enumerate() {
+                    chip(name, mask & (1 << i) != 0, move || {
+                        ui.with_mut(|s| s.edit(|c| c.map.layers[l].fallback_mods ^= 1 << i))
+                    });
+                }
+            });
         }
         let span = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max) as f64;
         let unit = (width - 48.) / span;
@@ -536,7 +562,7 @@ fn detail(ui: Ui, width: f64) {
                     "From {}{}",
                     layer(c.map.layers[r.source].name),
                     if r.mods != 0 {
-                        format!(" with modifiers 0x{:02X}", r.mods)
+                        format!(" with {}", mod_names(r.mods))
                     } else {
                         String::new()
                     }

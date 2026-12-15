@@ -275,6 +275,19 @@ mod tests {
         }
     }
     #[test]
+    fn refuses_writes_to_other_layouts() {
+        struct Mismatch;
+        impl Transport for Mismatch {
+            async fn exchange(&mut self, p: Packet) -> Result<Packet> {
+                assert_eq!(p[0], 0xd0);
+                let mut reply = Sim::default().exchange(p).await?;
+                reply[20] ^= 1;
+                Ok(reply)
+            }
+        }
+        assert!(pollster::block_on(transfer(&mut Mismatch, Some(Config::default()))).is_err());
+    }
+    #[test]
     fn read_apply_verify() {
         let mut link = Sim::default();
         let (mut c, locks, mv) = pollster::block_on(transfer(&mut link, None)).unwrap();

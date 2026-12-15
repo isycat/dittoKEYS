@@ -23,7 +23,7 @@ pub fn show(ui: Ui, page: Page, width: f64) {
         Page::Lighting => pair(effects, colours),
         Page::Game => pair(game, game_light),
         Page::Device => pair(device, usb),
-        #[cfg(not(target_family="wasm"))]
+        #[cfg(not(target_family = "wasm"))]
         Page::Ide => card(width, PANEL, || {
             heading("Firmware IDE", false);
             note(
@@ -370,9 +370,19 @@ fn typing(ui: Ui, w: f64) {
     });
     card(w, PANEL, move || {
         heading("AltGr", false);
-        note(
-            "Hold Right Alt to use the AltGr layer. Inherited keys keep Right Alt held.",
-            MUTED,
+        let e = ui.get();
+        let assigned = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
+        toggle(
+            "Hold Right Alt on inherited keys",
+            e.config.map.layers[1].fallback_mods & 64 != 0,
+            move |v| {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        let mask = &mut c.map.layers[1].fallback_mods;
+                        if v { *mask |= 64 } else { *mask &= !64 }
+                    })
+                })
+            },
         );
         wrap(move || {
             chip("Edit AltGr layer", false, move || {
@@ -381,13 +391,17 @@ fn typing(ui: Ui, w: f64) {
                     s.navigate(Page::Keymap)
                 })
             });
-            chip("Assign AltGr key", false, move || {
-                ui.with_mut(|s| {
-                    s.layer = 0;
-                    s.assign(0x5221);
-                    s.navigate(Page::Keymap)
-                })
-            });
+            chip(
+                format!("Assign AltGr to {assigned} on Base"),
+                false,
+                move || {
+                    ui.with_mut(|s| {
+                        s.layer = 0;
+                        s.assign(0x5221);
+                        s.navigate(Page::Keymap)
+                    })
+                },
+            );
         });
     });
 }
@@ -465,6 +479,7 @@ fn usb(ui: Ui, w: f64) {
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.debounce = v)),
         );
     });
+    files::firmware(ui, w);
 }
 fn device(ui: Ui, w: f64) {
     card(w, PANEL, move || {
@@ -487,7 +502,7 @@ fn device(ui: Ui, w: f64) {
                 .to_uppercase(),
             TEAL,
         );
-        if e.connected && e.voltage>0 {
+        if e.connected && e.voltage > 0 {
             title(format!("VBUS   {} mV", e.voltage), 16., INK)
         }
         note(
@@ -495,6 +510,7 @@ fn device(ui: Ui, w: f64) {
             MUTED,
         );
     });
+    files::profile(ui, w);
 }
 
 fn effects(ui: Ui, w: f64) {
@@ -584,7 +600,10 @@ fn set_colour(ui: Ui, which: usize, hsv: [u8; 3]) {
                 0 => c.light.hsv = hsv,
                 1 => c.light.under_hsv = hsv,
                 3 => c.light.caps = Some(hsv),
-                4 => c.light.scroll = Some(hsv),
+                4 => {
+                    c.scroll_hsv = hsv;
+                    c.light.scroll = Some(hsv)
+                }
                 _ => c.light.game = Some(hsv),
             })
         }
@@ -692,7 +711,7 @@ fn colours(ui: Ui, w: f64) {
                         if which == 3 {
                             c.light.caps = v.then_some([0, 0, 255])
                         } else {
-                            c.light.scroll = v.then_some([0, 255, 255])
+                            c.light.scroll = v.then_some(c.scroll_hsv)
                         }
                     })
                 })

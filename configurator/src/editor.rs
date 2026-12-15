@@ -39,11 +39,12 @@ pub enum Page {
     Lighting,
     Game,
     Device,
-    #[cfg(not(target_family="wasm"))]
+    #[cfg(not(target_family = "wasm"))]
     Ide,
 }
 #[derive(Clone)]
 pub struct Editor {
+    pub files: crate::files::Files,
     pub bounds: Arc<std::sync::Mutex<[compost_ui::PxRect; isycat::ROWS * isycat::COLS]>>,
     pub drop_target: Option<usize>,
     pub drag: Option<(compost_ui::PointerId, compost_ui::PxPosition)>,
@@ -61,7 +62,7 @@ pub struct Editor {
     pub status: String,
     pub busy: bool,
     pub connected: bool,
-    pub link:Option<crate::connection::Link>,
+    pub link: Option<crate::connection::Link>,
     pub locks: u8,
     pub voltage: u16,
     pub text_slot: usize,
@@ -82,6 +83,7 @@ impl Default for Editor {
     fn default() -> Self {
         let config = Arc::new(Config::default());
         Self {
+            files: Default::default(),
             bounds: Arc::new(std::sync::Mutex::new(
                 [compost_ui::PxRect::ZERO; isycat::ROWS * isycat::COLS],
             )),
@@ -101,7 +103,7 @@ impl Default for Editor {
             status: String::new(),
             busy: false,
             connected: false,
-            link:None,
+            link: None,
             locks: 0,
             voltage: 0,
             text_slot: 0,
