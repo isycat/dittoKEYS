@@ -290,3 +290,45 @@ pub fn settings(board: &str, features: &str) {
     )
     .unwrap();
 }
+
+pub fn hardware(source: &str) {
+    let b = parse(source);
+    let m = &b["matrix"];
+    let pins = |key: &str| {
+        m[key]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let pin = string(p).to_ascii_lowercase();
+                assert!(
+                    pin.len() == 4
+                        && (pin.starts_with("pa") || pin.starts_with("pb"))
+                        && pin[2..].parse::<u8>().unwrap() < 32
+                );
+                format!("DynPin::from($p.{pin})")
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let out = format!(
+        "macro_rules! matrix {{($p:ident)=>{{Matrix{{rows:[{}],columns:[{}],settle_us:{}}}}}}}
+ pub const VID:u16={};pub const PID:u16={};pub const MAKER:&str={:?};pub const PRODUCT:&str={:?};",
+        pins("strobe"),
+        pins("read"),
+        string(&m["settle"])
+            .strip_suffix("us")
+            .unwrap()
+            .parse::<u32>()
+            .unwrap(),
+        index(&b["usb"]["vid"]),
+        index(&b["usb"]["pid"]),
+        string(&b["usb"]["manufacturer"]),
+        string(&b["usb"]["product"])
+    );
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("hardware.rs"),
+        out,
+    )
+    .unwrap();
+}

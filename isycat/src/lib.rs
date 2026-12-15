@@ -78,3 +78,27 @@ pub use keyboard_core::Binding;
 #[cfg(feature = "via")]
 pub const VIA_DEFINITION: &str = include_str!(concat!(env!("OUT_DIR"), "/via.json"));
 include!(concat!(env!("OUT_DIR"), "/settings.rs"));
+
+pub fn handle(map: &mut Map, p: &mut [u8; 32]) {
+    #[cfg(feature = "native")]
+    if p[0] == 0xd1 {
+        let start = u16::from_be_bytes([p[2], p[3]]) as usize;
+        let section = descriptor(p[1]).and_then(|s| s.as_bytes().get(start..));
+        p[4..].fill(0);
+        if let Some(data) = section {
+            let n = data.len().min(27);
+            p[4] = n as u8;
+            p[5..5 + n].copy_from_slice(&data[..n]);
+        } else {
+            p[4] = 255
+        }
+        return;
+    }
+    #[cfg(feature = "via")]
+    via(map, p);
+    #[cfg(not(feature = "via"))]
+    {
+        let _ = map;
+        p[0] = 255;
+    }
+}

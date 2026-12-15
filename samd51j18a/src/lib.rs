@@ -90,3 +90,6 @@ impl<
         Ok(result)
     }
 }
+#[cfg(target_os = "none")]
+pub mod hid;
+pub use embedded_hal;
