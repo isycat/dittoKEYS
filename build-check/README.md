@@ -10,6 +10,8 @@ Each run gets a new directory under `target/build-check`. The console prints its
 
 `timings.csv` records wall time for Cargo release builds. The first build uses a fresh target directory. The remaining two modes reuse compiled dependencies. Pass `-- --cold-all` to give each mode its own fresh target directory. These times exclude workspace staging, image validation and emulation. They include Cargo startup, build scripts, compilation and linking.
 
+The Windows CI job checks the CSV with `--check-times timings.csv 60 10`. The initial development limits are 60 seconds for an empty Cargo target directory and 10 seconds for each shared-cache build, YAML edit, Rust edit and restore. This check covers stock host Cargo. Separate VM measurements are required for the end-user build budget.
+
 The warm checks first change Caps from F24 to F23 in the staged keymap. The next build changes only the Rust game mode code to substitute F2 instead of F1. Both edits must change the application binary. A final build restores both files and requires a byte-for-byte match with the original application. The `edit`, `rust-edit` and `restore` directories contain those separate outputs. The original checkout stays unchanged.
 
 ## Bundle the verified firmware
@@ -28,6 +30,10 @@ The desktop executable and the browser package in `target/web` include native, V
 ## Optional ARM replay
 
 The runner starts up to six independent emulator processes. Each trace uses the same executable snapshot. The printed replay directory contains one numbered log per scenario. The runner finishes the remaining comparisons if one fails and returns a failing exit code at the end.
+
+The paired benchmark sweeps USB poll offsets of 0, 250, 500 and 750 µs. At each offset it checks for identical reports, comparable LED traffic on both drivers, lower median and p99 scan instruction counts, and lower median and p95 modeled host latency on both press and release. A separate Rust-only trace adds sustained raw HID traffic.
+
+The three first-boot checks populate the in-memory image with a C binding on the physical A key. The host reads it through the selected protocol, changes it to B, and checks for B again after a simulated cold boot with the same application and retained storage. No test writes to hardware or modifies the input image.
 
 ### Measured CTRL run at 78b6071
 

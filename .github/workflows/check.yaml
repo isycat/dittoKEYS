@@ -44,6 +44,9 @@ jobs:
           $runs = @(Get-ChildItem -Path target/build-check/*/timings.csv -File)
           if ($runs.Count -ne 1) { throw "Expected one build-check result" }
           $run = $runs[0]
+          cargo run --locked --offline --manifest-path build-check/Cargo.toml -- --check-times $run.FullName 60 10
+          if ($LASTEXITCODE -ne 0) { throw "Firmware build time budget exceeded" }
+          Get-Content -LiteralPath $run.FullName | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
           if (((Import-Csv -LiteralPath $run.FullName).mode -join ',') -ne 'native,via,both') {
             throw "Incomplete firmware build"
           }
