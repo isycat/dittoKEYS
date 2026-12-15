@@ -1,9 +1,6 @@
 use super::*;
 use crate::editor::LayerMenu;
-use compost_components::{
-    modifier::{Brush, ModifierExt as _},
-    shape_def::{RoundedCorner, Shape},
-};
+use compost_components::modifier::Brush;
 use compost_ui::{DrawModifierContent, DrawModifierContext, DrawModifierNode};
 use std::sync::Arc;
 const PERSONAL: u32 = 0x9d8ff0;
@@ -152,11 +149,11 @@ impl PointerInputModifierNode for Stroke {
             let hit = match event.content {
                 Event::Pressed(PressKeyEventType::Left | PressKeyEventType::Right) => {
                     gesture.set(Some(Arc::new(())));
-                    ui.with_mut(|s| s.drag = (!erase).then_some((event.pointer_id, pos)));
+                    ui.with(|s| s.set_drag((!erase).then_some((event.pointer_id, pos))));
                     Some(key)
                 }
                 Event::Moved(_)
-                    if ui.with(|s| s.drag.is_some_and(|(id, _)| id == event.pointer_id)) =>
+                    if ui.with(|s| s.drag().is_some_and(|(id, _)| id == event.pointer_id)) =>
                 {
                     ui.with(|s| {
                         s.bounds
@@ -169,7 +166,7 @@ impl PointerInputModifierNode for Stroke {
                 }
                 Event::Released(_) | Event::Cancelled(_) => {
                     gesture.set(None);
-                    ui.with_mut(|s| s.drag = None);
+                    ui.with(|s| s.set_drag(None));
                     None
                 }
                 _ => continue,
@@ -457,71 +454,64 @@ fn selector(ui: Ui, menu: LayerMenu, label: &str, value: String) {
 fn tabs(ui: Ui) {
     let e = ui.get();
     let l = e.layer;
-    let group = move || {
-        flow_row()
-            .item_spacing(Dp(2.))
-            .line_spacing(Dp(4.))
-            .children(move || {
-                let e = ui.get();
-                for (i, item) in e.config.map.layers.iter().enumerate() {
-                    let label = layer(item.name);
-                    let count = KEYS
-                        .iter()
-                        .filter(|k| e.config.map.keys[i][k.index].code != 1)
-                        .count();
-                    let active = l == i;
-                    let c = |end: bool| {
-                        RoundedCorner::relative(0., Dp(if active || end { 20. } else { 8. }), 2.)
-                    };
-                    surface()
-                        .shape(Shape::RoundedRectangle {
-                            top_left: c(i == 0),
-                            bottom_left: c(i == 0),
-                            top_right: c(i == 4),
-                            bottom_right: c(i == 4),
-                        })
-                        .modifier(Modifier::new().height(Dp(40.)))
-                        .style(fill(if active { ACCENT } else { CHIP }))
-                        .content_alignment(Alignment::Center)
-                        .accessibility_label(label)
-                        .on_click(move || {
-                            ui.with_mut(|s| {
-                                s.layer = i;
-                                s.layer_menu = None
-                            })
-                        })
-                        .child(move || {
-                            row()
-                                .modifier(
-                                    Modifier::new().padding_symmetric(
-                                        Dp(if i == 0 { 20. } else { 16. }),
-                                        Dp(0.),
-                                    ),
-                                )
-                                .cross_axis_alignment(CrossAxisAlignment::Center)
-                                .item_spacing(Dp(6.))
-                                .children(move || {
-                                    weighted(label, 14., if active { DARK } else { INK }, 600);
-                                    if i > 0 {
-                                        weighted(
-                                            if count == 0 {
-                                                "empty".into()
-                                            } else {
-                                                count.to_string()
-                                            },
-                                            12.,
-                                            if active { 0x53498a } else { MUTED },
-                                            500,
-                                        )
-                                    }
-                                })
-                        });
-                }
-            })
-    };
-    group();
+    row().item_spacing(Dp(2.)).children(move || {
+        let e = ui.get();
+        for (i, item) in e.config.map.layers.iter().enumerate() {
+            let label = layer(item.name);
+            let count = KEYS
+                .iter()
+                .filter(|k| e.config.map.keys[i][k.index].code != 1)
+                .count();
+            let active = l == i;
+            let interaction = remember(compost_foundation::modifier::InteractionState::new);
+            let last = i + 1 == e.config.map.layers.len();
+            let button = motion::segmented(
+                Modifier::new().height(Dp(40.)),
+                active,
+                interaction,
+                ACCENT,
+                CHIP,
+                i == 0,
+                last,
+            )
+            .clickable(compost_foundation::modifier::ClickableArgs {
+                label: Some(label.into()),
+                interaction_state: Some(interaction),
+                on_click: (move || {
+                    ui.with_mut(|s| {
+                        s.layer = i;
+                        s.layer_menu = None
+                    })
+                })
+                .into(),
+                ..Default::default()
+            });
+            row()
+                .modifier(button.padding_symmetric(Dp(if i == 0 { 20. } else { 16. }), Dp(0.)))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .item_spacing(Dp(6.))
+                .children(move || {
+                    weighted(label, 14., if active { DARK } else { INK }, 600);
+                    if i > 0 {
+                        weighted(
+                            if count == 0 {
+                                "empty".into()
+                            } else {
+                                count.to_string()
+                            },
+                            12.,
+                            if active { 0x53498a } else { MUTED },
+                            500,
+                        )
+                    }
+                });
+        }
+    });
+}
+fn layer_settings(ui: Ui) {
+    let e = ui.get();
+    let l = e.layer;
     if l != 0 {
-        spacer().modifier(size(1., 8.));
         wrap(move || {
             let e = ui.get();
             let map = &e.config.map;
@@ -719,28 +709,28 @@ fn stage_content(ui: Ui, inner: f64) {
         },
     );
 
-    if e.page == Page::Keymap {
-        tabs(ui)
-    } else {
-        match e.page {
-            Page::Game => info(
-                format!(
-                    "Game mode is {}.",
-                    if e.game_active() { "on" } else { "off" }
-                ),
-                14.,
-                MUTED,
+    // A single, non-wrapping control row gives every page the same board origin.
+    let toolbar_scroll = compost_ui::key(e.page as usize, || remember(ScrollableController::new));
+    row()
+        .modifier(size(inner, 44.).horizontal_scroll(toolbar_scroll))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .item_spacing(Dp(6.))
+        .children(move || match e.page {
+            Page::Keymap => tabs(ui),
+            Page::Game => badge(
+                if e.game_active() {
+                    "Game mode on"
+                } else {
+                    "Game mode off"
+                },
+                CHIP,
+                INK,
             ),
-            Page::Typing => info(
-                "Where your texts are on the AltGr layer. Click a key to set it in Keymap. Texts work on any layer, like any other action.",
-                13.,
-                MUTED,
-            ),
+            Page::Typing => badge("AltGr", ACCENT_BG, ACCENT),
             Page::Behaviour | Page::Lighting => panels::toolbar(ui, e.page, inner),
             _ => {}
-        }
-        spacer().modifier(size(1., 16.));
-    }
+        });
+    spacer().modifier(size(1., 6.));
     let edge = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max);
     let board = (inner - 8.).clamp(600., 1180.);
     let view = inner.max(board + 8.);
@@ -807,6 +797,9 @@ fn stage_content(ui: Ui, inner: f64) {
             }
         });
     spacer().modifier(size(1., 14.));
+    if ui.with(|s| s.page == Page::Keymap && s.layer != 0) {
+        layer_settings(ui);
+    }
     legend(ui);
     spacer().modifier(size(1., 4.));
 }

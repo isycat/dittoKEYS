@@ -3,7 +3,7 @@ use std::sync::Arc;
 /// Respect the system setting for the continuous LED preview. The preview
 /// switch can override the initial choice without changing board settings.
 #[cfg(target_family = "wasm")]
-fn motion_enabled() -> bool {
+pub(crate) fn motion_enabled() -> bool {
     use wasm_bindgen::JsCast;
     fn reduced() -> Option<bool> {
         let w = web_sys::window()?;
@@ -21,7 +21,7 @@ fn motion_enabled() -> bool {
     !reduced().unwrap_or(false)
 }
 #[cfg(windows)]
-fn motion_enabled() -> bool {
+pub(crate) fn motion_enabled() -> bool {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn SystemParametersInfoW(action: u32, param: u32, value: *mut i32, flags: u32) -> i32;
@@ -34,7 +34,7 @@ fn motion_enabled() -> bool {
     }
 }
 #[cfg(not(any(windows, target_family = "wasm")))]
-fn motion_enabled() -> bool {
+pub(crate) fn motion_enabled() -> bool {
     true
 }
 
@@ -90,6 +90,8 @@ pub enum LayerMenu {
     Parent,
     Modifiers,
 }
+type PointerStart = Option<(compost_ui::PointerId, compost_ui::PxPosition)>;
+
 #[derive(Clone)]
 pub struct Editor {
     pub device: Option<Arc<crate::descriptor::Device>>,
@@ -97,7 +99,9 @@ pub struct Editor {
     pub files: crate::files::Files,
     pub bounds: Arc<std::sync::Mutex<[compost_ui::PxRect; isycat::ROWS * isycat::COLS]>>,
     pub drop_target: Option<usize>,
-    pub drag: Option<(compost_ui::PointerId, compost_ui::PxPosition)>,
+    // Pointer bookkeeping has no visual state. Pressing a key must not
+    // rebuild the entire editor before the click or drag is recognized.
+    drag: Arc<std::sync::Mutex<PointerStart>>,
     pub config: Arc<Config>,
     pub saved: Arc<Config>,
     undo: Vec<Arc<Config>>,
@@ -154,7 +158,7 @@ impl Default for Editor {
                 [compost_ui::PxRect::ZERO; isycat::ROWS * isycat::COLS],
             )),
             drop_target: None,
-            drag: None,
+            drag: Default::default(),
             saved: config.clone(),
             config,
             undo: vec![],
@@ -343,8 +347,14 @@ impl Editor {
             }
         });
     }
+    pub fn drag(&self) -> PointerStart {
+        *self.drag.lock().unwrap()
+    }
+    pub fn set_drag(&self, start: PointerStart) {
+        *self.drag.lock().unwrap() = start;
+    }
     pub fn navigate(&mut self, page: Page) {
-        self.drag = None;
+        self.set_drag(None);
         self.drop_target = None;
         self.page = page;
         self.layer_menu = None;

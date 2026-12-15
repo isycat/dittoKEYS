@@ -18,26 +18,33 @@ fn segments<const N: usize>(
         .style(fill(WELL))
         .child(move || {
             let set = set.clone();
-            flow_row()
+            row()
                 .modifier(Modifier::new().padding_all(Dp(4.)))
                 .item_spacing(Dp(2.))
-                .line_spacing(Dp(4.))
                 .children(move || {
                     for (i, label) in labels.into_iter().enumerate() {
                         let active = i == selected;
                         let set = set.clone();
-                        surface()
-                            .shape(rounded(18.))
-                            .style(fill(if active { ACCENT } else { WELL }))
-                            .accessibility_label(label)
-                            .on_click(move || set(i))
-                            .child(move || {
-                                row()
-                                    .modifier(Modifier::new().padding_symmetric(Dp(12.), Dp(8.)))
-                                    .children(move || {
-                                        title(label, 14., if active { DARK } else { MUTED })
-                                    });
-                            });
+                        let interaction =
+                            remember(compost_foundation::modifier::InteractionState::new);
+                        let button = motion::indicator(
+                            Modifier::new().height(Dp(34.)),
+                            active,
+                            interaction,
+                            ACCENT,
+                            WELL,
+                            17.,
+                        )
+                        .clickable(ClickableArgs {
+                            label: Some(label.into()),
+                            interaction_state: Some(interaction),
+                            on_click: (move || set(i)).into(),
+                            ..Default::default()
+                        });
+                        row()
+                            .modifier(button.padding_symmetric(Dp(12.), Dp(0.)))
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children(move || title(label, 14., if active { DARK } else { MUTED }));
                     }
                 });
         });
@@ -45,7 +52,7 @@ fn segments<const N: usize>(
 
 pub fn toolbar(ui: Ui, page: Page, width: f64) {
     match page {
-        Page::Behaviour => behaviour::toolbar(ui, width),
+        Page::Behaviour => behaviour::toolbar(ui),
         Page::Lighting => lighting::toolbar(ui, width),
         _ => (),
     }

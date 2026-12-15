@@ -102,17 +102,12 @@ fn result(e: &Editor, caption: &'static str, mods: u8, key: u16, output: bool) {
                 });
         });
 }
-pub(super) fn toolbar(ui: Ui, width: f64) {
-    wrap(move || {
-        segments(
-            ["Navigation remaps", "Pause tap dance", "Tap/Hold keys"],
-            ui.with(|s| s.behaviour as usize),
-            move |i| ui.with_mut(|s| s.behaviour = i as u8),
-        );
-        if width > 890. {
-            note("Keys using this behaviour light up on the board.", MUTED);
-        }
-    });
+pub(super) fn toolbar(ui: Ui) {
+    segments(
+        ["Navigation remaps", "Pause tap dance", "Tap/Hold keys"],
+        ui.with(|s| s.behaviour as usize),
+        move |i| ui.with_mut(|s| s.behaviour = i as u8),
+    );
 }
 
 pub(super) fn remaps(ui: Ui, w: f64) {

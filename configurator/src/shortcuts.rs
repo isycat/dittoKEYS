@@ -132,7 +132,7 @@ pub fn install(ui: Ui) {
                         .is_some_and(|until| compost_ui::time::Instant::now() < until)))
                 && !s.busy
                 && !s.request_read
-                && s.drag.is_none()
+                && s.drag().is_none()
         }) {
             return false;
         }

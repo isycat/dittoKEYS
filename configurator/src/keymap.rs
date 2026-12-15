@@ -1,4 +1,5 @@
 use super::*;
+use compost_components::modifier::ModifierExt as _;
 mod stage;
 pub use stage::stage;
 
@@ -22,13 +23,13 @@ impl PointerInputModifierNode for Drag {
             };
             let ui = self.0;
             if matches!(event.content, Event::Pressed(PressKeyEventType::Left)) {
-                ui.with_mut(|s| {
-                    s.drag = Some((id, pos));
-                    s.drop_target = None;
-                });
+                ui.with(|s| s.set_drag(Some((id, pos))));
+                if ui.with(|s| s.drop_target.is_some()) {
+                    ui.with_mut(|s| s.drop_target = None);
+                }
                 continue;
             }
-            let Some((pointer, start)) = ui.with(|s| s.drag) else {
+            let Some((pointer, start)) = ui.with(|s| s.drag()) else {
                 continue;
             };
             if id != pointer {
@@ -56,8 +57,11 @@ impl PointerInputModifierNode for Drag {
                 }
                 Event::Released(PressKeyEventType::Left) | Event::Cancelled(_) => {
                     let drop = moved && matches!(event.content, Event::Released(_));
+                    ui.with(|s| s.set_drag(None));
+                    if !drop && ui.with(|s| s.drop_target.is_none()) {
+                        continue;
+                    }
                     ui.with_mut(|s| {
-                        s.drag = None;
                         s.drop_target = None;
                         if drop && let Some(k) = dest {
                             s.key = k;
@@ -516,27 +520,20 @@ fn tile(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
     };
     let text = shorten(&text, width - 18., 15.);
     let caption = shorten(&caption, width - 18., 11.5);
-    surface()
-        .modifier(m)
-        .shape(rounded(16.))
-        .style(fill(bg))
-        .enabled(enabled)
-        .accessibility_label(format!("Assign {label}"))
-        .on_click(move || ui.with_mut(|s| s.assign(code)))
-        .child(move || {
-            let text = text.clone();
-            let caption = caption.clone();
-            column()
-                .modifier(
-                    Modifier::new()
-                        .fill_max_width()
-                        .padding_symmetric(Dp(10.), Dp(8.)),
-                )
-                .item_spacing(Dp(8.))
-                .children(move || {
-                    weighted(text.clone(), 15., if enabled { INK } else { MUTED }, 700);
-                    weighted(caption.clone(), 11.5, MUTED, 400)
-                });
+    let m = m.background_with_shape(color(bg), rounded(16.)).clickable(
+        compost_foundation::modifier::ClickableArgs {
+            enabled,
+            label: Some(format!("Assign {label}")),
+            on_click: (move || ui.with_mut(|s| s.assign(code))).into(),
+            ..Default::default()
+        },
+    );
+    column()
+        .modifier(m.padding_symmetric(Dp(10.), Dp(8.)))
+        .item_spacing(Dp(8.))
+        .children(move || {
+            weighted(&text, 15., if enabled { INK } else { MUTED }, 700);
+            weighted(&caption, 11.5, MUTED, 400)
         });
 }
 fn picker(ui: Ui, width: f64) {
