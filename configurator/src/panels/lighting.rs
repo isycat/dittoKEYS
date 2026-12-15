@@ -193,18 +193,7 @@ pub(super) fn effects(ui: Ui, w: f64) {
             if matches!(light.effect, 8 | 9) {
                 note("Click the keyboard above to see this effect react.", MUTED);
             }
-            range(
-                format!(
-                    "Brightness  {}%",
-                    (u32::from(light.hsv[2]) * 100 + 127) / 255
-                ),
-                light.hsv[2].into(),
-                0,
-                255,
-                1,
-                "",
-                move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.light.hsv[2] = v as u8)),
-            );
+            colour_selector(ui, 0, light.hsv);
             range("Speed", light.speed.into(), 0, 255, 1, "", move |v, id| {
                 ui.with_mut(|s| s.adjust(id, |c| c.light.speed = v as u8))
             });
@@ -217,7 +206,6 @@ pub(super) fn effects(ui: Ui, w: f64) {
                 " fps",
                 move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.fps = v as u8)),
             );
-            colour_sliders(ui, 0, light.hsv);
             chip("Reset effect", false, move || {
                 ui.with_mut(|s| {
                     let d = &s.info().defaults;
@@ -247,7 +235,7 @@ pub(super) fn effects(ui: Ui, w: f64) {
             }
         });
         if (1..=3).contains(&l.under) {
-            colour_sliders(ui, 1, l.under_hsv);
+            colour_selector(ui, 1, l.under_hsv);
         }
         note(
             format!(
@@ -290,72 +278,9 @@ pub(super) fn set_colour(ui: Ui, which: usize, hsv: [u8; 3], id: std::sync::Arc<
         }
     });
 }
-pub(super) fn colour_sliders(ui: Ui, which: usize, hsv: [u8; 3]) {
-    if which == 1 && ui.with(|s| s.config.light.under == 3) {
-        range("Brightness", hsv[2].into(), 0, 255, 1, "", move |v, id| {
-            set_colour(ui, which, [hsv[0], hsv[1], v as u8], id)
-        });
-        return;
-    }
-    row()
-        .modifier(Modifier::new().fill_max_width())
-        .item_spacing(Dp(10.))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || {
-            surface()
-                .modifier(size(28., 28.))
-                .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))))
-                .shape(rounded(12.));
-            boxed()
-                .modifier(Modifier::new().weight(1.))
-                .alignment(Alignment::Center)
-                .children(move || {
-                    let stops = [
-                        0xff4040, 0xffe93d, 0x3bef64, 0x32e5ef, 0x4545ff, 0xfb3be4, 0xff4040,
-                    ];
-                    let gradient = Brush::linear_gradient(
-                        [0., 0.],
-                        [f32::INFINITY, 0.],
-                        stops
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, rgb)| (i as f32 / 6., color(rgb))),
-                    );
-                    spacer().modifier(
-                        Modifier::new()
-                            .fill_max_width()
-                            .height(Dp(14.))
-                            .clip_shape(rounded(7.))
-                            .background(gradient),
-                    );
-                    let gesture = remember(|| std::sync::Arc::new(()));
-                    compost_components::md3::slider::slider(hsv[0] as f32)
-                        .modifier(Modifier::new().fill_max_width())
-                        .value_range(0.0..=255.)
-                        .accessibility_label("Hue")
-                        .active_track_color(Color::TRANSPARENT)
-                        .inactive_track_color(Color::TRANSPARENT)
-                        .thumb_color(color(INK))
-                        .show_stop_indicator(false)
-                        .on_change(move |v: f32| {
-                            set_colour(ui, which, [v.round() as u8, hsv[1], hsv[2]], gesture.get())
-                        })
-                        .on_change_finished(move || gesture.set(std::sync::Arc::new(())));
-                });
-            title(hsv[0].to_string(), 13., ACCENT);
-        });
-    for (i, label) in [(1, "Saturation"), (2, "Brightness")] {
-        // The effect and game modes have separate brightness controls.
-        if matches!(which, 0 | 5) && i == 2 {
-            continue;
-        }
-        range(label, hsv[i].into(), 0, 255, 1, "", move |v, id| {
-            let mut next = hsv;
-            next[i] = v as u8;
-            set_colour(ui, which, next, id);
-        });
-    }
-}
+mod colour;
+pub(super) use colour::colour_selector;
+
 fn paint(ui: Ui, w: f64) {
     let deadline = ui.with(|s| s.paint_until);
     compost_ui::launch(deadline, async move {
@@ -487,7 +412,7 @@ fn paint(ui: Ui, w: f64) {
             );
         }
         if let Some(hsv) = e.brush_colour() {
-            colour_sliders(ui, 2, hsv)
+            colour_selector(ui, 2, hsv)
         }
         toggle(
             &e.info().defaults.paint_label,
@@ -533,7 +458,7 @@ pub(super) fn indicators(ui: Ui, w: f64) {
                 },
             );
             if let Some(hsv) = col {
-                colour_sliders(ui, which, hsv)
+                colour_selector(ui, which, hsv)
             }
             if !e.connected {
                 toggle(
