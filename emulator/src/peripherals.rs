@@ -135,7 +135,7 @@ fn start_dma(cpu: &mut Cpu, value: u32) {
         m.dma.pwm[chip] += 1;
     }
     // 580 kHz SCL, including address, ACK clocks and START/STOP allowance.
-    m.dma.due = m.deadline(((u64::from(len) + 1) * 9 + 2).div_ceil(1) * 1000 / 580 + 1);
+    m.dma.due = m.deadline((((u64::from(len) + 1) * 9 + 2) * 1000).div_ceil(580));
 }
 
 pub(super) fn complete_dma(cpu: &mut Cpu, vector: u64) {

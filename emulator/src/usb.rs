@@ -1,19 +1,306 @@
-use crate::{Cpu, word};
-#[derive(Default)]
-pub(super) struct Host;
-pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
-    if write && (0x41000105..0x41000200).contains(&address) && address & 31 == 5 && value & 128 != 0
-    {
-        let ep = (address - 0x41000105) / 32;
-        let bank = u64::from(word(cpu, 0x41000024)) + ep * 32 + 16;
-        let data = cpu
-            .mem_read_as_vec(
-                word(cpu, bank) as u64,
-                (word(cpu, bank + 4) & 0x3fff) as usize,
-            )
-            .unwrap();
-        if ep == 1 {
-            cpu.get_data_mut().report(data.try_into().unwrap())
+//! SAMD51 USB device banks, host control transfers and 1 ms interrupt polling.
+//! The v12 path taps the keyboard class report before its asynchronous USB send.
+use crate::{Cpu, Packet, word};
+const USB: u64 = 0x41000000;
+const DEVICE: [[u8; 8]; 5] = [
+    [0x80, 6, 0, 1, 0, 0, 18, 0],     // GET_DESCRIPTOR(Device)
+    [0, 5, 7, 0, 0, 0, 0, 0],         // SET_ADDRESS
+    [0x80, 6, 0, 2, 0, 0, 255, 0],    // GET_DESCRIPTOR(Configuration)
+    [0, 9, 1, 0, 0, 0, 0, 0],         // SET_CONFIGURATION
+    [0x81, 6, 0, 0x22, 0, 0, 255, 0], // GET_DESCRIPTOR(Keyboard report)
+];
+#[derive(Clone, Copy, Debug, Default)]
+enum Phase {
+    #[default]
+    Reset,
+    Request(usize),
+    In(usize),
+    StatusOut(usize),
+    Ready,
+    LedData,
+    LedStatus,
+}
+#[derive(Default, Debug)]
+pub(super) struct Host {
+    phase: Phase,
+    ready: [u8; 8],
+    flags: [u8; 8],
+    reset: u8,
+    done: [u64; 8],
+    next: u64,
+    data: Vec<u8>,
+    pub(super) locks: u8,
+    pub(super) due: Option<u64>,
+    pub(super) lock_writes: u8,
+    raw_out: u8,
+    raw_in: u8,
+    raw_count: u8,
+    raw_sent: u8,
+    pub(super) via: bool,
+    pub(super) native: bool,
+    prev_num: bool,
+}
+impl Host {
+    pub(super) fn observe(&mut self, packet: Packet, now: u64) {
+        let down = packet[2..].contains(&0x53);
+        if down && !self.prev_num {
+            assert_eq!(packet[0] & 0x11, 0, "Ctrl+Num Lock would emit Pause");
+            self.locks ^= 1;
+            self.due = Some(now + 10_000);
         }
+        self.prev_num = down;
+    }
+    pub(super) fn verify(&self) {
+        assert!(
+            matches!(self.phase, Phase::Ready),
+            "USB host stuck {self:?}"
+        );
+        assert_eq!(self.raw_count, 4, "expected four raw HID replies");
+        assert!(self.via || self.native, "no recognized protocol");
+        println!(
+            "USB device configured, VIA {}, native {}, {} lock updates",
+            self.via, self.native, self.lock_writes
+        );
+    }
+}
+fn bank(cpu: &Cpu, ep: usize, input: bool) -> u64 {
+    word(cpu, USB + 0x24) as u64 + ep as u64 * 32 + if input { 16 } else { 0 }
+}
+fn out(cpu: &mut Cpu, ep: usize, data: &[u8], setup: bool) {
+    let b = bank(cpu, ep, false);
+    let dst = word(cpu, b);
+    let size = (word(cpu, b + 4) & !0x3fff) | data.len() as u32;
+    if !data.is_empty() {
+        cpu.mem_write(dst as u64, data).unwrap();
+    }
+    cpu.mem_write(b + 4, &size.to_le_bytes()).unwrap();
+    let h = &mut cpu.get_data_mut().usb;
+    assert_eq!(h.ready[ep] & 64, 0, "overwrite pending OUT transfer");
+    h.ready[ep] |= 64;
+    h.flags[ep] |= if setup { 16 } else { 1 };
+}
+fn config(h: &mut Host) {
+    let bytes = &h.data;
+    assert_eq!(bytes[1], 2);
+    assert_eq!(
+        bytes.len(),
+        u16::from_le_bytes([bytes[2], bytes[3]]) as usize
+    );
+    assert_eq!(bytes[4], 4);
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let len = usize::from(bytes[i]);
+        assert!(len >= 2);
+        let d = &bytes[i..i + len];
+        match d[1] {
+            4 => {
+                let interface = d[2];
+                assert_eq!(d[5], 3);
+                if interface == 0 {
+                    assert_eq!(&d[6..8], &[1, 1])
+                }
+            }
+            5 if d[4] == 32 => {
+                assert_eq!(d[4], 32);
+                if d[2] & 0x80 != 0 {
+                    h.raw_in = d[2] & 0x7f
+                } else {
+                    h.raw_out = d[2]
+                }
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    assert!(h.raw_out != 0 && h.raw_in != 0);
+}
+fn input(cpu: &mut Cpu, ep: usize) {
+    let b = bank(cpu, ep, true);
+    let size = word(cpu, b + 4) & 0x3fff;
+    let bytes = if size == 0 {
+        vec![]
+    } else {
+        cpu.mem_read_as_vec(word(cpu, b) as u64, size as usize)
+            .unwrap()
+    };
+    let m = cpu.get_data_mut();
+    let now = m.time_us();
+    let h = &mut m.usb;
+    assert_eq!(h.done[ep], 0, "IN overwrite");
+    h.done[ep] = if ep == 0 {
+        now + 1
+    } else {
+        (now / 1000 + 1) * 1000
+    };
+    if ep == 0 {
+        match h.phase {
+            Phase::In(n) => {
+                if DEVICE[n][0] & 0x80 == 0 {
+                    assert!(bytes.is_empty());
+                    h.phase = Phase::Request(n + 1)
+                } else {
+                    h.data.extend(&bytes);
+                    if bytes.len() < 64 {
+                        match n {
+                            0 => {
+                                assert_eq!(h.data.len(), 18);
+                                assert_eq!(&h.data[8..12], &[0xd8, 4, 0xd2, 0xee]);
+                            }
+                            2 => config(h),
+                            4 => assert_eq!(&h.data[..4], &[5, 1, 9, 6]),
+                            _ => unreachable!(),
+                        }
+                        h.phase = Phase::StatusOut(n);
+                    }
+                }
+            }
+            Phase::LedStatus => {
+                assert!(bytes.is_empty());
+                h.phase = Phase::Ready;
+                h.lock_writes += 1;
+            }
+            _ => panic!("unexpected control IN {:?}", h.phase),
+        }
+    } else if ep == 1 {
+        m.report(bytes.try_into().unwrap());
+    } else if ep == usize::from(h.raw_in) {
+        assert_eq!(bytes.len(), 32);
+        match h.raw_count {
+            0 => {
+                h.via = bytes[0] == 1;
+                if h.via {
+                    assert_eq!(&bytes[..3], &[1, 0, 12]);
+                } else {
+                    assert_eq!(bytes[0], 255)
+                }
+            }
+            1 => {
+                h.native = bytes[0] == 0xd1;
+                if h.native {
+                    assert_eq!(&bytes[..5], &[0xd1, 0, 0, 0, 27]);
+                } else {
+                    assert_eq!(bytes[0], 255)
+                }
+            }
+            2 => {
+                if h.via {
+                    assert_eq!(&bytes[0..2], &[0x11, 5])
+                }
+            }
+            3 => {
+                if h.via {
+                    assert_eq!(&bytes[..6], &[4, 0, 3, 1, 0, 4])
+                }
+            }
+            _ => panic!("extra raw HID reply"),
+        }
+        h.raw_count += 1;
+    }
+}
+fn poll(cpu: &mut Cpu) {
+    let now = cpu.get_data().time_us();
+    let timed = cpu.get_data().elapsed_us();
+    let h = &mut cpu.get_data_mut().usb;
+    for ep in 0..8 {
+        if h.done[ep] != 0 && now >= h.done[ep] {
+            h.done[ep] = 0;
+            h.ready[ep] &= !128;
+            h.flags[ep] |= 2;
+        }
+    }
+    if h.next > now || h.done[0] != 0 || h.flags[0] != 0 || h.ready[0] & 64 != 0 {
+        return;
+    }
+    h.next = now + 1;
+    match h.phase {
+        Phase::Reset => {
+            h.reset = 8;
+            h.phase = Phase::Request(0);
+        }
+        Phase::Request(n) => {
+            if n == DEVICE.len() {
+                h.phase = Phase::Ready;
+                return;
+            }
+            h.phase = Phase::In(n);
+            h.data.clear();
+            out(cpu, 0, &DEVICE[n], true);
+        }
+        Phase::StatusOut(n) => {
+            h.phase = Phase::Request(n + 1);
+            out(cpu, 0, &[], false)
+        }
+        Phase::Ready => {
+            if h.due.is_some_and(|t| t <= now) {
+                h.due = None;
+                h.phase = Phase::LedData;
+                out(cpu, 0, &[0x21, 9, 0, 2, 0, 0, 1, 0], true);
+            } else if timed >= 100_000 && h.raw_sent < 4 && h.ready[h.raw_out as usize] & 64 == 0 {
+                let mut packet = [0; 32];
+                packet[..4].copy_from_slice(
+                    &[[1, 0, 0, 0], [0xd1, 0, 0, 0], [0x11, 0, 0, 0], [4, 0, 3, 1]]
+                        [h.raw_sent as usize],
+                );
+                h.raw_sent += 1;
+                let ep = h.raw_out as usize;
+                out(cpu, ep, &packet, false);
+            }
+        }
+        Phase::LedData => {
+            h.phase = Phase::LedStatus;
+            let bits = h.locks;
+            out(cpu, 0, &[bits], false);
+        }
+        _ => {}
+    }
+}
+pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
+    if cpu.get_data().qmk || cpu.get_data().warmup == 0 {
+        return;
+    }
+    let offset = address - USB;
+    if !write && offset == 0x1c {
+        poll(cpu)
+    }
+    let h = &mut cpu.get_data_mut().usb;
+    let v = value as u8;
+    match offset {
+        0x1c if write => h.reset &= !v,
+        0x1c => {
+            let b = h.reset;
+            cpu.mem_write(address, &[b, 0]).unwrap()
+        }
+        0x20 if !write => {
+            let bits = h
+                .flags
+                .iter()
+                .enumerate()
+                .fold(0u8, |v, (i, f)| v | (u8::from(*f != 0) << i));
+            cpu.mem_write(address, &[bits, 0]).unwrap()
+        }
+        0x100..0x200 => {
+            let ep = ((offset - 0x100) / 32) as usize;
+            match (offset & 31, write) {
+                (4, true) => h.ready[ep] &= !v,
+                (5, true) => {
+                    h.ready[ep] |= v;
+                    if v & 128 != 0 {
+                        input(cpu, ep)
+                    }
+                }
+                (6, false) => {
+                    let b = h.ready[ep];
+                    cpu.mem_write(address, &[b]).unwrap()
+                }
+                (7, true) => h.flags[ep] &= !v,
+                (7, false) => {
+                    let b = h.flags[ep];
+                    cpu.mem_write(address, &[b]).unwrap()
+                }
+                _ => {}
+            }
+        }
+        _ => {}
     }
 }

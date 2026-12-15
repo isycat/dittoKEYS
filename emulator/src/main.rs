@@ -38,6 +38,7 @@ struct Machine {
     epoch: u64,
     warmup: usize,
     stop_at: u64,
+    low_sp: u64,
     irq: bool,
     scans: Vec<u64>,
     reports: Vec<(u64, Packet)>,
@@ -51,6 +52,7 @@ impl Machine {
             qmk,
             rate: if qmk { 24 } else { 60 },
             stop_at: 8_000_000,
+            low_sp: 0x20020000,
             ..Self::default()
         }
     }
@@ -75,6 +77,7 @@ impl Machine {
     }
     fn report(&mut self, packet: Packet) {
         if self.epoch != 0 {
+            self.usb.observe(packet, self.time_us());
             self.reports.push((self.elapsed_us(), packet))
         }
     }
@@ -100,7 +103,11 @@ fn main() {
 fn run(path: &OsStr) -> Vec<(u64, Packet)> {
     let file = fs::read(path).unwrap();
     let elf = file.starts_with(b"\x7fELF");
-    let image = if elf { elf::load_elf(&file) } else { file };
+    let (image, ram_end) = if elf {
+        elf::load_elf(&file)
+    } else {
+        (file, 0x20000000)
+    };
     let qmk = image.get(0x6784..0x6790)
         == Some(&[1, 0x4b, 0xd3, 0xe9, 0, 1, 0x70, 0x47, 0xb0, 0x29, 0, 0x20]);
     assert!(
@@ -112,7 +119,7 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
         path.to_string_lossy(),
         image.len()
     );
-    samd51j18a::check_image(&image, 0x4000, if elf { 0x3c000 } else { 0x40000 })
+    samd51j18a::check_image(&image, 0x4000, if elf { 0x38000 } else { 0x40000 })
         .expect("invalid CTRL application");
     let word = |i: usize| u32::from_le_bytes(image[i..i + 4].try_into().unwrap()) as u64;
     let mut cpu =
@@ -160,7 +167,14 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
         )
         .unwrap();
     }
-    cpu.add_code_hook(1, 0, |cpu, _, _| {
+    cpu.add_code_hook(1, 0, move |cpu, _, _| {
+        let sp = cpu.reg_read(Reg::SP).unwrap();
+        if sp <= ram_end || sp > 0x20020000 {
+            cpu.get_data_mut().low_sp = 0;
+            cpu.emu_stop().unwrap();
+            return;
+        }
+        cpu.get_data_mut().low_sp = cpu.get_data().low_sp.min(sp);
         let m = cpu.get_data_mut();
         m.count += 1;
         if !m.irq && (m.count >= m.stop_at || m.dma.due != 0 && m.count >= m.dma.due) {
@@ -182,6 +196,12 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
     loop {
         let result = cpu.emu_start(pc, 0, 60_000_000, 0);
         pc = cpu.reg_read(Reg::PC).unwrap() | 1;
+        assert_ne!(
+            cpu.get_data().low_sp,
+            0,
+            "stack collision at PC {pc:08x}, SP {:08x}, static end {ram_end:08x}",
+            cpu.reg_read(Reg::SP).unwrap()
+        );
         if result.is_err() || cpu.get_data().count >= cpu.get_data().stop_at {
             println!(
                 "Stopped {result:?} at {pc:08x}, {} instructions",
@@ -195,7 +215,21 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
     }
     let m = cpu.get_data();
     assert_ne!(m.epoch, 0, "startup timed out");
+    println!(
+        "SP minimum {:08x}, stack used {} bytes",
+        m.low_sp,
+        word(0) - m.low_sp
+    );
+    if elf {
+        println!(
+            "{} bytes between static RAM end and stack",
+            m.low_sp - ram_end
+        );
+    }
     peripherals::check_hub(&m.hub);
+    if !qmk {
+        m.usb.verify();
+    }
     println!("PWM pages {:?}", m.dma.pwm);
     assert!(
         m.dma.pwm.iter().all(|n| *n > 1),
