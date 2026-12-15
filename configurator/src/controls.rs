@@ -77,10 +77,19 @@ pub fn button(
     enabled: bool,
     click: impl Fn() + Send + Sync + 'static,
 ) {
+    action(Modifier::new(), s, selected, enabled, click);
+}
+pub fn action(
+    modifier: Modifier,
+    s: impl Into<String>,
+    selected: bool,
+    enabled: bool,
+    click: impl Fn() + Send + Sync + 'static,
+) {
     let s = s.into();
     surface()
         .shape(rounded(if selected { 18. } else { 12. }))
-        .modifier(Modifier::new().height(Dp(36.)))
+        .modifier(modifier.height(Dp(36.)))
         .style(fill(if selected && enabled { ACCENT } else { CHIP }))
         .content_alignment(Alignment::Center)
         .accessibility_label(s.clone())

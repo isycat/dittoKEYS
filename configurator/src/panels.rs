@@ -48,15 +48,8 @@ fn remaps(ui: Ui, w: f64) {
         for rules in s.rules.chunk_by(|a, b| a.group == b.group) {
             let id = rules[0].group;
             let bit = 1 << id;
-            let labels = [
-                "Page navigation",
-                "Home and End",
-                "Line navigation",
-                "Word navigation",
-                "Tab switching",
-            ];
             toggle(
-                labels
+                isycat::GROUP_LABELS
                     .get(id as usize)
                     .copied()
                     .unwrap_or("Custom shortcut"),
@@ -79,7 +72,7 @@ fn remaps(ui: Ui, w: f64) {
                     format!(
                         "{} → {}",
                         name(&e.config, (u16::from(r.need) << 8) | u16::from(r.key)),
-                        name(&e.config, r.send)
+                        name(&e.config, r.send | (u16::from(r.need & !r.remove) << 8))
                     )
                 })
                 .collect::<Vec<_>>()
@@ -251,7 +244,7 @@ fn texts(ui: Ui, w: f64) {
             });
         });
         let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
-        let layer = e.config.map.layers[e.layer].name;
+        let layer = keymap::layer(e.config.map.layers[e.layer].name);
         wrap(move || {
             chip("Save text", false, move || {
                 ui.with_mut(|s| s.save_text(false))
@@ -401,25 +394,27 @@ fn typing(ui: Ui, w: f64) {
 fn game(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         let g = ui.with(|s| s.config.game);
-        heading("Game mode", false);
-        toggle("Follow the PC’s Num Lock", g.follow, move |v| {
-            ui.with_mut(|s| s.edit(|c| c.game.follow = v))
-        });
-        if !g.follow {
-            toggle("Game mode on", g.active, move |v| {
-                ui.with_mut(|s| s.edit(|c| c.game.active = v))
-            });
-        }
-        toggle(
-            "Disable remaps and AltGr during games",
-            g.bypass,
-            move |v| ui.with_mut(|s| s.edit(|c| c.game.bypass = v)),
-        );
-        toggle("Replace F1 outside games", g.swap, move |v| {
-            ui.with_mut(|s| s.edit(|c| c.game.swap = v))
-        });
-        if g.swap {
-            choose(ui, Target::Game, g.target);
+        heading(isycat::GAME_TITLE, false);
+        for &(name, label) in isycat::GAME_LABELS {
+            match name {
+                "active" if !g.follow => toggle(label, g.active, move |v| {
+                    ui.with_mut(|s| s.edit(|c| c.game.active = v))
+                }),
+                "follow_num_lock" => toggle(label, g.follow, move |v| {
+                    ui.with_mut(|s| s.edit(|c| c.game.follow = v))
+                }),
+                "bypass" => toggle(label, g.bypass, move |v| {
+                    ui.with_mut(|s| s.edit(|c| c.game.bypass = v))
+                }),
+                "f1_swap" => toggle(label, g.swap, move |v| {
+                    ui.with_mut(|s| s.edit(|c| c.game.swap = v))
+                }),
+                "f1_target" if g.swap => {
+                    note(label, MUTED);
+                    choose(ui, Target::Game, g.target);
+                }
+                _ => {}
+            }
         }
     });
 }
@@ -427,11 +422,17 @@ fn game_light(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         let e = ui.get();
         heading("F1 indicator", false);
-        toggle("Light F1 in game mode", e.config.game.led, move |v| {
-            ui.with_mut(|s| s.edit(|c| c.game.led = v))
-        });
-        if e.config.game.led {
-            colour_sliders(ui, 5, e.config.light.game.unwrap_or([85, 255, 255]));
+        for &(name, label) in isycat::GAME_LABELS {
+            match name {
+                "led" => toggle(label, e.config.game.led, move |v| {
+                    ui.with_mut(|s| s.edit(|c| c.game.led = v))
+                }),
+                "led_colour" if e.config.game.led => {
+                    note(label, MUTED);
+                    colour_sliders(ui, 5, e.config.light.game.unwrap_or([85, 255, 255]));
+                }
+                _ => {}
+            }
         }
     });
 }
@@ -479,7 +480,12 @@ fn device(ui: Ui, w: f64) {
             ),
             MUTED,
         );
-        note("SAMD51J18A   ·   IS31FL3733   ·   USB2422", TEAL);
+        note(
+            [isycat::MCU, isycat::LED_DRIVER, isycat::USB_HUB]
+                .join("   ·   ")
+                .to_uppercase(),
+            TEAL,
+        );
         if e.connected {
             title(format!("VBUS   {} mV", e.voltage), 16., INK)
         }
@@ -570,7 +576,7 @@ fn effects(ui: Ui, w: f64) {
 fn set_colour(ui: Ui, which: usize, hsv: [u8; 3]) {
     ui.with_mut(|s| {
         if which == 2 {
-            s.brush = Some(hsv);
+            s.update_colour(hsv);
             s.painting = true
         } else {
             s.edit(|c| match which {
@@ -606,41 +612,64 @@ fn colours(ui: Ui, w: f64) {
             move |v| ui.with_mut(|s| s.edit(|c| c.light.show_paint = v)),
         );
         wrap(move || {
-            for (i, hsv) in [0, 21, 43, 64, 85, 106, 128, 149, 170, 191, 213, 234]
-                .map(|h| [h, 255, 255])
-                .into_iter()
-                .chain([[0, 0, 255], [28, 96, 255], [0, 0, 0]])
-                .enumerate()
-            {
+            let e = ui.get();
+            for (i, hsv) in e.config.palette.into_iter().enumerate() {
                 surface()
                     .modifier(size(30., 30.))
                     .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))))
-                    .shape(rounded(if e.brush == Some(hsv) { 6. } else { 15. }))
+                    .shape(rounded(if e.slot == Some(i) { 6. } else { 15. }))
                     .accessibility_label(format!("Colour {}", i + 1))
-                    .on_click(move || set_colour(ui, 2, hsv));
+                    .on_click(move || {
+                        ui.with_mut(|s| {
+                            s.painting = true;
+                            s.slot = Some(i);
+                            s.brush = Some(hsv)
+                        })
+                    });
             }
         });
         wrap(move || {
-            chip("Paint", e.painting && e.brush.is_some(), move || {
-                ui.with_mut(|s| {
-                    s.painting = true;
-                    s.brush.get_or_insert([191, 255, 255]);
-                })
-            });
+            chip(
+                "Custom",
+                e.painting && e.brush.is_some() && e.slot.is_none(),
+                move || {
+                    ui.with_mut(|s| {
+                        s.painting = true;
+                        s.brush = Some(s.brush_colour().unwrap_or(isycat::PALETTE[9]));
+                        s.slot = None;
+                    })
+                },
+            );
             chip("Erase", e.painting && e.brush.is_none(), move || {
                 ui.with_mut(|s| {
                     s.painting = true;
+                    s.slot = None;
                     s.brush = None
                 })
             });
             chip("Done", !e.painting, move || {
                 ui.with_mut(|s| s.painting = false)
             });
+            chip("Fill", false, move || ui.with_mut(|s| s.paint(None)));
             chip("Clear all", false, move || {
-                ui.with_mut(|s| s.edit(|c| c.paint.fill(None)))
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        c.paint.fill(None);
+                        c.paint_slots.fill(0)
+                    })
+                })
             });
         });
-        if let Some(hsv) = e.brush {
+        if let Some(i) = e.slot {
+            note(
+                format!(
+                    "Colour {}  ·  Editing changes every key linked to this colour.",
+                    i + 1
+                ),
+                MUTED,
+            );
+        }
+        if let Some(hsv) = e.brush_colour() {
             colour_sliders(ui, 2, hsv)
         }
     });

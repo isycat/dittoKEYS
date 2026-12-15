@@ -1,4 +1,85 @@
 use super::*;
+use compost_ui::{
+    CursorEventContent as Event, PointerInput, PointerInputModifierNode, PressKeyEventType,
+    modifier::{FocusModifierExt as _, ModifierCapabilityExt as _},
+};
+
+#[derive(Clone, Copy)]
+enum Source {
+    Key(usize),
+    Picker(u16),
+}
+struct Drag(Ui, Source);
+impl PointerInputModifierNode for Drag {
+    fn on_pointer_input(&self, input: PointerInput<'_>) {
+        for event in input.pointer_changes {
+            let id = event.pointer_id;
+            let Some(pos) = event.position() else {
+                continue;
+            };
+            let ui = self.0;
+            if matches!(event.content, Event::Pressed(PressKeyEventType::Left)) {
+                ui.with_mut(|s| {
+                    s.drag = Some((id, pos));
+                    s.drop_target = None;
+                });
+                continue;
+            }
+            let Some((pointer, start)) = ui.with(|s| s.drag) else {
+                continue;
+            };
+            if id != pointer {
+                continue;
+            }
+            let moved = (pos.x - start.x).abs().max((pos.y - start.y).abs()) > 6.;
+            let dest = ui.with(|s| {
+                s.bounds
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .position(|rect| rect.contains(pos))
+            });
+            match event.content {
+                Event::Moved(_) if moved => {
+                    if ui.with(|s| s.drop_target != dest) {
+                        ui.with_mut(|s| s.drop_target = dest)
+                    }
+                    event.consume();
+                }
+                Event::Released(PressKeyEventType::Left) | Event::Cancelled(_) => {
+                    let drop = moved && matches!(event.content, Event::Released(_));
+                    ui.with_mut(|s| {
+                        s.drag = None;
+                        s.drop_target = None;
+                        if drop && let Some(k) = dest {
+                            s.key = k;
+                            let layer = s.layer;
+                            match self.1 {
+                                Source::Key(src) => s.edit(|c| c.map.keys[layer].swap(src, k)),
+                                Source::Picker(code) => s.assign(code),
+                            }
+                        }
+                    });
+                    if drop {
+                        event.consume()
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn layer(name: &'static str) -> &'static str {
+    match name {
+        "base" => "Base",
+        "altgr" => "AltGr",
+        "fn" => "Fn",
+        "layer2" => "Layer 2",
+        "layer3" => "Layer 3",
+        other => other,
+    }
+}
 use isycat::lighting::{Hit, Led};
 
 pub fn rgb([r, g, b]: [u8; 3]) -> u32 {
@@ -52,7 +133,7 @@ pub fn name(c: &Config, id: u16) -> String {
             }
         }
         0x7e0a..=0x7e0d => format!("Tap/hold {}", id - 0x7e09),
-        0x5221..=0x5224 => format!("MO({})", c.map.layers[(id - 0x5220) as usize].name),
+        0x5221..=0x5224 => layer(c.map.layers[(id - 0x5220) as usize].name).into(),
         _ => match id {
             0 => "None",
             1 => "Inherit",
@@ -95,7 +176,7 @@ pub fn name(c: &Config, id: u16) -> String {
 fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64) {
     let l = e.layer;
     let r = e.config.map.resolve(l, k).unwrap();
-    let selected = e.key == k;
+    let selected = e.drop_target.unwrap_or(e.key) == k;
     let inherited = r.source != l;
     let mut label = name(&e.config, r.binding.code);
     if r.mods != 0 {
@@ -108,7 +189,9 @@ fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64) {
     } else {
         INK
     };
-    let bg = if selected {
+    let bg = if e.drop_target == Some(k) {
+        TEAL
+    } else if selected {
         ACCENT
     } else if inherited {
         HIGH
@@ -126,9 +209,20 @@ fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64) {
         .clamp(9., 14.)
         .min(h * 0.52);
     let n = ((w - 3.) / (sz * 0.58)).max(1.) as usize;
-    let text: String = label.chars().take(n).collect();
+    let text: String = if label.starts_with("Tap/hold ") {
+        label.replace("Tap/hold ", "T/H ")
+    } else {
+        label.chars().take(n).collect()
+    };
+    let mut m = size(w, h);
+    if e.page == Page::Keymap && e.target == Target::Key {
+        let bounds = e.bounds.clone();
+        m = m
+            .on_globally_positioned(move |r| bounds.lock().unwrap()[k] = r)
+            .push_pointer_preview_input(Drag(ui, Source::Key(k)));
+    }
     surface()
-        .modifier(size(w, h))
+        .modifier(m)
         .shape(rounded(9.))
         .style(fill(bg))
         .content_alignment(Alignment::Center)
@@ -158,7 +252,7 @@ pub fn stage(ui: Ui, width: f64) {
         wrap(move || {
             let e = ui.get();
             for (i, info) in e.config.map.layers.iter().enumerate() {
-                chip(info.name, l == i, move || {
+                chip(layer(info.name), l == i, move || {
                     ui.with_mut(|s| {
                         s.layer = i;
                         s.parent_menu = false
@@ -168,7 +262,7 @@ pub fn stage(ui: Ui, width: f64) {
             if l > 0 {
                 let p = e.config.map.layers[l].parent;
                 chip(
-                    format!("Parent   {}  ▾", e.config.map.layers[p].name),
+                    format!("Parent   {}  ▾", layer(e.config.map.layers[p].name)),
                     e.parent_menu,
                     move || ui.with_mut(|s| s.parent_menu = !s.parent_menu),
                 );
@@ -183,14 +277,18 @@ pub fn stage(ui: Ui, width: f64) {
                 for (i, info) in e.config.map.layers.iter().enumerate() {
                     let mut test = e.config.map.clone();
                     if test.set_parent(l, i) {
-                        chip(info.name, e.config.map.layers[l].parent == i, move || {
-                            ui.with_mut(|s| {
-                                s.edit(|c| {
-                                    c.map.set_parent(l, i);
-                                });
-                                s.parent_menu = false;
-                            })
-                        });
+                        chip(
+                            layer(info.name),
+                            e.config.map.layers[l].parent == i,
+                            move || {
+                                ui.with_mut(|s| {
+                                    s.edit(|c| {
+                                        c.map.set_parent(l, i);
+                                    });
+                                    s.parent_menu = false;
+                                })
+                            },
+                        );
                     }
                 }
             });
@@ -315,7 +413,12 @@ fn picker(ui: Ui, width: f64) {
                             id
                         };
                         let enabled = e.target.accepts(code);
-                        button(
+                        let mut m = Modifier::new();
+                        if e.target == Target::Key {
+                            m = m.push_pointer_preview_input(Drag(ui, Source::Picker(code)));
+                        }
+                        action(
+                            m,
                             label,
                             e.config.map.keys[e.layer][e.key].code == code
                                 && e.target == Target::Key,
@@ -354,7 +457,7 @@ fn detail(ui: Ui, width: f64) {
             return;
         }
         title(
-            format!("{}   ·   {}", key, c.map.layers[l].name),
+            format!("{}   ·   {}", key, layer(c.map.layers[l].name)),
             15.,
             MUTED,
         );
@@ -365,7 +468,7 @@ fn detail(ui: Ui, width: f64) {
             note(
                 format!(
                     "From {}{}",
-                    c.map.layers[r.source].name,
+                    layer(c.map.layers[r.source].name),
                     if r.mods != 0 {
                         format!(" with modifiers 0x{:02X}", r.mods)
                     } else {
@@ -376,7 +479,11 @@ fn detail(ui: Ui, width: f64) {
             );
         }
         note(
-            format!("0x{code:04X}   ·   Matrix {}, {}", k / 11, k % 11),
+            format!(
+                "0x{code:04X}   ·   Matrix {}, {}",
+                k / isycat::COLS,
+                k % isycat::COLS
+            ),
             MUTED,
         );
         wrap(move || {
