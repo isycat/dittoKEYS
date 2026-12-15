@@ -1,5 +1,6 @@
 //! Developer-only build matrix. The checkout and live devices are never modified.
 #![forbid(unsafe_code)]
+mod timing;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -291,13 +292,32 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
         false,
         &[("CTRL_STORAGE", "shared"), ("CTRL_VIA_MACRO", "1")],
     )?;
-    play("both", "benchmark", true, &[("CTRL_BENCH", "1")])?;
+    play("both", "lighting", true, &[("CTRL_LIGHTING", "1")])?;
+    for phase in ["0", "250", "500", "750"] {
+        play(
+            "both",
+            "benchmark",
+            true,
+            &[
+                ("CTRL_BENCH", "1"),
+                ("CTRL_FRAME_US", phase),
+                ("CTRL_COMPARE", "1"),
+            ],
+        )?;
+    }
     play(
         "both",
         "traffic",
         false,
         &[("CTRL_BENCH", "1"), ("CTRL_TRAFFIC", "1")],
     )?;
+    for mode in ["native", "both", "via"] {
+        let mut flags = vec![("CTRL_STORAGE", "shared"), ("CTRL_DEFAULTS", "1")];
+        if mode == "via" {
+            flags.push(("CTRL_VIA_SAVE", "1"));
+        }
+        play(mode, "embedded defaults", false, &flags)?;
+    }
     for layout in ["flash", "shared", "see"] {
         play("native", "reboot", false, &[("CTRL_STORAGE", layout)])?;
         play(
@@ -354,6 +374,22 @@ fn run() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.to_str().ok_or("invalid option")? {
             "--cold-all" => cold_all = true,
+            "--check-times" => {
+                let path = PathBuf::from(args.next().ok_or("expected timings.csv")?);
+                let mut limit = || -> Result<u32> {
+                    Ok(args
+                        .next()
+                        .ok_or("expected time limit in seconds")?
+                        .to_str()
+                        .ok_or("invalid limit")?
+                        .parse()?)
+                };
+                let (cold, warm) = (limit()?, limit()?);
+                if args.next().is_some() || emulate || cold_all {
+                    return Err("use --check-times separately".into());
+                }
+                return timing::check(&fs::read_to_string(path)?, cold, warm);
+            }
             "--emulate" => emulate = true,
             "--reference" => {
                 qmk = PathBuf::from(args.next().ok_or("expected v12 path")?);
@@ -367,7 +403,7 @@ fn run() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "build-check [--cold-all] [--emulate] [--reference v12.bin] [--replay existing-run]"
+                    "build-check [--cold-all] [--emulate] [--reference v12.bin] [--replay existing-run]\nbuild-check --check-times timings.csv cold_seconds warm_seconds"
                 );
                 return Ok(());
             }
