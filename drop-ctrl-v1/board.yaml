@@ -20,12 +20,13 @@ matrix:
   debounce: { method: per_key_defer, time: 5ms }
 
 buses:
-  i2c0: { sercom: 0, sda: PA08, scl: PA09, speed: 580kHz, dma: true }
-  sr_spi: { sercom: 2, mosi: PA12, sck: PA13, speed: 8MHz }
+  i2c0: { sercom: 0, sda: PA08, scl: PA09, speed: 100kHz, dma: false }
+  i2c1: { sercom: 1, sda: PA16, scl: PA17, speed: 580kHz, dma: true }
+  sr_spi: { sercom: 2, mosi: PA12, sck: PA13, speed: 1MHz }
 
 leds:
   driver: is31fl3733        # the is31fl3733 crate
-  bus: i2c0
+  bus: i2c1
   chips: { a: 0x50, b: 0x5F }  # 7-bit addresses (0xA0 / 0xBE in 8-bit form)
   map: hardware_layout.yaml    # per-key + underglow LED wiring lives with the keys
   max_current: 165             # global current cap (0..255); power.rs lowers it on weak USB ports
