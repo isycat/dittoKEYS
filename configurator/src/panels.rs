@@ -51,9 +51,10 @@ fn remaps(ui: Ui, w: f64) {
             let id = rules[0].group;
             let bit = 1 << id;
             toggle(
-                isycat::GROUP_LABELS
+                e.info()
+                    .remaps
                     .get(id as usize)
-                    .copied()
+                    .map(String::as_str)
                     .unwrap_or("Custom shortcut"),
                 s.groups & bit != 0,
                 move |v| {
@@ -465,23 +466,42 @@ fn typing(ui: Ui, w: f64) {
 
 fn game(ui: Ui, w: f64) {
     card(w, PANEL, move || {
-        let g = ui.with(|s| s.config.game);
-        heading(isycat::GAME_TITLE, false);
-        for &(name, label) in isycat::GAME_LABELS {
-            match name {
-                "active" if !g.follow => toggle(label, g.active, move |v| {
-                    ui.with_mut(|s| s.edit(|c| c.game.active = v))
-                }),
-                "follow_num_lock" => toggle(label, g.follow, move |v| {
+        let e = ui.get();
+        let g = e.config.game;
+        let game = &e.info().game;
+        if game.items.is_empty() {
+            note(
+                "This keyboard does not advertise game mode settings.",
+                MUTED,
+            );
+            return;
+        }
+        heading(&game.name, false);
+        for field in &game.items {
+            let label = &field.label;
+            if !field.when.is_empty() && !(field.when == "f1_swap" && g.swap) {
+                continue;
+            }
+            match (field.id.as_str(), field.kind.as_str()) {
+                ("active", "toggle") if !g.follow => toggle(
+                    if field.live {
+                        format!("{label}   ·   Live")
+                    } else {
+                        label.clone()
+                    },
+                    g.active,
+                    move |v| ui.with_mut(|s| s.edit(|c| c.game.active = v)),
+                ),
+                ("follow_num_lock", "toggle") => toggle(label, g.follow, move |v| {
                     ui.with_mut(|s| s.edit(|c| c.game.follow = v))
                 }),
-                "bypass" => toggle(label, g.bypass, move |v| {
+                ("bypass", "toggle") => toggle(label, g.bypass, move |v| {
                     ui.with_mut(|s| s.edit(|c| c.game.bypass = v))
                 }),
-                "f1_swap" => toggle(label, g.swap, move |v| {
+                ("f1_swap", "toggle") => toggle(label, g.swap, move |v| {
                     ui.with_mut(|s| s.edit(|c| c.game.swap = v))
                 }),
-                "f1_target" if g.swap => {
+                ("f1_target", "keycode") => {
                     note(label, MUTED);
                     choose(ui, Target::Game, g.target);
                 }
@@ -493,13 +513,21 @@ fn game(ui: Ui, w: f64) {
 fn game_light(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         let e = ui.get();
+        let game = &e.info().game;
+        if !game.items.iter().any(|f| f.id == "led") {
+            return;
+        }
         heading("F1 indicator", false);
-        for &(name, label) in isycat::GAME_LABELS {
-            match name {
-                "led" => toggle(label, e.config.game.led, move |v| {
+        for field in &game.items {
+            let label = &field.label;
+            if !field.when.is_empty() && !(field.when == "led" && e.config.game.led) {
+                continue;
+            }
+            match (field.id.as_str(), field.kind.as_str()) {
+                ("led", "toggle") => toggle(label, e.config.game.led, move |v| {
                     ui.with_mut(|s| s.edit(|c| c.game.led = v))
                 }),
-                "led_colour" if e.config.game.led => {
+                ("led_colour", "colour") => {
                     note(label, MUTED);
                     colour_sliders(ui, 5, e.config.light.game.unwrap_or([85, 255, 255]));
                 }
@@ -512,20 +540,43 @@ fn game_light(ui: Ui, w: f64) {
 fn usb(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         let e = ui.get();
-        heading("USB and scanning", true);
+        let d = e.info();
+        group_title(
+            if d.usb.name.is_empty() {
+                "USB and scanning".into()
+            } else {
+                format!("{} and scanning", d.usb.name)
+            },
+            Some(&d.id),
+        );
         toggle("N-key rollover", e.config.nkro, move |v| {
             ui.with_mut(|s| s.edit(|c| c.nkro = v))
         });
-        toggle(
-            "Dim LEDs on weak USB ports",
-            e.config.power_limit,
-            move |v| ui.with_mut(|s| s.edit(|c| c.power_limit = v)),
-        );
-        toggle(
-            "Always power the extra USB-C port",
-            e.config.extra_port,
-            move |v| ui.with_mut(|s| s.edit(|c| c.extra_port = v)),
-        );
+        for field in &d.usb.items {
+            match (field.id.as_str(), field.kind.as_str()) {
+                ("power_limit", "toggle") => toggle(&field.label, e.config.power_limit, move |v| {
+                    ui.with_mut(|s| s.edit(|c| c.power_limit = v))
+                }),
+                ("extra_port", "choice") => {
+                    note(&field.label, INK);
+                    let options = field.options.clone();
+                    let selected = e.config.extra_port;
+                    wrap(move || {
+                        for item in &options {
+                            let (name, value) = match item.as_str() {
+                                "auto" => ("Auto", false),
+                                "always_on" => ("Always on", true),
+                                _ => continue,
+                            };
+                            chip(name, selected == value, move || {
+                                ui.with_mut(|s| s.edit(|c| c.extra_port = value))
+                            });
+                        }
+                    });
+                }
+                _ => {}
+            }
+        }
         range(
             "Debounce",
             e.config.settings.debounce,
@@ -541,31 +592,50 @@ fn usb(ui: Ui, w: f64) {
 fn device(ui: Ui, w: f64) {
     card(w, PANEL, move || {
         let e = ui.get();
-        heading("Device", true);
-        title(isycat::NAME, 24., INK);
+        let d = e.info();
+        group_title("Device", Some(&d.id));
+        title(&d.name, 24., INK);
+        note(
+            if e.connected && e.device.is_some() {
+                "Reported by the keyboard"
+            } else {
+                "Offline preview of built-in settings"
+            },
+            TEAL,
+        );
         note(
             format!(
-                "{} keys   ·   {} × {} matrix   ·   {} LEDs",
-                KEYS.len(),
-                isycat::ROWS,
-                isycat::COLS,
-                LEDS.len()
+                "{} keys   ·   {} × {} matrix   ·   {} LEDs   ·   {} layers",
+                d.keys, d.rows, d.cols, d.led_count, d.layer_count
             ),
             MUTED,
         );
         note(
-            [isycat::MCU, isycat::LED_DRIVER, isycat::USB_HUB]
+            [d.chip.as_str(), d.leds.as_str(), d.hub.as_str()]
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
                 .join("   ·   ")
                 .to_uppercase(),
             TEAL,
         );
+        note(format!("{}   ·   {}", d.manufacturer, d.product), INK);
+        note(
+            format!("USB {:04X}:{:04X}   ·   {}", d.vid, d.pid, d.release),
+            MUTED,
+        );
+        if !d.bootloader.is_empty() {
+            note(format!("Bootloader   {}", d.bootloader), MUTED)
+        }
         if e.connected && e.voltage > 0 {
             title(format!("VBUS   {} mV", e.voltage), 16., INK)
         }
-        note(
-            "Connect to a dittoKEYS native build to read or apply settings. VIA builds use the VIA configurator.",
-            MUTED,
-        );
+        if !e.connected {
+            note(
+                "Connect to native firmware to read settings. VIA-only builds use the VIA configurator.",
+                MUTED,
+            );
+        }
     });
     files::profile(ui, w);
 }

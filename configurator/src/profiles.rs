@@ -1,11 +1,6 @@
 //! Transfer editable profiles between desktop and web. Volatile device state stays local.
 use isycat::{Config, KEYS, Text, protocol::LAYOUT_ID};
-use yaml_rust::{
-    Yaml, YamlEmitter, YamlLoader,
-    scanner::{Scanner, TokenType},
-    yaml::Hash,
-};
-
+use yaml_rust::{Yaml, YamlEmitter, yaml::Hash};
 type Result<T> = std::result::Result<T, String>;
 
 trait Field {
@@ -258,31 +253,7 @@ pub fn export(c: &Config) -> String {
     result
 }
 pub fn import(content: &str) -> Result<Config> {
-    if content.len() > 64 * 1024 || content.trim_end().lines().last() != Some("...") {
-        return Err("Use a YAML profile up to 64 KiB ending with ...".into());
-    }
-    // No aliases or deep nesting in this schema. Bound expansion before loading.
-    let mut depth = 0usize;
-    for token in Scanner::new(content.chars()) {
-        use TokenType::*;
-        match token.1 {
-            Alias(_) | Anchor(_) | Tag(..) => {
-                return Err("Use plain YAML without aliases or tags.".into());
-            }
-            BlockSequenceStart | BlockMappingStart | FlowSequenceStart | FlowMappingStart => {
-                depth += 1
-            }
-            BlockEnd | FlowSequenceEnd | FlowMappingEnd => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if depth > 16 {
-            return Err("Unexpected nesting in this profile.".into());
-        }
-    }
-    let docs = YamlLoader::load_from_str(content).map_err(|e| e.to_string())?;
-    let [src] = docs.as_slice() else {
-        return Err("Paste a single profile.".into());
-    };
+    let src = &crate::descriptor::document(content)?;
     if src["board"].as_str() != Some("drop-ctrl-v1")
         || src["layout"] != LAYOUT_ID.yaml()
         || src["firmware"].as_str() != Some("isycat")

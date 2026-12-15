@@ -8,6 +8,49 @@ type Snapshot = (Config, u8, u16);
 trait Transport {
     async fn exchange(&mut self, packet: Packet) -> Result<Packet>;
 }
+async fn documents(link: &mut impl Transport) -> Result<[String; 5]> {
+    status(link, 0xd0).await?;
+    let mut request = [0; 32];
+    request[0] = 0xd7;
+    let manifest = link.exchange(request).await?;
+    if manifest[..2] != [0xd7, 5] {
+        return Err("Missing keyboard description index.".into());
+    }
+    let mut docs = std::array::from_fn(|_| String::new());
+    for (i, meta) in manifest[2..].chunks_exact(6).enumerate() {
+        let len = u16::from_le_bytes([meta[0], meta[1]]) as usize;
+        if len == 0 {
+            return Err("Empty keyboard description.".into());
+        }
+        // A matching bundled document saves hundreds of round trips on USB.
+        if let Some(local) = isycat::descriptor(i as u8)
+            && local.len() == len
+            && digest(local.as_bytes()).to_le_bytes() == meta[2..]
+        {
+            docs[i] = local.to_owned();
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(len);
+        while bytes.len() < len {
+            let mut p = [0; 32];
+            p[0] = 0xd1;
+            p[1] = i as u8;
+            p[2..4].copy_from_slice(&(bytes.len() as u16).to_be_bytes());
+            let reply = link.exchange(p).await?;
+            let size = usize::from(reply[4]);
+            if reply[..4] != p[..4] || !(1..=27).contains(&size) || bytes.len() + size > len {
+                return Err("Invalid keyboard description chunk.".into());
+            }
+            bytes.extend_from_slice(&reply[5..5 + size]);
+        }
+        if digest(&bytes).to_le_bytes() != meta[2..] {
+            return Err("Keyboard description checksum mismatch.".into());
+        }
+        docs[i] =
+            String::from_utf8(bytes).map_err(|_| "Keyboard description contains invalid UTF-8.")?;
+    }
+    Ok(docs)
+}
 async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool, u8)> {
     let mut request = [0; 32];
     request[0] = command;
@@ -124,8 +167,21 @@ pub struct Link(std::sync::mpsc::Sender<Request>);
 /// reply cannot be consumed by the wrong reader, including on WebHID.
 async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
     use std::sync::{Arc, mpsc};
+    let device = match documents(&mut transport)
+        .await
+        .and_then(|docs| crate::descriptor::Device::parse(&docs))
+    {
+        Ok(d) => Arc::new(d),
+        Err(reason) => {
+            first.1(Err(reason));
+            return;
+        }
+    };
     let (tx, rx) = mpsc::channel::<Request>();
-    ui.with_mut(|e| e.link = Some(Link(tx)));
+    ui.with_mut(|e| {
+        e.device = Some(device);
+        e.link = Some(Link(tx));
+    });
     let mut request = Some(first);
     let mut previous = None;
     loop {
@@ -135,7 +191,10 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
                 .and_then(|_| ui.with(|e| e.saved.encode().map(|bytes| digest(&bytes))));
             let result = transfer(&mut transport, apply.map(|value| *value), expected).await;
             if result.is_err() {
-                ui.with_mut(|e| e.link = None);
+                ui.with_mut(|e| {
+                    e.link = None;
+                    e.device = None;
+                });
                 done(result);
                 return;
             }
@@ -186,6 +245,7 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
             Err(reason) => {
                 ui.with_mut(|e| {
                     e.link = None;
+                    e.device = None;
                     e.connected = false;
                     e.status = reason.clone();
                 });
@@ -298,6 +358,46 @@ mod tests {
             );
             Ok(p)
         }
+    }
+    #[test]
+    fn fetches_only_changed_documents_and_decodes_split_utf8() {
+        struct Custom {
+            chunks: usize,
+            corrupt: bool,
+        }
+        const CUSTOM: &str = "---\n# 01234567890123456789å\n...\n";
+        impl Transport for Custom {
+            async fn exchange(&mut self, mut p: Packet) -> Result<Packet> {
+                if p[0] == 0xd1 {
+                    assert_eq!(p[1], 4);
+                    let start = u16::from_be_bytes([p[2], p[3]]) as usize;
+                    let data = &CUSTOM.as_bytes()[start..];
+                    let n = data.len().min(27);
+                    p[4] = n as u8;
+                    p[5..5 + n].copy_from_slice(&data[..n]);
+                    if self.corrupt {
+                        p[5] ^= 1;
+                    }
+                    self.chunks += 1;
+                    return Ok(p);
+                }
+                let mut reply = Sim::default().exchange(p).await?;
+                if p[0] == 0xd7 {
+                    reply[26..28].copy_from_slice(&(CUSTOM.len() as u16).to_le_bytes());
+                    reply[28..32].copy_from_slice(&digest(CUSTOM.as_bytes()).to_le_bytes());
+                }
+                Ok(reply)
+            }
+        }
+        let mut link = Custom {
+            chunks: 0,
+            corrupt: false,
+        };
+        let result = pollster::block_on(documents(&mut link)).unwrap();
+        assert_eq!(result[4], CUSTOM);
+        assert_eq!(link.chunks, 2);
+        link.corrupt = true;
+        assert!(pollster::block_on(documents(&mut link)).is_err());
     }
     #[test]
     fn refuses_writes_to_other_layouts() {
