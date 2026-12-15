@@ -4,6 +4,7 @@ use compost_components::{
     modifier::{Brush, ModifierExt as _},
     shape_def::{RoundedCorner, Shape},
 };
+use compost_ui::{DrawModifierContent, DrawModifierContext, DrawModifierNode};
 use std::sync::Arc;
 const PERSONAL: u32 = 0x9d8ff0;
 const BOARD: u32 = 0x5fb3cc;
@@ -81,6 +82,34 @@ fn gradient(stops: &[(f32, u32)]) -> Brush {
         [0., f32::INFINITY],
         stops.iter().map(|(pos, c)| (*pos, color(*c))),
     )
+}
+// Observing time here invalidates only this paint node. Keyboard geometry,
+// hit testing, legends and interaction state do not depend on frame time.
+struct LedPaint {
+    frame: State<u32>,
+    pixel: Preview,
+    face: Option<(f32, bool)>,
+}
+impl DrawModifierNode for LedPaint {
+    fn draw(&self, ctx: &mut DrawModifierContext<'_, '_>, content: &mut dyn DrawModifierContent) {
+        let rgb = self.pixel.sample(self.frame.get());
+        let brush = if let Some((lift, subtitle)) = self.face {
+            // Shade behind the fixed light legends while preserving the
+            // actual LED colour across the lower face and the bevel.
+            let shade = (rgb & 0xfcfcfc) >> 2;
+            let peak = if subtitle { 0.51 } else { 0.68 };
+            gradient(&[
+                (0., shade),
+                (0.32, shade),
+                (peak, rgb),
+                (lift, if subtitle { shade } else { rgb }),
+                (lift, (rgb & 0xfefefe) >> 1),
+            ])
+        } else {
+            gradient(&[(0., rgb), (1., rgb)])
+        };
+        brush.draw(ctx, content);
+    }
 }
 pub(super) fn shorten(label: &str, w: f64, sz: f64) -> String {
     let mut available = w / sz;
@@ -190,7 +219,7 @@ fn keycap(
     e: &Editor,
     key: &keyboard_core::Key,
     pos: Placement,
-    now: u32,
+    frame: State<u32>,
     gesture: State<Option<Arc<()>>>,
 ) {
     let Placement { x, y, w, h, scale } = pos;
@@ -265,13 +294,15 @@ fn keycap(
         && c.game.led
         && c.light.game.is_some()
         && (c.light.zone != 3 || c.light.indicators_over_off);
-    let lit = if e.page == Page::Lighting || indicator {
+    let pixel = if e.page == Page::Lighting || indicator {
         LEDS.iter()
             .find(|led| led.key == Some(k))
-            .map(|&led| preview(e, led, now))
+            .map(|&led| preview(e, led))
     } else {
         None
     };
+    let moving = pixel.filter(|p| p.animated());
+    let lit = pixel.filter(|_| moving.is_none()).map(|p| p.sample(130));
     let ink = if dim {
         0x656474
     } else if inherited && !holder {
@@ -333,10 +364,17 @@ fn keycap(
             (0.92, 0x1e1d28),
             (0.92, 0x181721),
         ]))
+    } else if let Some(pixel) = moving {
+        let lift = 1. - (3.55 / h).clamp(0.055, 0.085) as f32;
+        m.clip_shape(rounded(radius)).push_draw(LedPaint {
+            frame,
+            pixel,
+            face: Some((lift, !sub.is_empty())),
+        })
     } else {
         face(m, h, radius, edge, lit)
     };
-    surface()
+    boxed()
         .modifier(
             m.clickable(compost_foundation::modifier::ClickableArgs {
                 label: Some(format!("{}: {label}", key.id)),
@@ -356,49 +394,38 @@ fn keycap(
                 ..Default::default()
             }),
         )
-        .shape(rounded(radius))
-        .style(SurfaceStyle::default())
-        .content_alignment(Alignment::TopStart)
-        .child(move || {
-            let text = text.clone();
-            let sub = sub.clone();
-            boxed()
-                .modifier(size(w, h))
-                .alignment(Alignment::TopStart)
-                .children(move || {
-                    row()
-                        .modifier(Modifier::new().offset(Dp(pad), Dp((0.1 * scale).round())))
-                        .children({
-                            let text = text.clone();
-                            move || weighted(text.clone(), sz, ink, 500)
-                        });
-                    if !sub.is_empty() && h >= 28. {
-                        row()
-                            .modifier(
-                                Modifier::new()
-                                    .offset(Dp(pad), Dp((h - small * 1.5 - 0.58 * scale).round())),
-                            )
-                            .children({
-                                let sub = sub.clone();
-                                move || {
-                                    weighted(
-                                        sub.clone(),
-                                        small,
-                                        if dim { 0x656474 } else { 0xbcbacb },
-                                        500,
-                                    )
-                                }
-                            });
-                    }
-                    if changed {
-                        spacer().modifier(
-                            Modifier::new()
-                                .offset(Dp(w - dot - 0.4 * scale), Dp(0.4 * scale))
-                                .size(Dp(dot), Dp(dot))
-                                .background_with_shape(color(WARN), rounded(dot / 2.)),
-                        );
-                    }
-                });
+        .alignment(Alignment::TopStart)
+        .children(move || {
+            weighted_at(
+                Modifier::new().offset(Dp(pad), Dp((0.1 * scale).round())),
+                &text,
+                sz,
+                ink,
+                500,
+            );
+            if !sub.is_empty() && h >= 28. {
+                weighted_at(
+                    Modifier::new().offset(Dp(pad), Dp((h - small * 1.5 - 0.58 * scale).round())),
+                    &sub,
+                    small,
+                    if dim {
+                        0x656474
+                    } else if pixel.is_some() {
+                        ink
+                    } else {
+                        0xbcbacb
+                    },
+                    500,
+                );
+            }
+            if changed {
+                spacer().modifier(
+                    Modifier::new()
+                        .offset(Dp(w - dot - 0.4 * scale), Dp(0.4 * scale))
+                        .size(Dp(dot), Dp(dot))
+                        .background_with_shape(color(WARN), rounded(dot / 2.)),
+                );
+            }
         });
 }
 
@@ -435,7 +462,7 @@ fn selector(ui: Ui, menu: LayerMenu, label: &str, value: String) {
                 });
         });
 }
-fn tabs(ui: Ui, width: f64) {
+fn tabs(ui: Ui) {
     let e = ui.get();
     let l = e.layer;
     let group = move || {
@@ -500,35 +527,9 @@ fn tabs(ui: Ui, width: f64) {
                 }
             })
     };
-    let hint = "Click a key to change it, or drag from the picker onto the board. Drag key to key to swap. Press a key on your keyboard to select it.";
-    if width > 835. {
-        row()
-            .modifier(Modifier::new().fill_max_width())
-            .item_spacing(Dp(14.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                group();
-                column()
-                    .modifier(Modifier::new().weight(1.))
-                    .children(move || info(hint, 13., MUTED));
-            });
-    } else {
-        group();
-    }
-    spacer().modifier(size(1., 8.));
-    if l == 0 {
-        flow_row()
-            .item_spacing(Dp(4.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                weighted("Base", 14., INK, 600);
-                info(
-                    "is the bottom layer. Every other layer falls through to it in the end.",
-                    14.,
-                    MUTED,
-                );
-            });
-    } else {
+    group();
+    if l != 0 {
+        spacer().modifier(size(1., 8.));
         wrap(move || {
             let e = ui.get();
             let map = &e.config.map;
@@ -612,7 +613,7 @@ fn tabs(ui: Ui, width: f64) {
         });
     }
 
-    spacer().modifier(size(1., 28.));
+    spacer().modifier(size(1., 6.));
 }
 fn legend(ui: Ui) {
     let e = ui.get();
@@ -692,17 +693,16 @@ pub fn stage(ui: Ui, width: f64) {
 }
 fn stage_content(ui: Ui, inner: f64) {
     let e = ui.get();
-    // Only the rendered rows subscribe to time. No frame task runs while paused.
+    // Only animated draw modifiers subscribe to time. No task runs while paused.
     let frame = remember(|| 130u32);
     let light = e.config.light;
     let running = e.page == Page::Lighting
         && e.animate
-        && light.zone != 3
-        && (light.effect != 0 || matches!(light.under, 2 | 3));
+        && LEDS.iter().any(|&led| preview(&e, led).animated());
     let reactive = matches!(light.effect, 8 | 9);
     let stop_after_hit = reactive && !matches!(light.under, 2 | 3);
     let trigger = if reactive { e.hit } else { 0 };
-    let rate = u128::from(e.config.fps.min(25));
+    let rate = u128::from(e.config.fps.min(60));
     compost_ui::launch(
         (running, trigger, light.effect, light.under, rate),
         async move {
@@ -728,7 +728,7 @@ fn stage_content(ui: Ui, inner: f64) {
     );
 
     if e.page == Page::Keymap {
-        tabs(ui, inner)
+        tabs(ui)
     } else {
         match e.page {
             Page::Game => info(
@@ -768,22 +768,23 @@ fn stage_content(ui: Ui, inner: f64) {
         .alignment(Alignment::TopStart)
         .children(move || {
             let e = ui.get();
-            let now = if e.page == Page::Lighting {
-                frame.get()
-            } else {
-                130
-            };
             if e.page == Page::Lighting {
                 for led in LEDS.iter().filter(|l| l.key.is_none()) {
                     let x = origin + board * (0.01 + 0.98 * led.x as f64 / 224.);
                     let y = height * (0.02 + 0.96 * led.y as f64 / 64.);
-                    let rgb = preview(&e, *led, now);
-                    spacer().modifier(
-                        Modifier::new()
-                            .offset(Dp(x - scale * 0.6), Dp(y - scale * 0.6))
-                            .size(Dp(scale * 1.2), Dp(scale * 1.2))
-                            .background_with_shape(color(rgb), rounded(scale)),
-                    );
+                    let pixel = preview(&e, *led);
+                    let base = Modifier::new()
+                        .offset(Dp(x - scale * 0.6), Dp(y - scale * 0.6))
+                        .size(Dp(scale * 1.2), Dp(scale * 1.2));
+                    spacer().modifier(if pixel.animated() {
+                        base.clip_shape(rounded(scale)).push_draw(LedPaint {
+                            frame,
+                            pixel,
+                            face: None,
+                        })
+                    } else {
+                        base.background_with_shape(color(pixel.sample(130)), rounded(scale))
+                    });
                 }
             }
             spacer().modifier(
@@ -810,7 +811,7 @@ fn stage_content(ui: Ui, inner: f64) {
                     h: (y + h).round() - y.round() - 2. * gap,
                     scale,
                 };
-                compost_ui::key(key.index, || keycap(ui, &e, &key, pos, now, gesture));
+                compost_ui::key(key.index, || keycap(ui, &e, &key, pos, frame, gesture));
             }
         });
     spacer().modifier(size(1., 14.));

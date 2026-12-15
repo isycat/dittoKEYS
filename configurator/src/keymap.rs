@@ -105,12 +105,54 @@ fn mod_names(mask: u8) -> String {
         .collect::<Vec<_>>()
         .join(" + ")
 }
-use isycat::lighting::{Hit, Led};
+use isycat::lighting::{Hit, Led, Light};
 
 pub fn rgb([r, g, b]: [u8; 3]) -> u32 {
     u32::from_be_bytes([0, r, g, b])
 }
-fn preview(e: &Editor, led: Led, now: u32) -> u32 {
+#[derive(Clone, Copy)]
+struct Preview {
+    light: Light,
+    led: Led,
+    hit: Option<Hit>,
+    paint: Option<[u8; 3]>,
+    indicator: Option<[u8; 3]>,
+}
+
+impl Preview {
+    fn sample(self, now: u32) -> u32 {
+        rgb(self
+            .light
+            .pixel(self.led, now, self.hit, self.paint, self.indicator))
+    }
+
+    // Fixed overlays and disabled zones need no animation subscription.
+    fn animated(self) -> bool {
+        let l = self.light;
+        if self.indicator.is_some() || self.paint.is_some() && l.show_paint || l.zone == 3 {
+            return false;
+        }
+        if self.led.key.is_none() {
+            if l.zone == 1 {
+                return false;
+            }
+            if l.under != 0 {
+                return matches!(l.under, 2 | 3);
+            }
+        } else if l.zone == 2 {
+            return false;
+        }
+        match l.effect {
+            0 => false,
+            8 => self
+                .hit
+                .is_some_and(|p| p.x == self.led.x && p.y == self.led.y),
+            _ => true,
+        }
+    }
+}
+
+fn preview(e: &Editor, led: Led) -> Preview {
     let c = &*e.config;
     let mut light = c.light;
     light.show_paint |= c.paint_mode;
@@ -122,12 +164,22 @@ fn preview(e: &Editor, led: Led, now: u32) -> u32 {
         Some(k) if d.game_key == Some(k) && game && c.game.led => light.game,
         _ => None,
     };
-    let hit = LEDS.iter().find(|p| p.key == Some(e.key)).map(|p| Hit {
-        at: 0,
-        x: p.x,
-        y: p.y,
-    });
-    rgb(light.pixel(led, now, hit, led.key.and_then(|k| c.paint[k]), indicator))
+    let hit = if matches!(light.effect, 8 | 9) {
+        LEDS.iter().find(|p| p.key == Some(e.key)).map(|p| Hit {
+            at: 0,
+            x: p.x,
+            y: p.y,
+        })
+    } else {
+        None
+    };
+    Preview {
+        light,
+        led,
+        hit,
+        paint: led.key.and_then(|k| c.paint[k]),
+        indicator,
+    }
 }
 
 pub fn name(c: &Config, id: u16) -> String {
@@ -932,7 +984,36 @@ mod tests {
             .iter()
             .find(|l| l.key == e.info().defaults.game_key)
             .unwrap();
-        assert_eq!(preview(&e, *led, 0), 0x00ff00);
+        let pixel = preview(&e, *led);
+        assert_eq!(pixel.sample(0), 0x00ff00);
+        assert!(!pixel.animated());
+    }
+
+    #[test]
+    fn static_leds_do_not_depend_on_the_animation_clock() {
+        let e = Editor::default();
+        let mut key = preview(&e, *LEDS.iter().find(|p| p.key == Some(e.key)).unwrap());
+        key.indicator = None;
+        key.paint = None;
+        key.light = Light::default();
+        assert!(key.animated());
+        assert_ne!(key.sample(0), key.sample(500));
+        key.paint = Some([0, 255, 255]);
+        assert!(!key.animated());
+        assert_eq!(key.sample(0), key.sample(500));
+        key.light.show_paint = false;
+        assert!(key.animated());
+        key.light.zone = 2;
+        assert!(!key.animated());
+        let mut edge = preview(&e, *LEDS.iter().find(|p| p.key.is_none()).unwrap());
+        edge.light = key.light;
+        assert!(edge.animated());
+        edge.light.under = 1;
+        assert!(!edge.animated());
+        edge.light.under = 3;
+        assert!(edge.animated());
+        edge.light.zone = 1;
+        assert!(!edge.animated());
     }
     #[compost]
     fn paint_editor() {

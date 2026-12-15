@@ -34,7 +34,11 @@ pub fn title(s: impl Into<String>, sz: f64, ink: u32) {
     weighted(s, sz, ink, 400);
 }
 pub fn weighted(s: impl Into<String>, sz: f64, ink: u32, weight: u16) {
+    weighted_at(Modifier::new(), s, sz, ink, weight)
+}
+pub fn weighted_at(m: Modifier, s: impl Into<String>, sz: f64, ink: u32, weight: u16) {
     text(s.into())
+        .modifier(m)
         .style(compost_components::md3::theme::TextStyle {
             font_size: Dp(sz),
             line_height: Some(Dp((sz * 1.2).round())),

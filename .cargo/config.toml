@@ -1,0 +1,28 @@
+# Keep the interactive rendering path optimized under cargo run and GPU tests.
+# Leave the firmware and its release size settings alone.
+[profile.dev.package.compost-ui]
+opt-level = 3
+
+[profile.dev.package.compost-ui-components]
+opt-level = 3
+
+[profile.dev.package.compost-ui-foundation]
+opt-level = 3
+
+[profile.dev.package.compost-ui-cosmic-text]
+opt-level = 3
+
+[profile.dev.package.compost-ui-glyphon]
+opt-level = 3
+
+[profile.dev.package.wgpu]
+opt-level = 3
+
+[profile.dev.package.wgpu-core]
+opt-level = 3
+
+[profile.dev.package.wgpu-hal]
+opt-level = 3
+
+[profile.dev.package.configurator]
+opt-level = 2

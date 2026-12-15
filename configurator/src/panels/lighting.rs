@@ -1,52 +1,98 @@
 use super::*;
-use compost_components::canvas::{DrawScope, canvas};
+use compost_components::{
+    image::{ContentScale, ImageData, image},
+    modifier::{Brush, ModifierExt as _},
+};
+use std::sync::OnceLock;
 
-// Use the firmware's actual pixel renderer on a miniature grid. Freeze time
-// so the tiles remain legible even with preview motion disabled.
-fn thumbnail(effect: u8, width: f64) {
-    canvas(move |scope: DrawScope| {
-        let l = isycat::lighting::Light {
-            effect,
-            ..Default::default()
-        };
-        let hit = Some(isycat::lighting::Hit {
-            at: 0,
-            x: 112,
-            y: 32,
-        });
-        let (cols, rows) = (33, 9);
-        for r in 0..rows {
-            for c in 0..cols {
-                let mut led = LEDS[0];
-                led.key = Some(0);
-                led.x = (c * 7) as u8;
-                led.y = (r * 8) as u8;
-                let time = match effect {
-                    1 => c * 64,
-                    2 => c / 11 * 680,
-                    8 => 0,
-                    _ => 132,
-                };
-                let x = scope.width / cols as f32;
-                let y = scope.height / rows as f32;
-                let rgb = keymap::rgb(l.pixel(led, time, hit, None, None));
-                scope.draw_rect([x * c as f32, y * r as f32], [x + 0.5, y + 0.5], color(rgb));
+// The miniatures are static even when the keyboard animates. Rasterize the
+// firmware samples once and reuse Compost's shared pixel data and content hash.
+fn tile_pixels(effect: u8) -> ImageData {
+    let l = isycat::lighting::Light {
+        effect,
+        ..Default::default()
+    };
+    let hit = Some(isycat::lighting::Hit {
+        at: 0,
+        x: 112,
+        y: 32,
+    });
+    const SCALE: usize = 3;
+    let (cols, rows) = (33usize, 9usize);
+    let mut pixels = Vec::with_capacity(cols * rows * SCALE * SCALE * 4);
+    for r in 0..rows {
+        let start = pixels.len();
+        for c in 0..cols {
+            let mut led = LEDS[0];
+            led.key = Some(0);
+            led.x = (c * 7) as u8;
+            led.y = (r * 8) as u8;
+            let time = match effect {
+                1 => c * 64,
+                2 => c / 11 * 680,
+                8 => 0,
+                _ => 132,
+            } as u32;
+            let [red, green, blue] = l.pixel(led, time, hit, None, None);
+            // Repeat samples so bilinear scaling keeps the distinct
+            // cells visible on the raindrops and splash tiles.
+            for _ in 0..SCALE {
+                pixels.extend_from_slice(&[red, green, blue, 255]);
             }
         }
-        if effect == 8 {
-            scope.draw_circle(
-                [scope.width * 0.5, scope.height * 0.5],
-                scope.height * 0.26,
-                color(0xf3374b),
-            );
-            scope.draw_circle(
-                [scope.width * 0.5, scope.height * 0.5],
-                scope.height * 0.12,
-                color(0xffffff),
-            );
+        let end = pixels.len();
+        for _ in 1..SCALE {
+            pixels.extend_from_within(start..end);
         }
-    })
-    .modifier(size(width, 28.).clip_shape(rounded(12.)));
+    }
+    ImageData::from_rgba(pixels, (cols * SCALE) as u32, (rows * SCALE) as u32)
+}
+
+fn tile(effect: u8) -> ImageData {
+    const N: usize = isycat::lighting::EFFECTS.len();
+    static TILES: [OnceLock<ImageData>; N] = [const { OnceLock::new() }; N];
+    TILES[effect as usize]
+        .get_or_init(|| tile_pixels(effect))
+        .clone()
+}
+
+#[test]
+fn effect_tiles_share_immutable_pixels_across_redraws() {
+    for i in 0..isycat::lighting::EFFECTS.len() {
+        let first = tile(i as u8);
+        assert_eq!(first.data.len(), (first.width * first.height * 4) as usize);
+        assert!(
+            first
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        );
+        let next = tile(i as u8);
+        assert!(std::sync::Arc::ptr_eq(&first.data, &next.data));
+    }
+}
+
+fn thumbnail(effect: u8, width: f64) {
+    let paint = move || {
+        image()
+            .painter(tile(effect))
+            .content_scale(ContentScale::FillBounds)
+            .modifier(size(width, 28.).clip_shape(rounded(12.)));
+    };
+    if effect == 8 {
+        // Keep the reactive highlight circular at every tile width.
+        boxed().alignment(Alignment::Center).children(move || {
+            paint();
+            spacer()
+                .modifier(size(14.56, 14.56).background_with_shape(color(0xf3374b), rounded(7.28)));
+            spacer()
+                .modifier(size(6.72, 6.72).background_with_shape(color(0xffffff), rounded(3.36)));
+        });
+    } else {
+        paint();
+    }
 }
 pub(super) fn toolbar(ui: Ui, width: f64) {
     wrap(move || {
@@ -250,19 +296,23 @@ pub(super) fn colour_sliders(ui: Ui, which: usize, hsv: [u8; 3]) {
                 .modifier(Modifier::new().weight(1.))
                 .alignment(Alignment::Center)
                 .children(move || {
-                    canvas(move |scope: DrawScope| {
-                        let stops = [
-                            0xff4040, 0xffe93d, 0x3bef64, 0x32e5ef, 0x4545ff, 0xfb3be4, 0xff4040,
-                        ];
-                        let gradient: [(f32, Color); 7] =
-                            std::array::from_fn(|i| (i as f32 / 6., color(stops[i])));
-                        scope.draw_linear_gradient([0., 0.], [scope.width, 0.], &gradient);
-                    })
-                    .modifier(
+                    let stops = [
+                        0xff4040, 0xffe93d, 0x3bef64, 0x32e5ef, 0x4545ff, 0xfb3be4, 0xff4040,
+                    ];
+                    let gradient = Brush::linear_gradient(
+                        [0., 0.],
+                        [f32::INFINITY, 0.],
+                        stops
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, rgb)| (i as f32 / 6., color(rgb))),
+                    );
+                    spacer().modifier(
                         Modifier::new()
                             .fill_max_width()
                             .height(Dp(14.))
-                            .clip_shape(rounded(7.)),
+                            .clip_shape(rounded(7.))
+                            .background(gradient),
                     );
                     let gesture = remember(|| std::sync::Arc::new(()));
                     compost_components::md3::slider::slider(hsv[0] as f32)
@@ -331,27 +381,23 @@ fn paint(ui: Ui, w: f64) {
                             let side = if active { 36. } else { 42. };
                             let shape = rounded(if active { 10. } else { 21. });
                             if hsv[2] == 0 {
-                                canvas(move |scope: DrawScope| {
-                                    scope.draw_rect(
-                                        [0., 0.],
-                                        [scope.width, scope.height],
-                                        color(0x17171c),
-                                    );
-                                    let d = scope.width / 9.;
-                                    for i in -5..5 {
-                                        let x = i as f32 * d * 2.;
-                                        scope.draw_polygon(
-                                            &[
-                                                [x, 0.],
-                                                [x + d, 0.],
-                                                [x + d + scope.width, scope.height],
-                                                [x + scope.width, scope.height],
-                                            ],
-                                            color(0x41404a),
-                                        );
+                                static STRIPES: OnceLock<ImageData> = OnceLock::new();
+                                let bitmap = STRIPES.get_or_init(|| {
+                                    let mut pixels = Vec::with_capacity(90 * 90 * 4);
+                                    for y in 0..90 {
+                                        for x in 0..90 {
+                                            pixels.extend_from_slice(if (x + 100 - y) % 20 < 10 {
+                                                &[0x41, 0x40, 0x4a, 255]
+                                            } else {
+                                                &[0x17, 0x17, 0x1c, 255]
+                                            });
+                                        }
                                     }
-                                })
-                                .modifier(size(side, side).clip_shape(shape));
+                                    ImageData::from_rgba(pixels, 90, 90)
+                                });
+                                image()
+                                    .painter(bitmap.clone())
+                                    .modifier(size(side, side).clip_shape(shape));
                             } else {
                                 surface()
                                     .modifier(size(side, side))
