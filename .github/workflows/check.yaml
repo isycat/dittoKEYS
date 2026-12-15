@@ -1,0 +1,63 @@
+---
+name: Check
+
+"on":
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust targets
+        run: rustup target add thumbv7em-none-eabihf wasm32-unknown-unknown
+
+      - name: Fetch locked dependencies for the offline firmware builds
+        run: cargo fetch --locked --target thumbv7em-none-eabihf --target x86_64-pc-windows-msvc --target wasm32-unknown-unknown
+
+      - name: Test firmware image validation and offline SAM-BA transcripts
+        run: cargo test --locked --manifest-path firmware-image/Cargo.toml
+
+      - name: Build and verify native, VIA and combined ARM images
+        run: cargo run --locked --offline --manifest-path build-check/Cargo.toml
+
+      - name: Select the completed firmware bundle
+        run: |
+          $runs = @(Get-ChildItem -Path target/build-check/*/timings.csv -File)
+          if ($runs.Count -ne 1) { throw "Expected one build-check result" }
+          $run = $runs[0]
+          if (((Import-Csv -LiteralPath $run.FullName).mode -join ',') -ne 'native,via,both') {
+            throw "Incomplete firmware build"
+          }
+          "DITTOKEYS_BUNDLE=$($run.DirectoryName)" >> $env:GITHUB_ENV
+
+      - name: Test workspace
+        run: cargo test --locked --workspace
+
+      - name: Build bundled desktop configurator
+        run: cargo build --locked -p configurator
+
+      - name: Build bundled WASM configurator and browser bindings
+        run: cargo run --locked --manifest-path web-package/Cargo.toml
+
+      - name: Check browser package
+        run: |
+          foreach ($name in 'index.html', 'configurator.js', 'configurator_bg.wasm') {
+            $file = Get-Item -LiteralPath "target/web/$name" -ErrorAction Stop
+            if ($file.Length -eq 0) { throw "Empty package file $name" }
+          }
+          $header = Get-Content -LiteralPath target/web/configurator_bg.wasm -AsByteStream -TotalCount 8
+          if (($header -join ',') -ne '0,97,115,109,1,0,0,0') { throw "Invalid WASM header" }
+...
