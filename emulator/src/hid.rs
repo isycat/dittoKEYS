@@ -53,6 +53,12 @@ pub(super) const AFTER: &[Request] = &[
     (328_000, PROTOCOL, &[1]),
 ];
 pub(super) fn verify(m: &Machine) {
+    let times = crate::suspend::led_transitions(m);
+    let [off, wake] = times[..] else {
+        panic!("LED transitions {times:?}");
+    };
+    assert!((RESET_US..RESET_US + 2_000).contains(&off));
+    assert!((RESET_US + 250_000..RESET_US + 260_000).contains(&wake));
     if std::env::var_os("CTRL_TRACE").is_some() {
         println!("Keyboard control trace {:?}", m.reports);
     }

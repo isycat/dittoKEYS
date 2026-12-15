@@ -9,6 +9,7 @@ mod matrix;
 mod peripherals;
 mod power;
 mod storage;
+mod suspend;
 mod symbols;
 mod transfer;
 mod usb;
@@ -55,6 +56,7 @@ enum Scenario {
     Matrix,
     AltGr,
     Power,
+    Suspend,
     Hid,
 }
 impl Scenario {
@@ -68,6 +70,7 @@ impl Scenario {
             ("CTRL_MATRIX", Self::Matrix),
             ("CTRL_ALTGR", Self::AltGr),
             ("CTRL_POWER", Self::Power),
+            ("CTRL_SUSPEND", Self::Suspend),
             ("CTRL_HID", Self::Hid),
         ] {
             if env::var_os(flag).is_some() {
@@ -90,6 +93,7 @@ impl Scenario {
             Self::Matrix => matrix::END_US,
             Self::AltGr => altgr::END_US,
             Self::Power => power::END_US,
+            Self::Suspend => suspend::END_US,
             Self::Hid => hid::END_US,
         }
     }
@@ -100,6 +104,7 @@ impl Scenario {
             Self::Matrix => matrix::TRACE,
             Self::AltGr => altgr::TRACE,
             Self::Hid => hid::TRACE,
+            Self::Suspend => suspend::TRACE,
             Self::Basic | Self::Extended => TRACE,
             Self::Bench | Self::Power => &[],
         };
@@ -434,7 +439,13 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     }
     peripherals::check_hub(&m.hub);
     m.led.verify();
-    m.shift.verify(m.port_two, m.scenario == Scenario::Power);
+    m.shift.verify(
+        m.port_two,
+        matches!(
+            m.scenario,
+            Scenario::Power | Scenario::Suspend | Scenario::Hid
+        ),
+    );
     if !qmk {
         m.usb.verify();
     }
@@ -479,6 +490,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         Scenario::Matrix => matrix::verify(m),
         Scenario::AltGr => altgr::verify(m),
         Scenario::Power => power::verify(m),
+        Scenario::Suspend => suspend::verify(m),
         Scenario::Hid => hid::verify(m),
         Scenario::Basic | Scenario::Extended => verify_basic(m),
     }

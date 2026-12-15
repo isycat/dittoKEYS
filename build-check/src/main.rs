@@ -281,6 +281,7 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
         true,
         &[("CTRL_POWER", "1"), ("CTRL_PORT_TWO", "1")],
     )?;
+    play("both", "suspend", true, &[("CTRL_SUSPEND", "1")])?;
     play("both", "HID", false, &[("CTRL_HID", "1")])?;
     play(
         "both",

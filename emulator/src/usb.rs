@@ -26,7 +26,8 @@ pub(super) struct Host {
     phase: Phase,
     ready: [u8; 8],
     flags: [u8; 8],
-    reset: u8,
+    intflag: u16,
+    fsm: u8,
     done: [u64; 8],
     next: u64,
     data: Vec<u8>,
@@ -53,6 +54,7 @@ impl Host {
     pub(super) fn new(frame: u64, traffic: bool, hid: bool) -> Self {
         Self {
             frame,
+            fsm: 2,
             hid,
             raw_limit: if traffic { 644 } else { 4 },
             next_raw: 100_000,
@@ -262,7 +264,24 @@ fn input(cpu: &mut Cpu, ep: usize) {
 fn poll(cpu: &mut Cpu) {
     let now = cpu.get_data().time_us();
     let timed = cpu.get_data().elapsed_us();
+    let suspend = cpu.get_data().scenario == crate::Scenario::Suspend;
     let h = &mut cpu.get_data_mut().usb;
+    if suspend {
+        let state = crate::suspend::state(timed);
+        if state != h.fsm {
+            h.fsm = state;
+            h.intflag |= match state {
+                4 => 1,
+                8 => 1 << 9,
+                16 => 16,
+                2 => 32,
+                _ => unreachable!(),
+            };
+        }
+        if state != 2 {
+            return;
+        }
+    }
     for ep in 0..8 {
         if h.done[ep] != 0 && now >= h.done[ep] {
             h.done[ep] = 0;
@@ -276,7 +295,7 @@ fn poll(cpu: &mut Cpu) {
     h.next = now + 1;
     match h.phase {
         Phase::Reset => {
-            h.reset = 8;
+            h.intflag |= 8;
             h.phase = Phase::Request(0);
         }
         Phase::Request(n) => {
@@ -339,6 +358,10 @@ fn poll(cpu: &mut Cpu) {
     }
 }
 pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
+    if !write && address == USB + 0xd && cpu.get_data().scenario == crate::Scenario::Suspend {
+        let state = crate::suspend::state(cpu.get_data().elapsed_us());
+        cpu.mem_write(address, &[state]).unwrap();
+    }
     if cpu.get_data().qmk || cpu.get_data().warmup == 0 {
         return;
     }
@@ -349,10 +372,10 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
     let h = &mut cpu.get_data_mut().usb;
     let v = value as u8;
     match offset {
-        0x1c if write => h.reset &= !v,
+        0x1c if write => h.intflag &= !(value as u16),
         0x1c => {
-            let b = h.reset;
-            cpu.mem_write(address, &[b, 0]).unwrap()
+            let b = h.intflag.to_le_bytes();
+            cpu.mem_write(address, &b).unwrap()
         }
         0x20 if !write => {
             let bits = h

@@ -8,14 +8,14 @@ pub(super) struct Shift {
     pub(super) latches: Vec<(u64, u16)>,
 }
 impl Shift {
-    pub(super) fn verify(&self, port_two: bool, power: bool) {
+    pub(super) fn verify(&self, port_two: bool, check_startup_only: bool) {
         let (route, final_state) = if port_two {
             (0xe560u16, 0xe350)
         } else {
             (0xcea0, 0xcb90)
         };
         let mut states: Vec<_> = self.latches.iter().map(|&(_, word)| word).collect();
-        if power && let Some(i) = states.iter().position(|&s| s == final_state) {
+        if check_startup_only && let Some(i) = states.iter().position(|&s| s == final_state) {
             states.truncate(i + 1)
         }
         states.dedup();
