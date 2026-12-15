@@ -12,7 +12,7 @@ From the repository root with a stable Rust development toolchain, run
 cargo run --locked -p configurator
 ```
 
-For a standalone Windows build, run the following from the repository root and launch `target\release\configurator.exe`. The speed setting applies only to this command so the ARM build keeps its size optimizations.
+For a standalone Windows build, run the following from the repository root and launch `target\release\dittoKEYS.exe`. The speed setting applies only to this command so the ARM build keeps its size optimizations.
 
 ```powershell
 cargo build --locked --release --config profile.release.opt-level=3 -p configurator

@@ -72,19 +72,7 @@ fn keyboard_position() {
                 .is_some()
         );
         if width >= 900 {
-            let snapshot = r.inspect_components();
-            let top = |label: &str| {
-                snapshot
-                    .matching_label(label)
-                    .filter_map(|n| n.bounds())
-                    .map(|b| b.y)
-                    .min_by(f32::total_cmp)
-                    .unwrap()
-            };
-            assert!(
-                top("Update firmware") <= top("Device settings"),
-                "Navigation rail starts below the device header"
-            );
+            assert_alignment(&r);
         }
         let base = bounds(&r, "Base", width);
         assert_eq!(base.len(), 87);
@@ -155,4 +143,38 @@ fn keyboard_position() {
         "Keyboard bounds changed from Base (x,y,w,h)\n{}",
         differences.join("\n")
     );
+}
+
+fn assert_alignment(r: &HeadlessRenderer) {
+    let snapshot = r.inspect_components();
+    let center = |label: &str| {
+        let b = snapshot
+            .matching_label(label)
+            .filter_map(|n| n.bounds())
+            .max_by(|a, b| a.width.total_cmp(&b.width))
+            .unwrap();
+        (b.x + b.width / 2., b.y + b.height / 2.)
+    };
+    let update = center("Update firmware");
+    let rail = center("Keymap");
+    let device = center("Device settings");
+    assert!(
+        (update.0 - rail.0).abs() <= 1. && (update.1 - device.1).abs() <= 1.,
+        "Update center {update:?} should align with rail {rail:?} and device {device:?}"
+    );
+}
+
+#[test]
+#[ignore = "Requires a graphics adapter"]
+fn rail_at_150_percent() {
+    let mut r = super::entry()
+        .into_headless(HeadlessConfig {
+            width: 1920,
+            height: 1350,
+            scale_factor: 1.5,
+            ..Default::default()
+        })
+        .unwrap();
+    r.render_frames(4);
+    assert_alignment(&r);
 }
