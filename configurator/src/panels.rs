@@ -1,11 +1,675 @@
 use super::*;
-pub fn show(ui:Ui,page:Page,width:f64){
- let e=ui.get();
- card(width,PANEL,move||{
- heading("Device",true);
- note(format!("{}    ·    {} keys    ·    {} LEDs",isycat::NAME,KEYS.len(),LEDS.len()),MUTED);
- toggle("N-key rollover",e.config.nkro,move|v|ui.with_mut(|s|s.edit(|c|c.nkro=v)));
- toggle("Dim LEDs on weak USB ports",e.config.power_limit,move|v|ui.with_mut(|s|s.edit(|c|c.power_limit=v)));
- toggle("Always power the extra USB-C port",e.config.extra_port,move|v|ui.with_mut(|s|s.edit(|c|c.extra_port=v)));
- });
+use compost_foundation::modifier::{ClickableArgs, PointerEventContext};
+use keymap::name;
+
+pub fn show(ui: Ui, page: Page, width: f64) {
+    let pair = move |left: fn(Ui, f64), right: fn(Ui, f64)| {
+        if width >= 860. {
+            let w = (width - 14.) / 2.;
+            row().item_spacing(Dp(14.)).children(move || {
+                column().item_spacing(Dp(14.)).children(move || left(ui, w));
+                column()
+                    .item_spacing(Dp(14.))
+                    .children(move || right(ui, w));
+            });
+        } else {
+            left(ui, width);
+            right(ui, width);
+        }
+    };
+    match page {
+        Page::Behaviour => pair(remaps, taps),
+        Page::Typing => pair(texts, typing),
+        Page::Lighting => pair(effects, colours),
+        Page::Game => pair(game, game_light),
+        Page::Device => pair(device, usb),
+        Page::Ide => card(width, PANEL, || {
+            heading("Firmware IDE", false);
+            note(
+                "The desktop editor for custom Rust is planned. You can already edit the isycat crate in your Rust editor.",
+                MUTED,
+            );
+        }),
+        Page::Keymap => unreachable!(),
+    }
+}
+
+fn choose(ui: Ui, t: Target, code: u16) {
+    let label = ui.with(|s| name(&s.config, code));
+    chip(format!("{}    {label}", t.label()), false, move || {
+        ui.with_mut(|s| s.pick(t))
+    });
+}
+fn remaps(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        let e = ui.get();
+        let s = e.config.settings;
+        heading("Navigation remaps", false);
+        for rules in s.rules.chunk_by(|a, b| a.group == b.group) {
+            let id = rules[0].group;
+            let bit = 1 << id;
+            let labels = [
+                "Page navigation",
+                "Home and End",
+                "Line navigation",
+                "Word navigation",
+                "Tab switching",
+            ];
+            toggle(
+                labels
+                    .get(id as usize)
+                    .copied()
+                    .unwrap_or("Custom shortcut"),
+                s.groups & bit != 0,
+                move |v| {
+                    ui.with_mut(|s| {
+                        s.edit(|c| {
+                            if v {
+                                c.settings.groups |= bit
+                            } else {
+                                c.settings.groups &= !bit
+                            }
+                        })
+                    })
+                },
+            );
+            let text = rules
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} → {}",
+                        name(&e.config, (u16::from(r.need) << 8) | u16::from(r.key)),
+                        name(&e.config, r.send)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("     ");
+            note(text, if s.groups & bit != 0 { TEAL } else { MUTED });
+        }
+    });
+    card(w, PANEL, move || {
+        heading("Modifier handling", false);
+        let s = ui.with(|e| e.config.settings);
+        choose(ui, Target::Mask, s.mask as u16);
+        note(
+            "Tap the mask key before hiding Alt to keep the Windows menu closed.",
+            MUTED,
+        );
+        toggle("Hide removed modifiers until release", s.hide, move |v| {
+            ui.with_mut(|s| s.edit(|c| c.settings.hide = v))
+        });
+        toggle(
+            "Add new modifiers before removing old ones",
+            s.add_first,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.add_first = v)),
+        );
+    });
+}
+
+fn pad(ui: Ui, slot: Option<usize>) {
+    let start = remember(|| None::<compost_ui::time::Instant>);
+    let result = remember(String::new);
+    let label = if slot.is_some() {
+        "Press and hold"
+    } else {
+        "Tap once or twice"
+    };
+    let modifier = Modifier::new()
+        .fill_max_width()
+        .height(Dp(52.))
+        .clickable(ClickableArgs {
+            label: Some(label.into()),
+            on_press: Some(
+                (move |p: PointerEventContext| {
+                    let previous = start.get();
+                    start.set(Some(p.timestamp));
+                    if slot.is_none() {
+                        let elapsed =
+                            previous.map(|t| p.timestamp.saturating_duration_since(t).as_millis());
+                        let e = ui.get();
+                        let s = e.config.settings;
+                        let double = elapsed.is_some_and(|delta| delta < s.dance_ms as u128);
+                        if double {
+                            start.set(None)
+                        }
+                        result.set(format!(
+                            "{}   ·   {}",
+                            if double { "Double tap" } else { "Single tap" },
+                            name(&e.config, s.dance[usize::from(double)])
+                        ));
+                    }
+                })
+                .into(),
+            ),
+            on_release: Some(
+                (move |p: PointerEventContext| {
+                    if let (Some(i), Some(t)) = (slot, start.get()) {
+                        let ms = p.timestamp.saturating_duration_since(t).as_millis();
+                        let e = ui.get();
+                        let s = e.config.settings;
+                        let (tap, hold) = s.tap_hold[i];
+                        let (op, code) = if ms >= s.hold_ms as u128 {
+                            ("Hold", hold)
+                        } else {
+                            ("Tap", tap)
+                        };
+                        result.set(format!(
+                            "{op}   ·   {ms} ms   ·   {}",
+                            name(&e.config, code)
+                        ));
+                    }
+                })
+                .into(),
+            ),
+            ..Default::default()
+        });
+    surface()
+        .style(fill(ACCENT_BG))
+        .modifier(modifier)
+        .shape(rounded(15.))
+        .content_alignment(Alignment::Center)
+        .child(move || {
+            let s = result.get();
+            title(
+                if s.is_empty() { label.to_string() } else { s },
+                14.,
+                ACCENT,
+            );
+        });
+}
+fn taps(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        heading("Tap dance", false);
+        let s = ui.with(|s| s.config.settings);
+        wrap(move || {
+            for (i, code) in s.dance.into_iter().enumerate() {
+                choose(ui, Target::Dance(i), code)
+            }
+        });
+        range("Double tap", s.dance_ms, 100, 2550, 10, " ms", move |v| {
+            ui.with_mut(|s| s.edit(|c| c.settings.dance_ms = v))
+        });
+        pad(ui, None);
+    });
+    card(w, PANEL, move || {
+        heading("Tap or hold", false);
+        let s = ui.with(|s| s.config.settings);
+        range("Hold after", s.hold_ms, 50, 2550, 10, " ms", move |v| {
+            ui.with_mut(|s| s.edit(|c| c.settings.hold_ms = v))
+        });
+        toggle(
+            "Hold when another key is pressed",
+            s.interrupt_hold,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.interrupt_hold = v)),
+        );
+        for (i, (tap, hold)) in s.tap_hold.into_iter().enumerate() {
+            wrap(move || {
+                choose(ui, Target::Tap(i), tap);
+                choose(ui, Target::Hold(i), hold)
+            });
+            pad(ui, Some(i));
+        }
+        note(
+            "Test pads show the action locally. No keystrokes are sent.",
+            MUTED,
+        );
+    });
+}
+fn texts(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        let e = ui.get();
+        heading("Type text", false);
+        note(
+            format!(
+                "{} of 480 bytes used   ·   Select a slot to edit",
+                e.config.text_bytes()
+            ),
+            MUTED,
+        );
+        wrap(move || {
+            let e = ui.get();
+            for (i, t) in e.config.texts.iter().enumerate() {
+                let s = if t.plain().is_empty() {
+                    format!("+ {}", i + 1)
+                } else {
+                    format!(
+                        "{}   {}",
+                        i + 1,
+                        t.plain().chars().take(10).collect::<String>()
+                    )
+                };
+                chip(s, i == e.text_slot, move || ui.with_mut(|s| s.load_text(i)));
+            }
+        });
+        title(format!("Slot {}", e.text_slot + 1), 16., INK);
+        compost_ui::key(e.epoch, || {
+            field("Text", e.draft.clone(), move |v| {
+                ui.with_mut(|s| s.draft = v)
+            });
+            field("With Shift (optional)", e.shift.clone(), move |v| {
+                ui.with_mut(|s| s.shift = v)
+            });
+        });
+        let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
+        let layer = e.config.map.layers[e.layer].name;
+        wrap(move || {
+            chip("Save text", false, move || {
+                ui.with_mut(|s| s.save_text(false))
+            });
+            chip(format!("Assign to {k} · {layer}"), true, move || {
+                ui.with_mut(|s| s.save_text(true))
+            });
+        });
+    });
+    card(w, PANEL, move || {
+        heading("Character packs", false);
+        note(
+            "Add missing letters as text actions, then assign them from the key picker.",
+            MUTED,
+        );
+        wrap(move || {
+            for (label, a, b) in [
+                ("Swedish", "åäö", "ÅÄÖ"),
+                ("Danish & Norwegian", "æøå", "ÆØÅ"),
+                ("German", "äöüß", "ÄÖÜẞ"),
+                ("Spanish", "ñ¿¡", "Ñ¿¡"),
+                ("Punctuation", "—–…“”", "—–…“”"),
+            ] {
+                let added = ui.with(|s| {
+                    a.chars()
+                        .all(|ch| s.config.texts.iter().any(|t| t.plain() == ch.to_string()))
+                });
+                chip(
+                    format!("{} {label}", if added { "−" } else { "+" }),
+                    added,
+                    move || {
+                        ui.with_mut(|s| {
+                            if added {
+                                s.remove_pack(a)
+                            } else {
+                                s.pack(a, b)
+                            }
+                        })
+                    },
+                );
+            }
+        });
+    });
+}
+fn typing(ui: Ui, w: f64) {
+    use isycat::typing::{Method, method};
+    card(w, PANEL, move || {
+        let e = ui.get();
+        heading("Try any text", false);
+        field("Preview text", e.trial.clone(), move |v| {
+            ui.with_mut(|s| s.trial = v)
+        });
+        let mut warning = false;
+        let mut reports = 0u64;
+        for ch in e.trial.chars() {
+            reports += match method(ch) {
+                Method::Key(_) => 2,
+                Method::AltCode(_) => 10,
+                Method::AltX(c) => {
+                    warning = true;
+                    2 + 2 * format!("{:04X}", c as u32).len() as u64
+                }
+            };
+        }
+        wrap(move || {
+            let e = ui.get();
+            for ch in e.trial.chars().take(48) {
+                let (label, ink) = match method(ch) {
+                    Method::Key(code) => (name(&e.config, code), INK),
+                    Method::AltCode(n) => (format!("{ch}   Alt + 0{n:03}"), TEAL),
+                    Method::AltX(c) => (format!("{ch}   {:04X} Alt+X", c as u32), WARN),
+                };
+                badge(label, CHIP, ink);
+            }
+            if e.trial.chars().count() > 48 {
+                badge("…", CHIP, MUTED)
+            }
+        });
+        note(
+            format!(
+                "About {} ms for {} characters, excluding lock changes",
+                reports * u64::from(e.config.timing.key_ms.max(1)),
+                e.trial.chars().count()
+            ),
+            MUTED,
+        );
+        if warning {
+            note(
+                "Alt+X requires an application that supports Unicode conversion.",
+                WARN,
+            )
+        }
+    });
+    card(w, PANEL, move || {
+        let t = ui.with(|s| s.config.timing);
+        heading("Windows · US layout", false);
+        note(
+            "Characters outside the US layout use Windows Alt codes where possible. Num Lock is restored after typing.",
+            MUTED,
+        );
+        range("Key delay", t.key_ms, 1, 100, 1, " ms", move |v| {
+            ui.with_mut(|s| s.edit(|c| c.timing.key_ms = v))
+        });
+        range(
+            "Num Lock wait",
+            t.confirm_ms,
+            10,
+            2500,
+            10,
+            " ms",
+            move |v| ui.with_mut(|s| s.edit(|c| c.timing.confirm_ms = v)),
+        );
+        range(
+            "Restore after",
+            t.restore_ms,
+            0,
+            5000,
+            10,
+            " ms",
+            move |v| ui.with_mut(|s| s.edit(|c| c.timing.restore_ms = v)),
+        );
+    });
+    card(w, PANEL, move || {
+        heading("AltGr", false);
+        note(
+            "Hold Right Alt to use the AltGr layer. Inherited keys keep Right Alt held.",
+            MUTED,
+        );
+        wrap(move || {
+            chip("Edit AltGr layer", false, move || {
+                ui.with_mut(|s| {
+                    s.layer = 1;
+                    s.navigate(Page::Keymap)
+                })
+            });
+            chip("Assign AltGr key", false, move || {
+                ui.with_mut(|s| {
+                    s.layer = 0;
+                    s.assign(0x5221);
+                    s.navigate(Page::Keymap)
+                })
+            });
+        });
+    });
+}
+
+fn game(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        let g = ui.with(|s| s.config.game);
+        heading("Game mode", false);
+        toggle("Follow the PC’s Num Lock", g.follow, move |v| {
+            ui.with_mut(|s| s.edit(|c| c.game.follow = v))
+        });
+        if !g.follow {
+            toggle("Game mode on", g.active, move |v| {
+                ui.with_mut(|s| s.edit(|c| c.game.active = v))
+            });
+        }
+        toggle(
+            "Disable remaps and AltGr during games",
+            g.bypass,
+            move |v| ui.with_mut(|s| s.edit(|c| c.game.bypass = v)),
+        );
+        toggle("Replace F1 outside games", g.swap, move |v| {
+            ui.with_mut(|s| s.edit(|c| c.game.swap = v))
+        });
+        if g.swap {
+            choose(ui, Target::Game, g.target);
+        }
+    });
+}
+fn game_light(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        let e = ui.get();
+        heading("F1 indicator", false);
+        toggle("Light F1 in game mode", e.config.game.led, move |v| {
+            ui.with_mut(|s| s.edit(|c| c.game.led = v))
+        });
+        if e.config.game.led {
+            colour_sliders(ui, 5, e.config.light.game.unwrap_or([85, 255, 255]));
+        }
+    });
+}
+
+fn usb(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        let e = ui.get();
+        heading("USB and scanning", true);
+        toggle("N-key rollover", e.config.nkro, move |v| {
+            ui.with_mut(|s| s.edit(|c| c.nkro = v))
+        });
+        toggle(
+            "Dim LEDs on weak USB ports",
+            e.config.power_limit,
+            move |v| ui.with_mut(|s| s.edit(|c| c.power_limit = v)),
+        );
+        toggle(
+            "Always power the extra USB-C port",
+            e.config.extra_port,
+            move |v| ui.with_mut(|s| s.edit(|c| c.extra_port = v)),
+        );
+        range(
+            "Debounce",
+            e.config.settings.debounce,
+            0,
+            100,
+            1,
+            " ms",
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.debounce = v)),
+        );
+    });
+}
+fn device(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        let e = ui.get();
+        heading("Device", true);
+        title(isycat::NAME, 24., INK);
+        note(
+            format!(
+                "{} keys   ·   {} × {} matrix   ·   {} LEDs",
+                KEYS.len(),
+                isycat::ROWS,
+                isycat::COLS,
+                LEDS.len()
+            ),
+            MUTED,
+        );
+        note("SAMD51J18A   ·   IS31FL3733   ·   USB2422", TEAL);
+        if e.connected {
+            title(format!("VBUS   {} mV", e.voltage), 16., INK)
+        }
+        note(
+            "Connect to a dittoKEYS native build to read or apply settings. VIA builds use the VIA configurator.",
+            MUTED,
+        );
+    });
+}
+
+fn effects(ui: Ui, w: f64) {
+    use isycat::lighting::{EFFECTS, ZONES};
+    card(w, PANEL, move || {
+        heading("Effects", true);
+        let light = ui.with(|s| s.config.light);
+        wrap(move || {
+            for (i, z) in ZONES.into_iter().enumerate() {
+                chip(z, i == light.zone as usize, move || {
+                    ui.with_mut(|s| s.edit(|c| c.light.zone = i as u8))
+                })
+            }
+        });
+        wrap(move || {
+            for (i, label) in EFFECTS.into_iter().enumerate() {
+                let active = light.effect == i as u8;
+                surface()
+                    .modifier(size(116., 64.))
+                    .style(fill(if active { ACCENT_BG } else { CHIP }))
+                    .shape(rounded(14.))
+                    .content_alignment(Alignment::Center)
+                    .accessibility_label(label)
+                    .on_click(move || ui.with_mut(|s| s.edit(|c| c.light.effect = i as u8)))
+                    .child(move || {
+                        column()
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .item_spacing(Dp(6.))
+                            .children(move || {
+                                row().item_spacing(Dp(2.)).children(move || {
+                                    let mut l = light;
+                                    l.effect = i as u8;
+                                    l.zone = 0;
+                                    for j in 0..10 {
+                                        let mut led = LEDS[0];
+                                        led.key = Some(0);
+                                        led.x = 25 * j;
+                                        led.y = 8 * j;
+                                        let hit = isycat::lighting::Hit {
+                                            at: 0,
+                                            x: 100,
+                                            y: 32,
+                                        };
+                                        let rgb =
+                                            keymap::rgb(l.pixel(led, 130, Some(hit), None, None));
+                                        surface()
+                                            .modifier(size(7., 11.))
+                                            .style(fill(rgb))
+                                            .shape(rounded(2.));
+                                    }
+                                });
+                                title(label, 14., if active { ACCENT } else { INK });
+                            });
+                    });
+            }
+        });
+        range("Speed", light.speed.into(), 0, 255, 1, "", move |v| {
+            ui.with_mut(|s| s.edit(|c| c.light.speed = v as u8))
+        });
+        colour_sliders(ui, 0, light.hsv);
+    });
+    card(w, PANEL, move || {
+        heading("Underglow", false);
+        let l = ui.with(|s| s.config.light);
+        wrap(move || {
+            for (i, name) in ["Follow keys", "Solid", "Breathing", "Rainbow", "Off"]
+                .into_iter()
+                .enumerate()
+            {
+                chip(name, l.under == i as u8, move || {
+                    ui.with_mut(|s| s.edit(|c| c.light.under = i as u8))
+                });
+            }
+        });
+        if (1..=3).contains(&l.under) {
+            colour_sliders(ui, 1, l.under_hsv);
+        }
+    });
+}
+fn set_colour(ui: Ui, which: usize, hsv: [u8; 3]) {
+    ui.with_mut(|s| {
+        if which == 2 {
+            s.brush = Some(hsv);
+            s.painting = true
+        } else {
+            s.edit(|c| match which {
+                0 => c.light.hsv = hsv,
+                1 => c.light.under_hsv = hsv,
+                3 => c.light.caps = Some(hsv),
+                4 => c.light.scroll = Some(hsv),
+                _ => c.light.game = Some(hsv),
+            })
+        }
+    });
+}
+fn colour_sliders(ui: Ui, which: usize, hsv: [u8; 3]) {
+    surface()
+        .modifier(Modifier::new().fill_max_width().height(Dp(8.)))
+        .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))))
+        .shape(rounded(4.));
+    for (i, label) in ["Hue", "Saturation", "Brightness"].into_iter().enumerate() {
+        range(label, hsv[i].into(), 0, 255, 1, "", move |v| {
+            let mut next = hsv;
+            next[i] = v as u8;
+            set_colour(ui, which, next);
+        });
+    }
+}
+fn colours(ui: Ui, w: f64) {
+    card(w, PANEL, move || {
+        let e = ui.get();
+        heading("Paint keys", false);
+        toggle(
+            "Show painted colours",
+            e.config.light.show_paint,
+            move |v| ui.with_mut(|s| s.edit(|c| c.light.show_paint = v)),
+        );
+        wrap(move || {
+            for (i, hsv) in [0, 21, 43, 64, 85, 106, 128, 149, 170, 191, 213, 234]
+                .map(|h| [h, 255, 255])
+                .into_iter()
+                .chain([[0, 0, 255], [28, 96, 255], [0, 0, 0]])
+                .enumerate()
+            {
+                surface()
+                    .modifier(size(30., 30.))
+                    .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))))
+                    .shape(rounded(if e.brush == Some(hsv) { 6. } else { 15. }))
+                    .accessibility_label(format!("Colour {}", i + 1))
+                    .on_click(move || set_colour(ui, 2, hsv));
+            }
+        });
+        wrap(move || {
+            chip("Paint", e.painting && e.brush.is_some(), move || {
+                ui.with_mut(|s| {
+                    s.painting = true;
+                    s.brush.get_or_insert([191, 255, 255]);
+                })
+            });
+            chip("Erase", e.painting && e.brush.is_none(), move || {
+                ui.with_mut(|s| {
+                    s.painting = true;
+                    s.brush = None
+                })
+            });
+            chip("Done", !e.painting, move || {
+                ui.with_mut(|s| s.painting = false)
+            });
+            chip("Clear all", false, move || {
+                ui.with_mut(|s| s.edit(|c| c.paint.fill(None)))
+            });
+        });
+        if let Some(hsv) = e.brush {
+            colour_sliders(ui, 2, hsv)
+        }
+    });
+    card(w, PANEL, move || {
+        heading("Lock indicators", true);
+        let l = ui.with(|s| s.config.light);
+        toggle(
+            "Keep indicators visible when lighting is off",
+            l.indicators_over_off,
+            move |v| ui.with_mut(|s| s.edit(|c| c.light.indicators_over_off = v)),
+        );
+        for (which, label, col) in [
+            (3, "Caps Lock", l.caps),
+            (4, "Scroll Lock · Mic muted", l.scroll),
+        ] {
+            toggle(label, col.is_some(), move |v| {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        if which == 3 {
+                            c.light.caps = v.then_some([0, 0, 255])
+                        } else {
+                            c.light.scroll = v.then_some([0, 255, 255])
+                        }
+                    })
+                })
+            });
+            if let Some(hsv) = col {
+                colour_sliders(ui, which, hsv)
+            }
+        }
+    });
 }
