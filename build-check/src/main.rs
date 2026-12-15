@@ -271,6 +271,12 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
     play("both", "behavior", true, &[("CTRL_BEHAVIOR", "1")])?;
     play("both", "symbols", true, &[("CTRL_SYMBOLS", "1")])?;
     play("both", "HID", false, &[("CTRL_HID", "1")])?;
+    play(
+        "both",
+        "VIA macro reboot",
+        false,
+        &[("CTRL_STORAGE", "shared"), ("CTRL_VIA_MACRO", "1")],
+    )?;
     play("both", "benchmark", true, &[("CTRL_BENCH", "1")])?;
     play(
         "both",
