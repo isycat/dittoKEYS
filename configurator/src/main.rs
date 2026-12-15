@@ -51,7 +51,7 @@ fn transfer(state: Ui, apply: bool) {
         Some(apply.then(|| (*e.config).clone()))
     });
     if let Some(action) = action {
-        connection::start(action, move |result| {
+        connection::start(state, action, move |result| {
             state.with_mut(|e| {
                 e.busy = false;
                 match result {
@@ -383,5 +383,22 @@ fn preview_snapshot() {
             &pixels,
         )
         .unwrap();
+        if y == 0. {
+            for (sx, sy, ex, ey, expected) in [
+                (267., 361., 325., 361., "s: A"),
+                (462., 787., 268., 361., "a: B"),
+            ] {
+                let src = PxPosition::from_f32_xy(sx, sy);
+                let dst = PxPosition::from_f32_xy(ex, ey);
+                renderer.pointer_move(MOUSE_POINTER_ID, src);
+                renderer.pointer_press(MOUSE_POINTER_ID, src, PressKeyEventType::Left);
+                renderer.step_frame();
+                renderer.pointer_move(MOUSE_POINTER_ID, dst);
+                renderer.step_frame();
+                renderer.pointer_release(MOUSE_POINTER_ID, dst, PressKeyEventType::Left);
+                renderer.render_frames(2);
+                renderer.inspect_components().labeled(expected);
+            }
+        }
     }
 }

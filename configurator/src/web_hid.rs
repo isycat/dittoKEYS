@@ -54,7 +54,21 @@ impl Link {
         }
     }
 }
-impl Transport for Link {
+pub async fn delay() {
+    let timer = Promise::new(&mut |resolve, reject| {
+        if call(
+            &js_sys::global(),
+            "setTimeout",
+            &Array::of2(&resolve, &250.into()),
+        )
+        .is_err()
+        {
+            let _ = reject.call0(&JsValue::UNDEFINED);
+        }
+    });
+    let _ = JsFuture::from(timer).await;
+}
+impl Transport for &mut Link {
     async fn exchange(&mut self, packet: Packet) -> Result<Packet> {
         use std::{cell::RefCell, rc::Rc};
         let (tx, rx) = futures_channel::oneshot::channel::<Result<Packet>>();

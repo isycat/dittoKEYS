@@ -85,14 +85,13 @@ use isycat::lighting::{Hit, Led};
 pub fn rgb([r, g, b]: [u8; 3]) -> u32 {
     u32::from_be_bytes([0, r, g, b])
 }
-fn preview(e: &Editor, led: Led) -> u32 {
+fn preview(e: &Editor, led: Led, now: u32) -> u32 {
     let c = &*e.config;
     let light = c.light;
-    let k = led.key.unwrap_or(87);
-    let indicator = match k {
-        24 if e.locks & 2 != 0 => light.caps,
-        54 if e.locks & 4 != 0 => light.scroll,
-        1 if c.game.active && c.game.led => light.game,
+    let indicator = match led.key {
+        Some(24) if e.locks & 2 != 0 => light.caps,
+        Some(54) if e.locks & 4 != 0 => light.scroll,
+        Some(1) if c.game.active && c.game.led => light.game,
         _ => None,
     };
     let hit = LEDS.iter().find(|p| p.key == Some(e.key)).map(|p| Hit {
@@ -100,7 +99,7 @@ fn preview(e: &Editor, led: Led) -> u32 {
         x: p.x,
         y: p.y,
     });
-    rgb(light.pixel(led, 130, hit, c.paint[k], indicator))
+    rgb(light.pixel(led, now, hit, led.key.and_then(|k| c.paint[k]), indicator))
 }
 
 pub fn name(c: &Config, id: u16) -> String {
@@ -173,7 +172,7 @@ pub fn name(c: &Config, id: u16) -> String {
         .into(),
     }
 }
-fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64) {
+fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64, now: u32) {
     let l = e.layer;
     let r = e.config.map.resolve(l, k).unwrap();
     let selected = e.drop_target.unwrap_or(e.key) == k;
@@ -203,7 +202,7 @@ fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64) {
     let bar = LEDS
         .iter()
         .find(|l| l.key == Some(k))
-        .map(|led| preview(e, *led))
+        .map(|led| preview(e, *led, now))
         .unwrap_or(0);
     let sz = (w / (0.6 * label.chars().count().max(1) as f64))
         .clamp(9., 14.)
@@ -230,7 +229,12 @@ fn keycap(ui: Ui, e: &Editor, k: usize, w: f64, h: f64) {
             "{}: {label}",
             KEYS.iter().find(|p| p.index == k).unwrap().id
         ))
-        .on_click(move || ui.with_mut(|s| s.select(k)))
+        .on_click(move || {
+            ui.with_mut(|s| {
+                s.select(k);
+                s.hit = s.hit.wrapping_add(1);
+            })
+        })
         .child(move || {
             let text = text.clone();
             column()
@@ -249,6 +253,35 @@ pub fn stage(ui: Ui, width: f64) {
     card(width, PANEL, move || {
         let e = ui.get();
         let l = e.layer;
+        // Only the rendered rows subscribe to time. No frame task runs while paused.
+        let frame = remember(|| 130u32);
+        let light = e.config.light;
+        let running = e.page == Page::Lighting
+            && e.animate
+            && light.zone != 3
+            && (light.effect != 0 || matches!(light.under, 2 | 3));
+        let reactive = matches!(light.effect, 8 | 9);
+        let stop_after_hit = reactive && !matches!(light.under, 2 | 3);
+        let trigger = if reactive { e.hit } else { 0 };
+        compost_ui::launch((running, trigger, light.effect, light.under), async move {
+            if !running {
+                return;
+            }
+            let start = compost_ui::with_frame_time(|t| t).await;
+            let mut last = 0;
+            loop {
+                let elapsed =
+                    compost_ui::with_frame_time(|t| t.saturating_duration_since(start).as_millis())
+                        .await;
+                if elapsed - last >= 40 {
+                    frame.set(elapsed as u32);
+                    last = elapsed;
+                }
+                if stop_after_hit && elapsed >= 1050 {
+                    break;
+                }
+            }
+        });
         wrap(move || {
             let e = ui.get();
             for (i, info) in e.config.map.layers.iter().enumerate() {
@@ -269,6 +302,20 @@ pub fn stage(ui: Ui, width: f64) {
             }
             if e.painting {
                 badge("Painting", ACCENT_BG, ACCENT)
+            }
+            if e.page == Page::Lighting {
+                chip(
+                    if e.animate {
+                        "Pause preview"
+                    } else {
+                        "Play preview"
+                    },
+                    false,
+                    move || ui.with_mut(|s| s.animate = !s.animate),
+                );
+            } else if l > 0 {
+                badge("Inherited", HIGH, MUTED);
+                badge("Assigned", ACCENT_BG, ACCENT);
             }
         });
         if e.parent_menu && l > 0 {
@@ -312,7 +359,18 @@ pub fn stage(ui: Ui, width: f64) {
                         if dx > 0.1 {
                             spacer().modifier(size(dx, 1.));
                         }
-                        keycap(ui, &e, key.index, key.width as f64 * unit - gap, h - gap);
+                        keycap(
+                            ui,
+                            &e,
+                            key.index,
+                            key.width as f64 * unit - gap,
+                            h - gap,
+                            if e.page == Page::Lighting {
+                                frame.get()
+                            } else {
+                                130
+                            },
+                        );
                         spacer().modifier(size(gap, 1.));
                         x = key.x + key.width;
                     }
@@ -326,7 +384,15 @@ pub fn stage(ui: Ui, width: f64) {
                 surface()
                     .modifier(size((width - 60.) / count as f64, 3.))
                     .shape(rounded(1.5))
-                    .style(fill(preview(&e, *led)));
+                    .style(fill(preview(
+                        &e,
+                        *led,
+                        if e.page == Page::Lighting {
+                            frame.get()
+                        } else {
+                            130
+                        },
+                    )));
             }
         });
     });

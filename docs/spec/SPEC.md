@@ -115,8 +115,23 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 
 ### Protocols (DECIDED)
 - `via`: VIA-compatible. The VIA JSON definition is generated automatically from the YAML (layout, keycodes, custom menus).
-- `native`: own self-describing protocol: firmware reports board, layout, LEDs, layers, features, settings schema, custom keys; app builds the UI from it. Wire format, framing, versioning: OPEN.
+- `native` reports board, layout, LEDs, layers, features, settings schema and custom keys. The app builds the UI from this description.
 - Both may be compiled in together.
+
+#### Native HID v1
+
+The CTRL uses 32-byte reports on usage page `0xff60`, usage `0x61`. Each command gets one reply. Byte 0 echoes the command on success. A rejected request returns `ff`. Storage failure returns `fe` and leaves the running configuration intact. Offsets below count from byte 0.
+
+| Command | Request and reply |
+|---|---|
+| D0 | Start a session and cancel any unfinished snapshot. The reply contains `dittoKEYS-v1` at 1–12, schema version at 13, lock bits at 14, millivolts at 15–16 (zero means unavailable), Game mode at 17, snapshot length at 18–19, layout digest at 20–23 and uptime in ms at 24–27. Integers are little-endian. |
+| D1 | Read a YAML document. Byte 1 selects board, layout, default keymap, board features or personal features (0–4). Bytes 2–3 give a big-endian byte offset. Byte 4 returns the length of the following data (0–27) or 255 on error. Concatenate bytes before decoding UTF-8. |
+| D2 | Begin an immutable read (byte 1 = 0, reply digest at 2–5) or a staged write (byte 1 = 1, signature at 2–13). |
+| D3 / D4 | Read or write 1–28 bytes at a time. Bytes 1–2 hold the little-endian offset, byte 3 gives the size. Chunks must be consecutive from offset zero. |
+| D5 | Commit a complete upload. Bytes 1–4 carry its little-endian digest. Byte 5 keeps the live Game mode state (0), disables it (1) or enables it (2) when Num Lock tracking is off. Validate and persist before activation. Read back the entire snapshot to verify. |
+| D6 | Return the D0 status fields without disturbing transfers. |
+
+Digests use 32-bit FNV-1a. They detect transfer errors and incompatible layout data. They provide no authentication. The CTRL v1 snapshot is 1,952 bytes. The current editor requires a matching layout digest and schema before sending edits. The packed snapshot still needs named setting migration for cross-schema upgrades.
 
 ## 6. Acceptance: owner's Drop CTRL v1 (first target)
 
@@ -209,7 +224,7 @@ Keep the architecture open for an **optional** per-board custom UI component for
 ## 12. OPEN questions (decide, document, keep swappable)
 
 - Embedded runtime model (async or not), exact trait set and signatures.
-- Native protocol wire format and versioning.
+- Migration between native settings schemas.
 - Macro (key sequence) design.
 - macOS/Linux type-text methods.
 - Desktop USB/HID libraries; WebHID vs WebUSB per feature.

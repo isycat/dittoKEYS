@@ -67,6 +67,8 @@ fn main() -> ! {
         device.poll(&mut [&mut keyboard, &mut raw, &mut consumer, &mut nkro]);
         raw.service(|p| {
             let status = Status {
+                uptime: now,
+                matrix: previous,
                 locks,
                 millivolts: 0,
                 game: game.active,
@@ -75,7 +77,10 @@ fn main() -> ! {
                 writable && hw.storage.save(data).is_ok()
             }) {
                 match p[..3] {
-                    [0xd5, ..] => dirty = None,
+                    [0xd5, ..] => {
+                        game.active = config.game.active;
+                        dirty = None;
+                    }
                     [7, 0, 16] => paint_at = now,
                     [7, 0, 60] => {
                         if config.game.active != game.active {
