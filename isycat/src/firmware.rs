@@ -28,12 +28,12 @@ fn main() -> ! {
     let mut raw = Hid::new(bus, RAW, 32);
     let mut consumer = Hid::new(bus, CONSUMER, 2);
     let mut nkro = Hid::new(bus, NKRO, 29);
-    let mut device = UsbDeviceBuilder::new(bus, UsbVidPid(hardware::VID, hardware::PID))
+    let mut device = UsbDeviceBuilder::new(bus, UsbVidPid(isycat::board::VID, isycat::board::PID))
         .strings(&[StringDescriptors::default()
             .manufacturer(hardware::MAKER)
             .product(hardware::PRODUCT)])
         .unwrap()
-        .device_release(0x101)
+        .device_release(isycat::board::RELEASE)
         .supports_remote_wakeup(true)
         .max_packet_size_0(64)
         .unwrap()
@@ -378,13 +378,20 @@ fn main() -> ! {
         }
         if now.wrapping_sub(last_power) > 5 {
             last_power = now;
-            let raw = hardware::sample(&hw.adc, 12);
+            let raw = hardware::sample(&hw.adc, hardware::VBUS);
             power.sample(raw, &mut config.power_limit, &mut config.extra_port);
             hw.leds.request_current(power.current());
         }
         if now.wrapping_sub(last_cc) > 10 {
             last_cc = now;
-            let sample = hardware::sample(&hw.adc, if hw.port_one { 13 } else { 14 });
+            let sample = hardware::sample(
+                &hw.adc,
+                if hw.port_one {
+                    hardware::CC2
+                } else {
+                    hardware::CC1
+                },
+            );
             power.port(sample, config.extra_port);
         }
         if !online {

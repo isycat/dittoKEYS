@@ -30,8 +30,8 @@ pub async fn open() -> Result<Link> {
     }
     let filter = Object::new();
     for (name, value) in [
-        ("vendorId", 0x04d8),
-        ("productId", 0xeed2),
+        ("vendorId", isycat::board::VID),
+        ("productId", isycat::board::PID),
         ("usagePage", 0xff60),
         ("usage", 0x61),
     ] {

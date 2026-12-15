@@ -25,7 +25,9 @@ cargo run --locked --manifest-path web-package/Cargo.toml
 Remove-Item Env:DITTOKEYS_BUNDLE
 ```
 
-The desktop executable and the browser package in `target/web` include native, VIA-only and combined images. The build script checks all three binaries against their restored copies and requires identical generated VIA definitions. Install the `wasm32-unknown-unknown` target for the browser build. The Windows check on `dev` runs this sequence with a fresh build directory. It does not publish artifacts.
+The desktop executable and the browser package in `target/web` include native, VIA-only and combined images. Keep the entire build directory. The configurator build compares the firmware inputs in `source` with the checkout, checks each binary against its linked ELF and restored copy, and requires identical generated VIA definitions. Run the matrix again after editing firmware sources or the workspace manifest or lockfile. These checks detect stale artifacts and accidental changes. They cannot authenticate a bundle from an untrusted source.
+
+Install the `wasm32-unknown-unknown` target for the browser build. The Windows check on `dev` runs this sequence with a fresh build directory. It does not publish artifacts.
 
 ## Optional ARM replay
 

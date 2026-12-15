@@ -326,8 +326,8 @@ mod desktop {
     pub fn open() -> Result<HidDevice> {
         let api = HidApi::new().map_err(|e| e.to_string())?;
         let mut matches = api.device_list().filter(|d| {
-            d.vendor_id() == 0x04d8
-                && d.product_id() == 0xeed2
+            d.vendor_id() == isycat::board::VID
+                && d.product_id() == isycat::board::PID
                 && d.usage_page() == 0xff60
                 && d.usage() == 0x61
         });
