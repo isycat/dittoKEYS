@@ -22,6 +22,29 @@ fn index(v: &Yaml) -> usize {
 fn string(v: &Yaml) -> &str {
     v.as_str().expect("expected a string")
 }
+fn release(text: &str) -> u16 {
+    let mut parts = text.split('.');
+    let mut digit = |digits| {
+        parts
+            .next()
+            .filter(|s| s.len() <= digits && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|part| part.parse::<u16>().ok())
+            .expect("USB release must be major.minor.patch with decimal digits")
+    };
+    let major = digit(2);
+    let value = ((major / 10) << 12) | ((major % 10) << 8) | (digit(1) << 4) | digit(1);
+    assert!(parts.next().is_none(), "unexpected USB release suffix");
+    value
+}
+#[test]
+fn release_bcd() {
+    assert_eq!(release("1.0.1"), 0x101);
+    assert_eq!(release("2.3.4"), 0x234);
+    assert_eq!(release("12.3.4"), 0x1234);
+    for bad in ["100.0.0", "1.20.1", "2.0", "1.0.+", "1.2.3.4"] {
+        assert!(std::panic::catch_unwind(|| release(bad)).is_err());
+    }
+}
 pub fn generate(board: &str, layout: &str, map: &str) {
     let board = parse(board);
     let cols = board["matrix"]["read"].as_vec().unwrap().len();
@@ -178,6 +201,13 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         via::export(&board, &positions, &widths, &texts, &custom, rows, cols);
     }
     out += "]};";
+    let usb = &board["usb"];
+    out += &format!(
+        "pub const VID:u16={};pub const PID:u16={};pub const RELEASE:u16={};",
+        index(&usb["vid"]),
+        index(&usb["pid"]),
+        release(string(&usb["release"]))
+    );
     out += &lighting(&board, &layout, cols);
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("map.rs"),
@@ -433,18 +463,27 @@ pub fn settings(board: &str, features: &str, keymap: &str) {
 pub fn hardware(source: &str) {
     let b = parse(source);
     let m = &b["matrix"];
-    let pins = |key: &str| {
+    // The MCU reserves these two pins for the USB peripheral.
+    let mut used = std::collections::BTreeSet::from(["pa24".to_owned(), "pa25".to_owned()]);
+    let mut pin = |v: &Yaml| {
+        let name = string(v).to_ascii_lowercase();
+        assert!(
+            name.len() == 4
+                && (name.starts_with("pa") || name.starts_with("pb"))
+                && name[2..].bytes().all(|v| v.is_ascii_digit())
+                && name[2..].parse::<u8>().unwrap() < 32,
+            "invalid pin {name}"
+        );
+        assert!(used.insert(name.clone()), "pin assigned twice: {name}");
+        name
+    };
+    let mut pins = |key: &str| {
         m[key]
             .as_vec()
             .unwrap()
             .iter()
             .map(|p| {
-                let pin = string(p).to_ascii_lowercase();
-                assert!(
-                    pin.len() == 4
-                        && (pin.starts_with("pa") || pin.starts_with("pb"))
-                        && pin[2..].parse::<u8>().unwrap() < 32
-                );
+                let pin = pin(p);
                 format!("DynPin::from($p.{pin})")
             })
             .collect::<Vec<_>>()
@@ -452,7 +491,7 @@ pub fn hardware(source: &str) {
     };
     let out = format!(
         "macro_rules! matrix {{($p:ident)=>{{Matrix{{rows:[{}],columns:[{}],settle_us:{}}}}}}}
- pub const VID:u16={};pub const PID:u16={};pub const MAKER:&str={:?};pub const PRODUCT:&str={:?};",
+ pub const MAKER:&str={:?};pub const PRODUCT:&str={:?};",
         pins("strobe"),
         pins("read"),
         string(&m["settle"])
@@ -460,8 +499,6 @@ pub fn hardware(source: &str) {
             .unwrap()
             .parse::<u32>()
             .unwrap(),
-        index(&b["usb"]["vid"]),
-        index(&b["usb"]["pid"]),
         string(&b["usb"]["manufacturer"]),
         string(&b["usb"]["product"])
     );
@@ -472,6 +509,61 @@ pub fn hardware(source: &str) {
         .enumerate()
         .all(|(i, p)| string(p) == format!("PA{i:02}"));
     let hub = &b["extras"]["hub"];
+    let extras = &b["extras"];
+    let sr = &extras["shift_register"];
+    let spi = &b["buses"][string(&sr["spi"])];
+    let [data, clock, latch, enable, active] = [
+        &spi["mosi"],
+        &spi["sck"],
+        &sr["latch"],
+        &sr["output_enable"],
+        &extras["hub_active"],
+    ]
+    .map(&mut pin);
+    let mut adc = String::new();
+    for (name, field) in [("VBUS", "vbus_5v"), ("CC1", "con1_cc"), ("CC2", "con2_cc")] {
+        let entry = &extras["adc"][field];
+        let p = pin(&entry["pin"]);
+        let channel = index(&entry["ain"]);
+        assert!(
+            matches!(
+                (p.as_str(), channel),
+                ("pb00", 12) | ("pb01", 13) | ("pb02", 14)
+            ),
+            "invalid CTRL ADC0 pin/channel for {field}"
+        );
+        adc += &format!(
+            "pub const {name}:u8={channel}; macro_rules! {field} {{($p:ident)=>{{$p.{p}.into_alternate::<hal::gpio::B>()}}}}"
+        );
+    }
+    let out=out+&adc+&format!("macro_rules! shift_pins {{($p:ident)=>{{($p.{data},$p.{clock},$p.{latch},$p.{enable})}}}}
+    macro_rules! hub_active_pin {{($p:ident)=>{{$p.{active}}}}}");
+    let mut out = out;
+    for (name, id, sercom) in [
+        ("Hub", string(&hub["bus"]), 0),
+        ("Led", string(&b["leds"]["bus"]), 1),
+    ] {
+        let bus = &b["buses"][id];
+        assert_eq!(
+            index(&bus["sercom"]),
+            sercom,
+            "unsupported {name} controller"
+        );
+        assert_eq!(
+            bus["dma"].as_bool(),
+            Some(sercom == 1),
+            "unsupported {name} DMA selection"
+        );
+        let sda = pin(&bus["sda"]);
+        let scl = pin(&bus["scl"]);
+        out += &format!(
+            "type {name}Pads=i2c::PadsFromIds<Sercom{sercom},hal::gpio::{},hal::gpio::{}>;
+             macro_rules! {}_pads {{($p:ident)=>{{{name}Pads::new($p.{sda},$p.{scl})}}}}",
+            sda.to_ascii_uppercase(),
+            scl.to_ascii_uppercase(),
+            name.to_ascii_lowercase()
+        );
+    }
     let freq = |id: &str| {
         string(&b["buses"][id]["speed"])
             .strip_suffix("kHz")
@@ -482,10 +574,11 @@ pub fn hardware(source: &str) {
     };
     let out = out
         + &format!(
-            "pub const PACKED:bool={packed};pub const HUB_ADDRESS:u8={};pub const HUB_IDS:[u16;3]=[{},{},0x101];pub const HUB_NAMES:[&str;3]=[{:?},{:?},\"Unavailable\"];pub const HUB_HZ:u32={};pub const LED_HZ:u32={};",
+            "pub const PACKED:bool={packed};pub const HUB_ADDRESS:u8={};pub const HUB_IDS:[u16;3]=[{},{},{}];pub const HUB_NAMES:[&str;3]=[{:?},{:?},\"Unavailable\"];pub const HUB_HZ:u32={};pub const LED_HZ:u32={};",
             index(&hub["address"]),
             index(&hub["vid"]),
             index(&hub["pid"]),
+            release(string(&hub["release"])),
             string(&hub["manufacturer"]),
             string(&hub["product"]),
             freq(string(&hub["bus"])),

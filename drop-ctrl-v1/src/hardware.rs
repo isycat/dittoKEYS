@@ -83,8 +83,7 @@ impl Shift {
         self.bits = bits;
     }
 }
-pub type LedBus =
-    i2c::I2c<i2c::Config<i2c::PadsFromIds<Sercom1, hal::gpio::PA16, hal::gpio::PA17>>>;
+pub type LedBus = i2c::I2c<i2c::Config<LedPads>>;
 pub struct Hardware {
     pub storage: samd51j18a::storage::Storage,
     pub matrix: Matrix<DynPin, ROWS, COLS>,
@@ -131,28 +130,24 @@ pub fn init() -> Hardware {
     for col in &mut matrix.columns {
         col.into_pull_up_input()
     }
-    let mut enable = DynPin::from(pins.pb15.into_push_pull_output());
+    let (data, clock, latch, enable) = shift_pins!(pins);
+    let mut enable = DynPin::from(enable.into_push_pull_output());
     enable.set_high().unwrap();
     let mut shift = Shift {
-        data: pins.pa12.into_push_pull_output().into(),
-        clock: pins.pa13.into_push_pull_output().into(),
-        latch: pins.pb14.into_push_pull_output().into(),
+        data: data.into_push_pull_output().into(),
+        clock: clock.into_push_pull_output().into(),
+        latch: latch.into_push_pull_output().into(),
         _enable: enable,
         bits: 0,
     };
     shift.clock.set_low().unwrap();
     shift.write(0x1ce0);
     shift._enable.set_low().unwrap();
-    let hub_active = pins.pa18.into_floating_input().into();
+    let hub_active = hub_active_pin!(pins).into_floating_input().into();
     let hub_clock = clocks.sercom0_core(&clk).unwrap();
-    let mut hub = i2c::Config::new(
-        &p.mclk,
-        p.sercom0,
-        i2c::PadsFromIds::<Sercom0, hal::gpio::PA08, hal::gpio::PA09>::new(pins.pa08, pins.pa09),
-        hub_clock.freq(),
-    )
-    .baud(Hertz::Hz(HUB_HZ))
-    .enable();
+    let mut hub = i2c::Config::new(&p.mclk, p.sercom0, hub_pads!(pins), hub_clock.freq())
+        .baud(Hertz::Hz(HUB_HZ))
+        .enable();
     let usb_clock = clocks.usb(&clk).unwrap();
     let bus = UsbBusAllocator::new(UsbBus::new(
         &usb_clock,
@@ -164,11 +159,7 @@ pub fn init() -> Hardware {
     let mut delay = Delay;
     shift.write(0xdce0);
     delay.delay_us(100);
-    let _adc_pins = (
-        pins.pb00.into_alternate::<hal::gpio::B>(),
-        pins.pb01.into_alternate::<hal::gpio::B>(),
-        pins.pb02.into_alternate::<hal::gpio::B>(),
-    );
+    let _adc_pins = (vbus_5v!(pins), con2_cc!(pins), con1_cc!(pins));
     let _adc_clock = clocks.adc0(&clk).unwrap();
     p.mclk.apbdmask().modify(|_, w| w.adc0_().set_bit());
     let adc = p.adc0;
@@ -182,8 +173,8 @@ pub fn init() -> Hardware {
     adc.ctrla().modify(|_, w| w.enable().set_bit());
     wait_adc(&adc);
     delay.delay_ms(250);
-    while sample(&adc, 12) < 2365 {}
-    let port_one = sample(&adc, 14) > sample(&adc, 13);
+    while sample(&adc, VBUS) < 2365 {}
+    let port_one = sample(&adc, CC1) > sample(&adc, CC2);
     let route = if port_one { 0xcea0 } else { 0xe560 };
     shift.write(route | 0x1000);
     shift.write(route);
@@ -201,14 +192,9 @@ pub fn init() -> Hardware {
     };
     cfg.attach(&mut hub, HUB_ADDRESS, &mut delay).unwrap();
     let led_clock = clocks.sercom1_core(&clk).unwrap();
-    let mut leds = i2c::Config::new(
-        &p.mclk,
-        p.sercom1,
-        i2c::PadsFromIds::<Sercom1, hal::gpio::PA16, hal::gpio::PA17>::new(pins.pa16, pins.pa17),
-        led_clock.freq(),
-    )
-    .baud(Hertz::Hz(LED_HZ))
-    .enable();
+    let mut leds = i2c::Config::new(&p.mclk, p.sercom1, led_pads!(pins), led_clock.freq())
+        .baud(Hertz::Hz(LED_HZ))
+        .enable();
     shift.write(route & !0x20);
     delay.delay_ms(1);
     for (chip, address) in crate::ADDRESSES.into_iter().enumerate() {

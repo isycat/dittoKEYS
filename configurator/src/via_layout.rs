@@ -90,7 +90,8 @@ pub fn import(content: &str, current: &Config) -> Result<Config, String> {
     }
     let doc: Value =
         serde_json::from_str(content).map_err(|e| format!("Invalid VIA layout. {e}"))?;
-    if doc["vendorProductId"].as_u64() != Some(0x04d8_eed2) {
+    let id = (u64::from(isycat::board::VID) << 16) | u64::from(isycat::board::PID);
+    if doc["vendorProductId"].as_u64() != Some(id) {
         return Err("Choose a Drop CTRL v1 VIA layout backup.".into());
     }
     let matrix = doc["layers"].as_array().ok_or("Missing VIA layer data.")?;

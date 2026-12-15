@@ -1,4 +1,64 @@
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+// A bundled image and the host's protocol implementation must be from the
+// same sources. Compare both trees so added and deleted inputs count too.
+fn inputs(root: &Path) -> Vec<PathBuf> {
+    fn visit(dir: &Path, root: &Path, files: &mut Vec<PathBuf>) {
+        for item in fs::read_dir(dir).unwrap() {
+            let entry = item.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() && entry.file_name() != "target" {
+                visit(&path, root, files);
+            } else if kind.is_file()
+                && matches!(
+                    path.extension().and_then(|v| v.to_str()),
+                    Some("rs" | "toml" | "yaml" | "x")
+                )
+            {
+                files.push(path.strip_prefix(root).unwrap().to_owned());
+            }
+        }
+    }
+    let mut files = vec![PathBuf::from("Cargo.toml"), PathBuf::from("Cargo.lock")];
+    for name in [
+        "keyboard-core",
+        "keyboard-config",
+        "is31fl3733",
+        "usb2422",
+        "samd51j18a",
+        "drop-ctrl-v1",
+        "isycat",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(name).display());
+        visit(&root.join(name), root, &mut files);
+    }
+    files.sort();
+    files
+}
+
+fn check_sources(staged: &Path) {
+    let current = Path::new("..");
+    let files = inputs(current);
+    assert_eq!(
+        files,
+        inputs(staged),
+        "Firmware files changed. Run build-check again."
+    );
+    for file in files {
+        for dir in [current, staged] {
+            println!("cargo:rerun-if-changed={}", dir.join(&file).display());
+        }
+        assert!(
+            fs::read(current.join(&file)).unwrap() == fs::read(staged.join(&file)).unwrap(),
+            "Stale firmware input {}. Run build-check again.",
+            file.display()
+        );
+    }
+}
 fn main() {
     println!("cargo:rerun-if-env-changed=DITTOKEYS_BUNDLE");
     println!("cargo:rustc-check-cfg=cfg(bundled)");
@@ -8,6 +68,7 @@ fn main() {
     let dir = PathBuf::from(run)
         .canonicalize()
         .expect("DITTOKEYS_BUNDLE must point to a completed build-check directory");
+    check_sources(&dir.join("source"));
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let via_definition = dir.join("via/via.json");
     println!("cargo:rerun-if-changed={}", via_definition.display());
@@ -27,7 +88,13 @@ fn main() {
                 fs::read(restored).expect("missing restore check") == data,
                 "firmware differs from restored build"
             );
-            firmware_image::drop_ctrl_v1::check_binary(&data).expect("invalid firmware image");
+            let elf = path.with_extension("elf");
+            println!("cargo:rerun-if-changed={}", elf.display());
+            let image = firmware_image::drop_ctrl_v1::from_elf(
+                &fs::read(elf).expect("missing linked firmware"),
+            )
+            .expect("invalid linked firmware");
+            assert!(image.bytes == data, "binary does not match linked firmware");
         } else {
             assert!(
                 !data.is_empty()
