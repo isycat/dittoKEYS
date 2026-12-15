@@ -2,6 +2,8 @@ pub type Rgb = [u8; 3];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Led {
     pub key: Option<usize>,
+    /// Position on the effect grid, independent of the keycap bounding box.
+    /// X spans 0..=224 and Y spans 0..=64.
     pub x: u8,
     pub y: u8,
     pub chip: usize,
@@ -56,13 +58,15 @@ fn mul(a: u8, b: u8) -> u8 {
     ((a as u16 * b as u16 + 127) / 255) as u8
 }
 pub fn rgb([h, s, v]: Rgb) -> Rgb {
+    // The full hue range includes red at both endpoints. Dividing by 256
+    // instead leaves residual red in the green F1 indicator at hue 85.
     let h = h as u16 * 6;
-    let f = h as u8;
+    let f = (h % 255) as u8;
     let p = mul(v, 255 - s);
     let q = mul(v, 255 - mul(s, f));
     let t = mul(v, 255 - mul(s, 255 - f));
-    match h >> 8 {
-        0 => [v, t, p],
+    match h / 255 {
+        0 | 6 => [v, t, p],
         1 => [q, v, p],
         2 => [p, v, t],
         3 => [p, q, v],
@@ -123,7 +127,7 @@ impl Light {
         {
             return rgb(hsv);
         }
-        let t = (now.wrapping_mul(self.speed as u32 + 8) >> 10) as u8;
+        let t = (now.wrapping_mul(u32::from(self.speed)) >> 10) as u8;
         if under && self.under != 0 {
             let [h, s, v] = self.under_hsv;
             return rgb(match self.under {
@@ -139,11 +143,11 @@ impl Light {
         match self.effect {
             1 => v = mul(v, pulse(t)),
             2 => h = spin,
-            3 => h = spin.wrapping_sub(x),
-            4 => h = spin.wrapping_sub(y),
+            3 => h = h.wrapping_add(x).wrapping_sub(t),
+            4 => h = h.wrapping_add(y).wrapping_sub(t),
             5 => h = spin.wrapping_add(pulse(x)).wrapping_add(y / 2),
             6 => {
-                let (dx, dy) = (i32::from(x) - 128, i32::from(y) - 128);
+                let (dx, dy) = (i32::from(x) - 112, i32::from(y) - 32);
                 let a = dx.abs();
                 let b = dy.abs();
                 let q = if a > b {
@@ -179,6 +183,26 @@ impl Light {
         }
         rgb([h, s, v])
     }
+}
+#[test]
+fn v12_horizontal_cycle_and_game_indicator() {
+    let light = Light::default();
+    let mut led = Led {
+        key: Some(0),
+        x: 7,
+        y: 5,
+        chip: 1,
+        cs: 2,
+        sw: [2, 1, 3],
+    };
+    // Esc and F1 in the first lit v12 frame, at phase 82.
+    assert_eq!(light.pixel(led, 656, None, None, None), [66, 0, 255]);
+    led.x = 31;
+    assert_eq!(light.pixel(led, 656, None, None, None), [210, 0, 255]);
+    assert_eq!(light.pixel(led, 848, None, None, None), [66, 0, 255]);
+    assert_eq!(rgb([85, 255, 255]), [0, 255, 0]);
+    assert_eq!(rgb([170, 255, 255]), [0, 0, 255]);
+    assert_eq!(rgb([255, 255, 255]), [255, 0, 0]);
 }
 #[test]
 fn off_preserves_indicators() {

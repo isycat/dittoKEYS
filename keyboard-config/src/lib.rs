@@ -522,7 +522,15 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
         lower.iter().collect::<Vec<_>>(),
     ] {
         let coord = |led: &Yaml, axis: usize| number(&led["at"][axis]);
-        let norm = |led: &Yaml, axis: usize| {
+        let pixel = |led: &Yaml, axis: usize| {
+            let extent = [224, 64][axis];
+            if !led["pixel"].is_badvalue() {
+                let point = led["pixel"].as_vec().expect("pixel must be [x, y]");
+                assert_eq!(point.len(), 2, "pixel must be [x, y]");
+                let value = index(&point[axis]);
+                assert!(value <= extent, "pixel outside the 224 by 64 effect grid");
+                return value as u8;
+            }
             let min = group
                 .iter()
                 .map(|l| coord(l, axis))
@@ -531,7 +539,7 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
                 .iter()
                 .map(|l| coord(l, axis))
                 .fold(f32::NEG_INFINITY, f32::max);
-            ((coord(led, axis) - min) * 255. / (max - min).max(0.001)).round() as u8
+            ((coord(led, axis) - min) * extent as f32 / (max - min).max(0.001)).round() as u8
         };
         for &led in &group {
             let addr = &led["led"];
@@ -553,8 +561,8 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
                 .map(|m| index(&m[0]) * cols + index(&m[1]));
             out += &format!(
                 "keyboard_core::lighting::Led{{key:{key:?},chip:{chip},cs:{cs},sw:{sw:?},x:{},y:{}}},",
-                norm(led, 0),
-                norm(led, 1)
+                pixel(led, 0),
+                pixel(led, 1)
             );
         }
     }
