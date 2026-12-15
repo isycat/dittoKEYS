@@ -26,10 +26,98 @@ pub struct Files {
     simulation: simulation::Simulation,
     build: Build,
     protocol: Protocol,
+    defaults: Option<Prepared>,
     exported: Option<Result<String>>,
     #[cfg(not(any(windows, target_family = "wasm")))]
     paths: [String; 3],
     result: [Option<Result<String>>; 3],
+}
+/// Retain the exact (possibly failed) preparation for this editor revision.
+/// A failed preparation must never turn into an export of the stock image.
+#[derive(Clone)]
+struct Prepared {
+    protocol: Protocol,
+    config: Arc<Config>,
+    bytes: Result<Arc<[u8]>>,
+}
+impl Files {
+    fn prepare(&mut self, config: Option<&Arc<Config>>) {
+        self.simulation.bundle_changed();
+        self.exported = None;
+        self.defaults = config.map(|config| {
+            let bytes = self
+                .protocol
+                .image()
+                .ok_or_else(|| "This firmware is not bundled.".to_string())
+                .and_then(|(image, _)| bundle::with_defaults(image, config))
+                .and_then(|image| {
+                    board::check_binary(&image).map_err(|e| e.to_string())?;
+                    Ok(Arc::from(image))
+                });
+            Prepared {
+                protocol: self.protocol,
+                config: config.clone(),
+                bytes,
+            }
+        });
+    }
+    fn needs_sync(&self, config: &Arc<Config>) -> bool {
+        self.defaults
+            .as_ref()
+            .is_some_and(|p| p.protocol != self.protocol || !Arc::ptr_eq(&p.config, config))
+    }
+    fn sync(&mut self, config: &Arc<Config>) {
+        if !self.needs_sync(config) {
+            return;
+        }
+        if let Some(previous) = &mut self.defaults
+            && previous.protocol == self.protocol
+            && let Some(bytes) = config.encode()
+            && previous.config.encode() == Some(bytes)
+        {
+            // In particular, a live game-mode change is not a profile edit.
+            previous.config = config.clone();
+            return;
+        }
+        self.prepare(Some(config));
+    }
+    fn bundled(&self) -> Result<&[u8]> {
+        match &self.defaults {
+            Some(p) if p.protocol != self.protocol => {
+                Err("Selected protocol changed. Refresh the image.".into())
+            }
+            Some(p) => p.bytes.as_deref().map_err(Clone::clone),
+            None => self
+                .protocol
+                .image()
+                .map(|(bytes, _)| bytes)
+                .ok_or_else(|| "Firmware is not bundled.".into()),
+        }
+    }
+}
+fn sync_bundle(ui: Ui) {
+    if ui.with(|s| s.files.needs_sync(&s.config)) {
+        ui.with_mut(|s| s.files.sync(&s.config));
+    }
+}
+fn defaults_switch(ui: Ui) {
+    let enabled = ui.with(|s| s.files.defaults.is_some());
+    toggle("Use editor settings on first boot", enabled, move |value| {
+        ui.with_mut(|s| s.files.prepare(value.then_some(&s.config)))
+    });
+    if enabled {
+        note(
+            "The binary contains your keymap, text, macros and settings. Live lock states are excluded. Check for private text before sharing.",
+            WARN,
+        );
+        note(
+            "Saved settings on the keyboard take priority after reflashing. These defaults apply when no saved settings exist.",
+            MUTED,
+        );
+        if let Some(error) = ui.with(|s| s.files.bundled().err()) {
+            note(format!("Cannot embed editor settings. {error}"), WARN);
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Protocol {
@@ -72,8 +160,8 @@ fn select_protocol(ui: Ui, protocol: Protocol) {
                     ui.with_mut(|s| {
                         if s.files.protocol != value {
                             s.files.protocol = value;
-                            s.files.exported = None;
-                            s.files.simulation.bundle_changed();
+                            s.files
+                                .prepare(s.files.defaults.is_some().then_some(&s.config));
                         }
                     })
                 },
@@ -642,6 +730,7 @@ pub fn profile(ui: Ui, width: f64) {
 }
 
 pub fn firmware(ui: Ui, width: f64) {
+    sync_bundle(ui);
     card(width, PANEL, move || {
         heading("Firmware check", true);
         note(
@@ -655,11 +744,16 @@ pub fn firmware(ui: Ui, width: f64) {
         heading("Firmware export", false);
         let protocol = ui.with(|s| s.files.protocol);
         select_protocol(ui, protocol);
-        let Some((bytes, definition)) = protocol.image() else {
+        let Some((_, definition)) = protocol.image() else {
             note(
                 "No firmware is bundled with this build of the configurator.",
                 MUTED,
             );
+            return;
+        };
+        defaults_switch(ui);
+        let files = ui.with(|s| s.files.clone());
+        let Ok(bytes) = files.bundled() else {
             return;
         };
         if let Err(e) = board::check_binary(bytes) {
@@ -671,7 +765,9 @@ pub fn firmware(ui: Ui, width: f64) {
             TEAL,
         );
         note(
-            if protocol == Protocol::Via {
+            if files.defaults.is_some() {
+                "Editor defaults embedded. This development image still needs hardware verification."
+            } else if protocol == Protocol::Via {
                 "Firmware uses the built-in defaults. This development image still needs hardware verification."
             } else {
                 "Firmware uses the built-in defaults. Send your edits separately with Apply after connecting. These development images still need hardware verification."
@@ -681,9 +777,7 @@ pub fn firmware(ui: Ui, width: f64) {
         #[cfg(not(any(windows, target_family = "wasm")))]
         note("Enter a new export path in the file field above.", MUTED);
         wrap(move || {
-            chip("Save firmware", true, move || {
-                save_bundle(ui, protocol.filename(), bytes)
-            });
+            chip("Save firmware", true, move || save_firmware(ui));
             if let Some(definition) = definition {
                 chip("Save VIA definition", false, move || {
                     save_bundle(
@@ -711,4 +805,31 @@ fn save_bundle(ui: Ui, name: &'static str, data: &'static [u8]) {
         let result = platform::save(ui, name, data);
         ui.with_mut(|s| s.files.exported = Some(result));
     })
+}
+fn save_firmware(ui: Ui) {
+    sync_bundle(ui);
+    let files = ui.with(|s| s.files.clone());
+    let protocol = files.protocol;
+    let name = if files.defaults.is_some() {
+        protocol.filename().replace(".bin", "-profile.bin")
+    } else {
+        protocol.filename().to_string()
+    };
+    run_file_action(move || {
+        let result = files.bundled().and_then(|bytes| {
+            board::check_binary(bytes).map_err(|e| e.to_string())?;
+            platform::save(ui, &name, bytes)
+        });
+        ui.with_mut(|s| {
+            if s.files.protocol == protocol
+                && match (&s.files.defaults, &files.defaults) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(&a.config, &b.config),
+                    (None, None) => true,
+                    _ => false,
+                }
+            {
+                s.files.exported = Some(result);
+            }
+        });
+    });
 }
