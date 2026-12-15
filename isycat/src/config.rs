@@ -120,17 +120,24 @@ struct Writer<'a> {
     pos: usize,
 }
 impl Writer<'_> {
+    // Expose the fixed widths to LLVM. Calling memcpy for every switch
+    // and colour can stall scanning even before the first NVM command.
+    #[inline(always)]
     fn put(&mut self, bytes: &[u8]) {
         let end = self.pos + bytes.len();
         self.data[self.pos..end].copy_from_slice(bytes);
         self.pos = end;
     }
+    #[inline(always)]
     fn word(&mut self, n: u16) {
-        self.put(&n.to_le_bytes())
+        *self.data[self.pos..].first_chunk_mut::<2>().unwrap() = n.to_le_bytes();
+        self.pos += 2;
     }
+    #[inline(always)]
     fn colour(&mut self, c: Option<Rgb>) {
-        self.put(&[u8::from(c.is_some())]);
-        self.put(&c.unwrap_or_default());
+        let [r, g, b] = c.unwrap_or_default();
+        *self.data[self.pos..].first_chunk_mut::<4>().unwrap() = [u8::from(c.is_some()), r, g, b];
+        self.pos += 4;
     }
 }
 struct Reader<'a>(&'a [u8]);
