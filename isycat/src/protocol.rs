@@ -72,13 +72,60 @@ pub struct Status {
     pub game: bool,
 }
 impl Session {
+    /// Validate D5 into an inactive configuration. Only swap it into use
+    /// after the journal has verified the entire record.
+    #[cfg(feature = "native")]
+    #[inline(never)]
+    pub fn prepare_commit(
+        &mut self,
+        c: &Config,
+        candidate: &mut Config,
+        p: &mut [u8; 32],
+        status: Status,
+        persist: impl FnOnce(&[u8]) -> bool,
+    ) -> bool {
+        let valid = p[0] == 0xd5
+            && self.snapshot == 0xd4
+            && self.next == SIZE
+            && p[5] <= 2
+            && p[1..5] == digest(&self.bytes).to_le_bytes();
+        self.snapshot = 0;
+        if valid
+            && p[6] == 1
+            && c.encode()
+                .is_none_or(|current| digest(&current).to_le_bytes() != p[7..11])
+        {
+            p[0] = 0xfd;
+            return false;
+        }
+        if valid {
+            *candidate = Config::default();
+            if candidate.read_snapshot(&self.bytes).is_none() {
+                p[0] = 255;
+                return false;
+            }
+            candidate.game.active = match p[5] {
+                1 | 2 if !candidate.game.follow => p[5] == 2,
+                _ => status.game,
+            };
+            if !persist(&self.bytes) {
+                p[0] = 0xfe;
+                return false;
+            }
+
+            return true;
+        }
+        p[0] = 255;
+        return false;
+    }
+
     /// Uploads are staged in order. Only the final command can change running settings.
     pub fn request(
         &mut self,
         c: &mut Config,
         p: &mut [u8; 32],
         status: Status,
-        mut persist: impl FnMut(&[u8]) -> bool,
+        persist: impl FnOnce(&[u8]) -> bool,
     ) -> bool {
         #[cfg(feature = "native")]
         match p[0] {
@@ -147,43 +194,17 @@ impl Session {
                 return false;
             }
             0xd5 => {
-                let valid = self.snapshot == 0xd4
-                    && self.next == SIZE
-                    && p[5] <= 2
-                    && p[1..5] == digest(&self.bytes).to_le_bytes();
-                self.snapshot = 0;
-                if valid
-                    && p[6] == 1
-                    && c.encode()
-                        .is_none_or(|current| digest(&current).to_le_bytes() != p[7..11])
-                {
-                    p[0] = 0xfd;
-                    return false;
-                }
-                if valid {
-                    let mut candidate = Config::default();
-                    if candidate.read_snapshot(&self.bytes).is_none() {
-                        p[0] = 255;
-                        return false;
-                    }
-                    candidate.game.active = match p[5] {
-                        1 | 2 if !candidate.game.follow => p[5] == 2,
-                        _ => status.game,
-                    };
-                    if !persist(&self.bytes) {
-                        p[0] = 0xfe;
-                        return false;
-                    }
+                let mut candidate = Config::default();
+                if self.prepare_commit(c, &mut candidate, p, status, persist) {
                     *c = candidate;
                     return true;
                 }
-                p[0] = 255;
                 return false;
             }
             _ => {}
         }
         #[cfg(not(feature = "native"))]
-        let _ = (&status, &mut persist);
+        let _ = (&status, persist);
         #[cfg(feature = "via")]
         if matches!(p[0], 0x0c..=0x10) {
             #[cfg(feature = "native")]
