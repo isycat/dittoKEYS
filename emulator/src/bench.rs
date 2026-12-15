@@ -10,7 +10,40 @@ pub(super) const END_US: u64 = START + COUNT * PERIOD;
 pub(super) fn down(us: u64) -> bool {
     us >= START && (us - START) % PERIOD < HOLD
 }
-pub(super) fn verify(m: &Machine) {
+#[derive(Debug)]
+pub(super) struct Metrics {
+    qmk: bool,
+    pages: [usize; 2],
+    scan: [u64; 2],
+    press: [u64; 2],
+    release: [u64; 2],
+}
+impl Metrics {
+    pub(super) fn compare(&self, baseline: &Self) {
+        assert!(
+            !self.qmk && baseline.qmk,
+            "compare a Rust image to the owner's v12 reference"
+        );
+        for (rust, reference) in self.pages.into_iter().zip(baseline.pages) {
+            assert!(
+                reference >= 110 && rust.abs_diff(reference) <= 2,
+                "LED workloads differ: {self:?} vs {baseline:?}"
+            );
+        }
+        for (name, rust, reference) in [
+            ("scan median/p99", self.scan, baseline.scan),
+            ("host press median/p95", self.press, baseline.press),
+            ("host release median/p95", self.release, baseline.release),
+        ] {
+            println!("{name}: Rust {rust:?}, v12 {reference:?}");
+            assert!(
+                rust[0] < reference[0] && rust[1] < reference[1],
+                "modeled {name} did not beat v12"
+            );
+        }
+    }
+}
+pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
     let frames = m.dma.measured;
     println!(
         "Post-warmup PWM pages {frames:?} in {END_US} µs ({:.1} frames/s averaged over the two drivers)",
@@ -36,11 +69,11 @@ pub(super) fn verify(m: &Machine) {
         host_presses.push(m.arrived(pair[0].0) - onset);
         host_releases.push(m.arrived(pair[1].0) - onset - HOLD);
     }
-    for (label, mut sample) in [
-        ("press", presses),
-        ("release", releases),
-        ("host press", host_presses),
-        ("host release", host_releases),
+    for (label, sample) in [
+        ("press", &mut presses),
+        ("release", &mut releases),
+        ("host press", &mut host_presses),
+        ("host release", &mut host_releases),
     ] {
         sample.sort_unstable();
         let n = sample.len();
@@ -51,5 +84,13 @@ pub(super) fn verify(m: &Machine) {
             sample[n * 95 / 100],
             sample[n - 1]
         );
+    }
+    let host = |times: &[u64]| [times[times.len() / 2], times[times.len() * 95 / 100]];
+    Metrics {
+        qmk: m.qmk,
+        pages: frames,
+        scan: [scans[scans.len() / 2], scans[scans.len() * 99 / 100]],
+        press: host(&host_presses),
+        release: host(&host_releases),
     }
 }

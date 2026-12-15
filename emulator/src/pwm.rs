@@ -11,7 +11,7 @@ pub(super) fn check_positions(image: &[u8]) {
 
 // Full saturation and brightness. Validate the six linear ramps directly
 // rather than passing the observed hue through the firmware's HSV function.
-fn wheel(hue: u8) -> [u8; 3] {
+pub(super) fn wheel(hue: u8) -> [u8; 3] {
     let v = i16::from(hue) * 6;
     let clip = |x: i16| x.clamp(0, 255) as u8;
     [
@@ -27,42 +27,55 @@ pub(super) struct Capture {
 }
 impl Capture {
     pub(super) fn record(&mut self, us: u64, chip: usize, page: &[u8]) {
+        assert_eq!(
+            self.pages[0].len(),
+            self.pages[1].len() + chip,
+            "PWM pages out of order"
+        );
         self.pages[chip].push((us, page.try_into().unwrap()));
+    }
+    pub(super) fn frames(&self) -> impl Iterator<Item = (u64, [[u8; 3]; LEDS.len()])> + '_ {
+        let [a, b] = &self.pages;
+        assert!(
+            !a.is_empty() && a.len().abs_diff(b.len()) <= 1,
+            "incomplete PWM trace"
+        );
+        let trace = std::env::var_os("CTRL_TRACE").is_some();
+
+        a.iter()
+            .zip(b)
+            .map(move |((us, first), (second_us, second))| {
+                assert!(second_us > us, "unpaired PWM pages");
+                if trace {
+                    println!("PWM {us} 0 {first:02x?}");
+                    println!("PWM {second_us} 1 {second:02x?}");
+                }
+                let frame = [&first[..], &second[..]];
+                let colors = LEDS.map(|led| {
+                    led.sw.map(|sw| {
+                        frame[led.chip][usize::from(sw - 1) * 16 + usize::from(led.cs - 1)]
+                    })
+                });
+
+                (*us, colors)
+            })
     }
     pub(super) fn verify(&self) {
         let [a, b] = &self.pages;
         assert!(
-            a.len() >= 110 && a.len().abs_diff(b.len()) <= 1,
-            "incomplete PWM trace"
+            a.iter()
+                .zip(b)
+                .all(|(left, right)| right.0 - left.0 < 6_000),
+            "delayed PWM page"
         );
-        let trace = std::env::var_os("CTRL_TRACE").is_some();
         let mut game = 0;
         let mut start = None;
-        for ((us, first), (second_us, second)) in a.iter().zip(b) {
-            assert!(
-                second_us > us && second_us - us < 6_000,
-                "unpaired PWM pages"
-            );
-            if trace {
-                println!("PWM {us} 0 {first:02x?}");
-                println!("PWM {second_us} 1 {second:02x?}");
-            }
-            let frame = [&first[..], &second[..]];
-            let colors = LEDS.map(|led| {
-                led.sw
-                    .map(|sw| frame[led.chip][usize::from(sw - 1) * 16 + usize::from(led.cs - 1)])
-            });
-            // Startup clock origins differ. Infer the phase from Esc and F2
-            // (both hue endpoints are red), then test every wired triplet.
-            let phase = (0u8..=255)
-                .find(|&p| {
-                    [0, 2]
-                        .into_iter()
-                        .all(|i| colors[i] == wheel(LEDS[i].x.wrapping_sub(p)))
-                })
-                .unwrap_or_else(|| panic!("no v12 phase for Esc/F2 at {us} µs"));
-            if *us >= 30_000 {
-                let (t, p) = *start.get_or_insert((*us, phase));
+        let mut count = 0;
+        for (us, colors) in self.frames() {
+            count += 1;
+            let phase = phase(us, &colors);
+            if us >= 30_000 {
+                let (t, p) = *start.get_or_insert((us, phase));
                 let progress = phase.wrapping_sub(p);
                 assert!(
                     u64::from(progress).abs_diff((us - t) / 8000) <= 2,
@@ -70,7 +83,9 @@ impl Capture {
                 );
             }
             for (i, led) in LEDS.iter().enumerate() {
-                if led.key == Some(1) && (480_000..590_000).contains(us) && colors[i] == [0, 255, 0]
+                if led.key == Some(1)
+                    && (480_000..590_000).contains(&us)
+                    && colors[i] == [0, 255, 0]
                 {
                     game += 1;
                     continue;
@@ -82,14 +97,26 @@ impl Capture {
                 );
             }
         }
+        assert!(count >= 110);
         assert!(
             (7..=11).contains(&game),
             "game indicator present in {game} frames"
         );
         println!(
             "{} RGB triplets verified across {} complete frames, {game} green F1 frames",
-            a.len().min(b.len()) * LEDS.len(),
-            a.len().min(b.len())
+            count * LEDS.len(),
+            count
         );
     }
+}
+pub(super) fn phase(us: u64, colors: &[[u8; 3]]) -> u8 {
+    // Startup clock origins differ. Infer the phase from Esc and F2
+    // (both hue endpoints are red), then test every wired triplet.
+    (0u8..=255)
+        .find(|&p| {
+            [0, 2]
+                .into_iter()
+                .all(|i| colors[i] == wheel(LEDS[i].x.wrapping_sub(p)))
+        })
+        .unwrap_or_else(|| panic!("no v12 phase for Esc/F2 at {us} µs"))
 }

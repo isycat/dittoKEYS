@@ -23,6 +23,7 @@ fn digest(bytes: &[u8]) -> [u8; 4] {
 enum Step {
     Macro(crate::via_macro::Upload),
     ViaSet,
+    ViaDefault,
     ViaRead,
     Info,
     Directory,
@@ -59,7 +60,15 @@ impl Transfer {
         } else if reboot {
             (if via { ViaRead } else { Done }, 80_000, 25)
         } else if via {
-            (ViaSet, 1_150_000, 40)
+            (
+                if std::env::var_os("CTRL_DEFAULTS").is_some() {
+                    ViaDefault
+                } else {
+                    ViaSet
+                },
+                1_150_000,
+                40,
+            )
         } else {
             (Info, 400_000, 355)
         };
@@ -83,7 +92,7 @@ impl Transfer {
         match self.step {
             Macro(upload) => p = upload.packet(),
             ViaSet => p[..6].copy_from_slice(&[5, 0, 3, 1, 0, 5]),
-            ViaRead => p[..4].copy_from_slice(&[4, 0, 3, 1]),
+            ViaRead | ViaDefault => p[..4].copy_from_slice(&[4, 0, 3, 1]),
             Info => p[0] = 0xd0,
             Directory => p[0] = 0xd7,
             Document(section, offset) => {
@@ -128,6 +137,10 @@ impl Transfer {
         self.pending = false;
         self.step = match self.step {
             Macro(upload) => upload.reply(p).map_or(Done, Macro),
+            ViaDefault => {
+                assert_eq!(&p[..6], &[4, 0, 3, 1, 0, 6]);
+                ViaSet
+            }
             ViaSet => {
                 assert_eq!(p[0], 5);
                 ViaRead
@@ -193,7 +206,12 @@ impl Transfer {
                     } else {
                         assert_eq!(digest(&self.bytes), self.hash);
                         assert_eq!(&self.bytes[..3], b"DK\x01");
-                        assert_eq!(&self.bytes[KEY_A..KEY_A + 2], &[4, 0]);
+                        let initial = if std::env::var_os("CTRL_DEFAULTS").is_some() {
+                            6
+                        } else {
+                            4
+                        };
+                        assert_eq!(&self.bytes[KEY_A..KEY_A + 2], &[initial, 0]);
                         self.bytes[KEY_A] = 5;
                         BeginWrite
                     }

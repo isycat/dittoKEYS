@@ -5,6 +5,7 @@ mod bench;
 mod elf;
 mod hid;
 mod led;
+mod lighting;
 mod matrix;
 mod peripherals;
 mod power;
@@ -58,6 +59,7 @@ enum Scenario {
     Matrix,
     AltGr,
     Power,
+    Lighting,
     Suspend,
     Remote,
     Hid,
@@ -73,6 +75,7 @@ impl Scenario {
             ("CTRL_MATRIX", Self::Matrix),
             ("CTRL_ALTGR", Self::AltGr),
             ("CTRL_POWER", Self::Power),
+            ("CTRL_LIGHTING", Self::Lighting),
             ("CTRL_SUSPEND", Self::Suspend),
             ("CTRL_REMOTE", Self::Remote),
             ("CTRL_HID", Self::Hid),
@@ -97,6 +100,7 @@ impl Scenario {
             Self::Matrix => matrix::END_US,
             Self::AltGr => altgr::END_US,
             Self::Power => power::END_US,
+            Self::Lighting => lighting::END_US,
             Self::Suspend => suspend::END_US,
             Self::Remote => remote::END_US,
             Self::Hid => hid::END_US,
@@ -109,6 +113,7 @@ impl Scenario {
             Self::Matrix => matrix::TRACE,
             Self::AltGr => altgr::TRACE,
             Self::Hid => hid::TRACE,
+            Self::Lighting => lighting::TRACE,
             Self::Suspend => suspend::TRACE,
             Self::Remote => remote::TRACE,
             Self::Basic | Self::Extended => TRACE,
@@ -231,9 +236,9 @@ fn main() {
         println!("{binding} verified before and after cold reboot");
         return;
     }
-    let first = run(&path, &mut vec![]);
+    let (first, metrics) = run(&path, &mut vec![]);
     if let Some(other) = env::args_os().nth(2) {
-        let second = run(&other, &mut vec![]);
+        let (second, baseline) = run(&other, &mut vec![]);
         let mut same = true;
         for i in 0..first.len().max(second.len()) {
             if first.get(i).map(|p| p.1) != second.get(i).map(|p| p.1) {
@@ -243,16 +248,28 @@ fn main() {
         }
         assert!(same, "HID traces differ");
         println!("{} identical keyboard reports", first.len());
+        if env::var_os("CTRL_COMPARE").is_some() {
+            metrics
+                .expect("enable CTRL_BENCH")
+                .compare(&baseline.unwrap());
+        }
     }
 }
-fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
+type Trace = (Vec<(u64, Packet)>, Option<bench::Metrics>);
+fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Trace {
     let file = fs::read(path).unwrap();
     let elf = file.starts_with(b"\x7fELF");
-    let (image, ram_end) = if elf {
+    let (mut image, ram_end) = if elf {
         elf::load_elf(&file)
     } else {
         (file, 0x20000000)
     };
+    if env::var_os("CTRL_DEFAULTS").is_some() {
+        assert!(elf && env::var_os("CTRL_STORAGE").is_some());
+        let mut config = isycat::Config::default();
+        config.map.keys[0][25] = isycat::binding(6);
+        isycat::defaults::populate(&mut image, &config).expect("first-boot defaults");
+    }
     let qmk = image.get(0x6784..0x6790)
         == Some(&[1, 0x4b, 0xd3, 0xe9, 0, 1, 0x70, 0x47, 0xb0, 0x29, 0, 0x20]);
     assert!(
@@ -431,6 +448,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         }
         assert!(cpu.get_data().dma.due != 0, "unexpected stop at {pc:08x}");
         peripherals::complete_dma(&mut cpu, word(188));
+        if qmk && cpu.get_data().scenario == Scenario::Lighting {
+            lighting::qmk(&mut cpu);
+        }
     }
     let m = cpu.get_data();
     assert_ne!(m.epoch, 0, "startup timed out");
@@ -475,7 +495,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         *persisted = storage::snapshot(&cpu, persisted.is_empty());
         if env::var_os("CTRL_VIA_MACRO").is_some() {
             via_macro::verify(m);
-            return m.reports.clone();
+            return (m.reports.clone(), None);
         }
         assert_eq!(
             m.reports.len(),
@@ -489,21 +509,22 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
             "A should be remapped to B"
         );
         assert_eq!(m.reports[1].1, [0; 8]);
-        return m.reports.clone();
+        return (m.reports.clone(), None);
     }
     match m.scenario {
-        Scenario::Bench => bench::verify(m),
+        Scenario::Bench => return (m.reports.clone(), Some(bench::verify(m, &scans))),
         Scenario::Behavior => behavior::verify(m),
         Scenario::Symbols => symbols::verify(m),
         Scenario::Matrix => matrix::verify(m),
         Scenario::AltGr => altgr::verify(m),
         Scenario::Power => power::verify(m),
+        Scenario::Lighting => lighting::verify(m),
         Scenario::Suspend => suspend::verify(m),
         Scenario::Remote => remote::verify(m),
         Scenario::Hid => hid::verify(m),
         Scenario::Basic | Scenario::Extended => verify_basic(m),
     }
-    m.reports.clone()
+    (m.reports.clone(), None)
 }
 fn verify_basic(m: &Machine) {
     let expected = if m.scenario == Scenario::Extended {

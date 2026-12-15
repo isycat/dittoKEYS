@@ -39,7 +39,8 @@ pub(super) struct Host {
     consumer_in: u8,
     nkro_in: u8,
     pub(super) nkro: Vec<(u64, [u8; 29])>,
-    raw_count: usize,
+    pub(super) raw_count: usize,
+    lighting: bool,
     raw_sent: usize,
     raw_limit: usize,
     next_raw: u64,
@@ -59,7 +60,14 @@ impl Host {
             fsm: 2,
             hid: scenario == Scenario::Hid,
             remote: scenario == Scenario::Remote,
-            raw_limit: if traffic { 644 } else { 4 },
+            lighting: scenario == Scenario::Lighting,
+            raw_limit: if scenario == Scenario::Lighting {
+                crate::lighting::COMMANDS.len()
+            } else if traffic {
+                644
+            } else {
+                4
+            },
             next_raw: 100_000,
             ..Default::default()
         }
@@ -238,6 +246,12 @@ fn input(cpu: &mut Cpu, ep: usize) {
         if let Some(t) = &mut h.transfer {
             return t.reply(&bytes);
         }
+        if h.lighting {
+            assert_eq!(bytes, crate::lighting::reply(h.raw_count));
+            h.via = true;
+            h.raw_count += 1;
+            return;
+        }
         match h.raw_count % 4 {
             0 => {
                 h.via = bytes[0] == 1;
@@ -291,6 +305,10 @@ fn poll(cpu: &mut Cpu) {
             return;
         }
     }
+    if h.lighting && timed >= crate::lighting::SCROLL_ON && h.lock_writes == 0 && h.locks == 0 {
+        h.locks = 4;
+        h.due = Some(now);
+    }
     for ep in 0..8 {
         if h.done[ep] != 0 && now >= h.done[ep] {
             h.done[ep] = 0;
@@ -340,6 +358,18 @@ fn poll(cpu: &mut Cpu) {
                     && h.done[h.raw_in as usize] == 0
                     && let Some(packet) = t.request(timed)
                 {
+                    out(cpu, ep, &packet, false);
+                }
+            } else if h.lighting {
+                if h.raw_sent < h.raw_limit
+                    && timed >= crate::lighting::COMMANDS[h.raw_sent].0
+                    && h.raw_count == h.raw_sent
+                    && h.done[h.raw_in as usize] == 0
+                    && h.ready[h.raw_out as usize] & 64 == 0
+                {
+                    let packet = crate::lighting::packet(h.raw_sent);
+                    h.raw_sent += 1;
+                    let ep = h.raw_out as usize;
                     out(cpu, ep, &packet, false);
                 }
             } else if timed >= h.next_raw
