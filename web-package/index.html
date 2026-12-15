@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dittoKEYS</title>
+<style>body{margin:0;background:#111118;color:#ecebf5;font:16px system-ui}canvas{display:block;width:100vw;height:100dvh}output{position:absolute;inset:45% 12%;text-align:center;pointer-events:none}</style>
+</head><body><canvas id="configurator" aria-label="dittoKEYS keyboard configurator"></canvas><output>Loading dittoKEYS…</output>
+<script type="module">
+import init from './configurator.js';
+const status=document.querySelector('output');
+init().then(()=>status.remove()).catch(e=>{status.textContent='Could not start dittoKEYS. '+e;});
+</script></body></html>
