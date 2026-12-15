@@ -8,7 +8,7 @@ pub fn via(map: &mut Map, p: &mut [u8; 32]) {
 }
 
 #[cfg(feature = "native")]
-pub fn descriptor(section: u8) -> Option<&'static str> {
+pub const fn descriptor(section: u8) -> Option<&'static str> {
     match section {
         0 => Some(board::BOARD),
         1 => Some(board::LAYOUT),

@@ -264,6 +264,15 @@ impl Config {
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut candidate = Self::default();
+        candidate.read_snapshot(bytes)?;
+        Some(candidate)
+    }
+
+    /// Decode into a fresh staging area so the MCU needs only one candidate.
+    /// On any error the entire candidate must be discarded.
+    #[inline(never)]
+    pub(crate) fn read_snapshot(&mut self, bytes: &[u8]) -> Option<()> {
         if bytes.len() != SIZE {
             return None;
         }
@@ -271,7 +280,7 @@ impl Config {
         if r.bytes(2)? != b"DK" || r.byte()? != VERSION {
             return None;
         }
-        let mut c = Self::default();
+        let c = self;
         for i in 0..c.map.layers.len() {
             let parent = r.byte()? as usize;
             if (i == 0 && parent != 0) || (i != 0 && !c.map.set_parent(i, parent)) {
@@ -367,7 +376,7 @@ impl Config {
             }
             _ => return None,
         }
-        Some(c)
+        Some(())
     }
 }
 #[test]
