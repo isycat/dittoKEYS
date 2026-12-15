@@ -10,9 +10,12 @@ mod editor;
 mod files;
 mod keymap;
 mod macro_editor;
+mod motion;
 mod panels;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod performance;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod position;
 mod profiles;
 mod via_layout;
 

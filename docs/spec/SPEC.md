@@ -192,7 +192,7 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 
 ### Screens and interactions
 - The desktop window opens without a console. Match the dittoCODE host frame with a plain keyboard icon, dittoKEYS title, menu, undo and redo with history, and window controls. Omit document tabs. The browser uses its own frame.
-- Keep the Base layer strip directly above the board. Only layers with a parent need fall-through controls. Omit the permanent key interaction tutorial and Base explanation.
+- Keep all 87 keys at identical positions across the CTRL board views, layers and behaviour choices for a given viewport and scroll offset. Use one fixed-height control strip above the board. Put variable-height layer settings and their menus below it. Animate selection and presses with Material 3 Expressive springs within the control bounds. Respect reduced motion and keep the board stationary. Omit the permanent key interaction tutorial and Base explanation.
 - **Top bar**: device (name, connection, firmware crate, protocol); **Num / Caps / Scroll as matching pills** showing host lock state (Scroll pill shows "Mic muted" when on); saved-on-keyboard status, undo/redo on web and Update firmware.
 - **Board stage**: clickable board drawn from `hardware_layout.yaml` incl. underglow; live LED preview; layer tabs with parent setting per layer; legend.
 - **Keymap**: select key → detail card; key picker with categories and search; modifiers combine with keys; drag and drop from picker onto keys and between keys; per-layer view showing fall-through.

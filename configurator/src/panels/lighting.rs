@@ -95,45 +95,49 @@ fn thumbnail(effect: u8, width: f64) {
     }
 }
 pub(super) fn toolbar(ui: Ui, width: f64) {
-    wrap(move || {
-        let e = ui.get();
-        segments(
-            ["Effect", "Paint keys"],
-            usize::from(e.painting),
-            move |i| {
-                ui.with_mut(|s| {
-                    s.painting = i == 1;
-                    if !s.painting {
-                        s.paint_until = None;
-                    }
-                })
-            },
-        );
-        segments(
-            isycat::lighting::ZONES,
-            e.config.light.zone.into(),
-            move |i| ui.with_mut(|s| s.edit(|c| c.light.zone = i as u8)),
-        );
-        chip(
-            if e.animate {
+    row()
+        .item_spacing(Dp(6.))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            let e = ui.get();
+            segments(
+                ["Effect", "Paint keys"],
+                usize::from(e.painting),
+                move |i| {
+                    ui.with_mut(|s| {
+                        s.painting = i == 1;
+                        if !s.painting {
+                            s.paint_until = None;
+                        }
+                    })
+                },
+            );
+            segments(
+                isycat::lighting::ZONES,
+                e.config.light.zone.into(),
+                move |i| ui.with_mut(|s| s.edit(|c| c.light.zone = i as u8)),
+            );
+            let toggle = move || ui.with_mut(|s| s.animate = !s.animate);
+            let label = if e.animate {
                 "Pause preview"
             } else {
                 "Play preview"
-            },
-            false,
-            move || ui.with_mut(|s| s.animate = !s.animate),
-        );
-        if width > 850. {
-            note(
-                if e.painting {
-                    "Drag to paint. Right-click a key to clear it."
-                } else {
-                    "Live preview at your brightness."
-                },
-                MUTED,
-            );
-        }
-    });
+            };
+            if width < 565. {
+                icon_button(
+                    if e.animate {
+                        round::PAUSE_SVG
+                    } else {
+                        round::PLAY_ARROW_SVG
+                    },
+                    label,
+                    true,
+                    toggle,
+                );
+            } else {
+                chip(label, false, toggle);
+            }
+        });
 }
 
 pub(super) fn effects(ui: Ui, w: f64) {
@@ -153,10 +157,20 @@ pub(super) fn effects(ui: Ui, w: f64) {
                 .children(move || {
                     for (i, label) in EFFECTS.into_iter().enumerate() {
                         let active = light.effect == i as u8;
+                        let interaction =
+                            remember(compost_foundation::modifier::InteractionState::new);
                         surface()
-                            .modifier(size(tile, 66.))
-                            .style(fill(if active { ACCENT_BG } else { HIGH }))
-                            .shape(rounded(if active { 12. } else { 18. }))
+                            .modifier(motion::button(
+                                size(tile, 66.),
+                                active,
+                                interaction,
+                                ACCENT_BG,
+                                HIGH,
+                                [18., 12.],
+                            ))
+                            .interaction_state(interaction)
+                            .style(SurfaceStyle::default())
+                            .shape(rounded(12.))
                             .content_alignment(Alignment::Center)
                             .accessibility_label(label)
                             .on_click(move || ui.with_mut(|s| s.edit(|c| c.light.effect = i as u8)))

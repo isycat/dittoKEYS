@@ -1,4 +1,5 @@
 use super::*;
+use compost_foundation::modifier::InteractionState;
 const SECONDARY: u32 = 0x37364b;
 const ON_SECONDARY: u32 = 0xe4ddff;
 fn locks(ui: Ui) {
@@ -271,14 +272,24 @@ pub(super) fn nav(ui: Ui, wide: bool) {
             if wide && name == "Firmware IDE" {
                 spacer().modifier(size(1., 8.));
             }
+            let interaction = remember(InteractionState::new);
+            let button = if wide {
+                size(84., 54.)
+            } else {
+                motion::indicator(
+                    Modifier::new().height(Dp(44.)),
+                    selected,
+                    interaction,
+                    SECONDARY,
+                    BG,
+                    22.,
+                )
+            };
             surface()
-                .modifier(if wide {
-                    size(84., 54.)
-                } else {
-                    Modifier::new().height(Dp(44.))
-                })
+                .modifier(button)
+                .interaction_state(interaction)
                 .shape(rounded(22.))
-                .style(fill(if selected && !wide { SECONDARY } else { BG }))
+                .style(SurfaceStyle::default())
                 .accessibility_label(name)
                 .content_alignment(Alignment::Center)
                 .on_click(move || ui.with_mut(|s| s.navigate(page)))
@@ -289,9 +300,16 @@ pub(super) fn nav(ui: Ui, wide: bool) {
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .children(move || {
                                 surface()
-                                    .modifier(size(56., 32.))
+                                    .modifier(motion::indicator(
+                                        size(56., 32.),
+                                        selected,
+                                        interaction,
+                                        SECONDARY,
+                                        BG,
+                                        16.,
+                                    ))
                                     .shape(rounded(16.))
-                                    .style(fill(if selected { SECONDARY } else { BG }))
+                                    .style(SurfaceStyle::default())
                                     .content_alignment(Alignment::Center)
                                     .child(move || symbol(asset, ink, 22.));
                                 weighted(name, 12., if selected { INK } else { MUTED }, 600);

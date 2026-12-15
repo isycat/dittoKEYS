@@ -114,10 +114,19 @@ pub fn action(
     click: impl Fn() + Send + Sync + 'static,
 ) {
     let s = s.into();
+    let interaction = remember(compost_foundation::modifier::InteractionState::new);
     surface()
-        .shape(rounded(if selected { 18. } else { 12. }))
-        .modifier(modifier.height(Dp(36.)))
-        .style(fill(if selected && enabled { ACCENT } else { CHIP }))
+        .shape(rounded(12.))
+        .modifier(motion::button(
+            modifier.height(Dp(36.)),
+            selected && enabled,
+            interaction,
+            ACCENT,
+            CHIP,
+            [12., 18.],
+        ))
+        .interaction_state(interaction)
+        .style(SurfaceStyle::default())
         .content_alignment(Alignment::Center)
         .accessibility_label(s.clone())
         .enabled(enabled)
