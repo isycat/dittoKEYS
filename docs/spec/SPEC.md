@@ -89,7 +89,7 @@ The CTRL supports eight key sequences on VIA keycodes `0x7700` through `0x7707`.
 - Core types each character with the most efficient method that works on the chosen host OS, with no custom OS layout.
 - Windows: plain keys for ASCII; Alt + numpad code (cp1252, `Alt+0nnn`) for å ä ö — – ¿ ¡ etc.; Unicode hex for the rest (needs a one-time Windows setting, or Alt+X in apps that support it; the app warns per character).
 - **Hardened Alt codes** (proven in the QMK fork): ensure Num Lock is on; **wait for the host's Num Lock LED report** before sending digits (timeout ~250 ms, configurable); per-digit delay ~5 ms; restore Num Lock afterwards, once per burst (~400 ms after the last character, configurable); never toggle Num Lock while Ctrl is held (Ctrl+NumLock = Pause).
-- macOS / Linux methods: OPEN (mock suggests Option+hex with Unicode Hex Input; Ctrl+Shift+U on Linux).
+- Select the host per profile. macOS uses Option with four hex digits per UTF-16 code unit and requires Unicode Hex Input. Linux uses Ctrl+Shift+U, hexadecimal Unicode scalar and Enter in applications that support that sequence.
 - Ship presets/packs: Swedish (å ä ö / Å Ä Ö), dashes and quotes (— – … “ ” ‘ ’), inverted punctuation (¿ ¡), plus more in the mock (German, Spanish, French, Danish/Norwegian, symbols).
 
 ### Remaps (key + modifier condition → other output)
@@ -133,8 +133,10 @@ The CTRL uses 32-byte reports on usage page `0xff60`, usage `0x61`. Each command
 | D2 | Begin an immutable read (byte 1 = 0, reply digest at 2–5) or a staged write (byte 1 = 1, signature at 2–13). |
 | D3 / D4 | Read or write 1–28 bytes at a time. Bytes 1–2 hold the little-endian offset, byte 3 gives the size. Chunks must be consecutive from offset zero. |
 | D5 | Commit a complete upload. Bytes 1–4 carry its little-endian digest. Byte 5 keeps the live Game mode state (0), disables it (1) or enables it (2) when Num Lock tracking is off. The app sets byte 6 to 1 and includes the digest of the last read at bytes 7–10. If settings have changed since that read, return FD without saving. Validate and persist before activation. Read back the entire snapshot to verify. |
-| D6 | Return the D0 status fields without disturbing transfers. |
+| D6 | Return the D0 status fields without disturbing transfers. Both replies carry filtered VBUS ADC counts at 29–30. Byte 31 bits 0 through 6 indicate extra port powered, LED current below maximum, power recovery, debug, read-only storage, save failure and pending save. |
 | D7 | Byte 1 gives the document count (5). Each six-byte entry gives the little-endian length and digest of one D1 document. Reuse an identical local copy or fetch and verify the full document. |
+
+The CTRL reports millivolts only when the profile supplies a measured 5 V reference (2200–4095 ADC counts). Zero disables conversion. The reference affects display only. Supply protection always uses raw ADC thresholds.
 
 D0 and D6 byte 28 advertises macros (bit 0) and compare-before-commit (bit 1). Digests use 32-bit FNV-1a. They detect transfer errors and incompatible layout data. They provide no authentication. The CTRL v1 snapshot is 1,952 bytes. The current editor requires both capabilities, a matching layout digest and schema before sending edits. The packed snapshot still needs named setting migration for cross-schema upgrades.
 
@@ -238,7 +240,6 @@ Shipping still requires prepared toolchain images, repeatable snapshots, runtime
 
 - Embedded runtime model (async or not), exact trait set and signatures.
 - Migration between native settings schemas.
-- macOS/Linux type-text methods.
 - Desktop USB/HID libraries; WebHID vs WebUSB per feature.
 - VM technology and image for desktop builds; how the fallback emulator is bundled.
 - Format of the prebuilt firmware + config blob.
