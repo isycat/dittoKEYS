@@ -2,8 +2,10 @@
 mod behavior;
 mod bench;
 mod elf;
+mod hid;
 mod peripherals;
 mod storage;
+mod symbols;
 mod transfer;
 mod usb;
 use std::{env, ffi::OsStr, fs};
@@ -37,13 +39,64 @@ const TEXT: &[(u32, u64, u64)] = &[
     (65, 449, 480), // ö
 ];
 const WARMUP_SCANS: usize = 24;
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Scenario {
+    #[default]
+    Basic,
+    Extended,
+    Behavior,
+    Bench,
+    Symbols,
+    Hid,
+}
+impl Scenario {
+    fn selected() -> Self {
+        let mut active = Self::Basic;
+        for (flag, scenario) in [
+            ("CTRL_EXTENDED", Self::Extended),
+            ("CTRL_BEHAVIOR", Self::Behavior),
+            ("CTRL_BENCH", Self::Bench),
+            ("CTRL_SYMBOLS", Self::Symbols),
+            ("CTRL_HID", Self::Hid),
+        ] {
+            if env::var_os(flag).is_some() {
+                assert!(
+                    active == Self::Basic && env::var_os("CTRL_STORAGE").is_none(),
+                    "set only one replay mode"
+                );
+                active = scenario;
+            }
+        }
+        active
+    }
+    fn end_us(self) -> u64 {
+        match self {
+            Self::Basic => 345_000,
+            Self::Extended => 1_020_000,
+            Self::Behavior => behavior::END_US,
+            Self::Bench => bench::END_US,
+            Self::Symbols => symbols::END_US,
+            Self::Hid => hid::END_US,
+        }
+    }
+    fn inputs(self) -> impl Iterator<Item = &'static (u32, u64, u64)> {
+        let trace = match self {
+            Self::Behavior => behavior::TRACE,
+            Self::Symbols => symbols::TRACE,
+            Self::Hid => hid::TRACE,
+            Self::Basic | Self::Extended => TRACE,
+            Self::Bench => &[],
+        };
+        trace
+            .iter()
+            .chain(if self == Self::Extended { TEXT } else { &[] })
+    }
+}
 
 #[derive(Default)]
 struct Machine {
     qmk: bool,
-    extended: bool,
-    bench: bool,
-    behavior: bool,
+    scenario: Scenario,
     consumer: Vec<(u64, u16)>,
     port_two: bool,
     shift: peripherals::Shift,
@@ -63,19 +116,24 @@ struct Machine {
 }
 impl Machine {
     fn new(qmk: bool) -> Self {
-        let bench = env::var_os("CTRL_BENCH").is_some();
+        let scenario = Scenario::selected();
+        assert!(
+            !qmk || scenario != Scenario::Hid,
+            "CTRL_HID expects only the Rust ARM ELF"
+        );
         let traffic = env::var_os("CTRL_TRAFFIC").is_some();
-        assert!(!traffic || bench, "use CTRL_TRAFFIC with CTRL_BENCH");
+        assert!(
+            !traffic || scenario == Scenario::Bench,
+            "use CTRL_TRAFFIC with CTRL_BENCH"
+        );
         let frame = env::var("CTRL_FRAME_US")
             .map(|v| v.parse::<u64>().expect("USB frame offset"))
             .unwrap_or(0);
         assert!(frame < 1000);
         Self {
             qmk,
-            extended: env::var_os("CTRL_EXTENDED").is_some(),
-            bench,
-            behavior: env::var_os("CTRL_BEHAVIOR").is_some(),
-            usb: usb::Host::new(frame, traffic),
+            scenario,
+            usb: usb::Host::new(frame, traffic, scenario == Scenario::Hid),
             port_two: env::var_os("CTRL_PORT_TWO").is_some(),
             rate: if qmk { 24 } else { 60 },
             stop_at: 8_000_000,
@@ -375,15 +433,21 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         assert_eq!(m.reports[1].1, [0; 8]);
         return m.reports.clone();
     }
-    if m.bench {
-        bench::verify(m);
-        return m.reports.clone();
+    match m.scenario {
+        Scenario::Bench => bench::verify(m),
+        Scenario::Behavior => behavior::verify(m),
+        Scenario::Symbols => symbols::verify(m),
+        Scenario::Hid => hid::verify(m),
+        Scenario::Basic | Scenario::Extended => verify_basic(m),
     }
-    if m.behavior {
-        behavior::verify(m);
-        return m.reports.clone();
-    }
-    let expected = if m.extended { 60 } else { 36 };
+    m.reports.clone()
+}
+fn verify_basic(m: &Machine) {
+    let expected = if m.scenario == Scenario::Extended {
+        60
+    } else {
+        36
+    };
     if m.reports.len() != expected || env::var_os("CTRL_TRACE").is_some() {
         for (at, p) in &m.reports {
             println!("{at:7} us {p:02x?}")
@@ -418,10 +482,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         "Modeled first report (µs) median {}, max {}, samples {latency:?}",
         latency[5], latency[10]
     );
-    if m.extended {
+    if m.scenario == Scenario::Extended {
         verify_text(m)
     }
-    m.reports.clone()
 }
 
 fn verify_text(m: &Machine) {

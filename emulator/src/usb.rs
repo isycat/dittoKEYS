@@ -1,6 +1,6 @@
 //! SAMD51 USB device banks, host control transfers and 1 ms interrupt polling.
 //! The v12 path taps the keyboard class report before its asynchronous USB send.
-use crate::{Cpu, Packet, word};
+use crate::{Cpu, Packet, hid, word};
 const USB: u64 = 0x41000000;
 const DEVICE: [[u8; 8]; 5] = [
     [0x80, 6, 0, 1, 0, 0, 18, 0],     // GET_DESCRIPTOR(Device)
@@ -41,18 +41,35 @@ pub(super) struct Host {
     raw_limit: usize,
     next_raw: u64,
     frame: u64,
+    hid: bool,
+    reconnected: bool,
     pub(super) via: bool,
     pub(super) native: bool,
     prev_num: bool,
 }
 impl Host {
-    pub(super) fn new(frame: u64, traffic: bool) -> Self {
+    pub(super) fn new(frame: u64, traffic: bool, hid: bool) -> Self {
         Self {
             frame,
+            hid,
             raw_limit: if traffic { 644 } else { 4 },
             next_raw: 100_000,
             ..Default::default()
         }
+    }
+    fn setup(&self, n: usize) -> Option<hid::Request> {
+        if let Some(packet) = DEVICE.get(n) {
+            return Some((0, *packet, &[]));
+        }
+        if !self.hid {
+            return None;
+        }
+        let script = if self.reconnected {
+            hid::AFTER
+        } else {
+            hid::BEFORE
+        };
+        script.get(n - DEVICE.len()).copied()
     }
     pub(super) fn start(&mut self, epoch: u64) {
         // Keep the frame phase identical relative to the first stimulus,
@@ -86,6 +103,7 @@ impl Host {
         if let Some(t) = &self.transfer {
             return t.verify();
         }
+        assert!(!self.hid || self.reconnected);
         assert_eq!(self.raw_count, self.raw_limit, "missing raw HID replies");
         println!("{} raw HID replies", self.raw_count);
         assert!(self.via || self.native, "no recognized protocol");
@@ -167,7 +185,8 @@ fn input(cpu: &mut Cpu, ep: usize) {
     if ep == 0 {
         match h.phase {
             Phase::In(n) => {
-                if DEVICE[n][0] & 0x80 == 0 {
+                let (_, setup, expected) = h.setup(n).unwrap();
+                if setup[0] & 0x80 == 0 {
                     assert!(bytes.is_empty());
                     h.phase = Phase::Request(n + 1)
                 } else {
@@ -180,7 +199,7 @@ fn input(cpu: &mut Cpu, ep: usize) {
                             }
                             2 => config(h),
                             4 => assert_eq!(&h.data[..4], &[5, 1, 9, 6]),
-                            _ => unreachable!(),
+                            _ => assert_eq!(h.data, expected, "control response {setup:02x?}"),
                         }
                         h.phase = Phase::StatusOut(n);
                     }
@@ -256,20 +275,29 @@ fn poll(cpu: &mut Cpu) {
             h.phase = Phase::Request(0);
         }
         Phase::Request(n) => {
-            if n == DEVICE.len() {
+            let Some((at, packet, _)) = h.setup(n) else {
                 h.phase = Phase::Ready;
+                return;
+            };
+            if timed < at {
                 return;
             }
             h.phase = Phase::In(n);
             h.data.clear();
-            out(cpu, 0, &DEVICE[n], true);
+            out(cpu, 0, &packet, true);
         }
         Phase::StatusOut(n) => {
             h.phase = Phase::Request(n + 1);
             out(cpu, 0, &[], false)
         }
         Phase::Ready => {
-            if h.due.is_some_and(|t| t <= now) {
+            if h.hid && !h.reconnected && timed >= hid::RESET_US {
+                h.reconnected = true;
+                h.done = [0; 8];
+                h.ready = [0; 8];
+                h.flags = [0; 8];
+                h.phase = Phase::Reset;
+            } else if h.due.is_some_and(|t| t <= now) {
                 h.due = None;
                 h.phase = Phase::LedData;
                 out(cpu, 0, &[0x21, 9, 0, 2, 0, 0, 1, 0], true);

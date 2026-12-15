@@ -1,4 +1,4 @@
-use crate::{Cpu, Reg, TEXT, TRACE, WARMUP_SCANS, usb, word};
+use crate::{Cpu, Reg, Scenario, WARMUP_SCANS, usb, word};
 
 #[derive(Default)]
 pub(super) struct Shift {
@@ -155,13 +155,7 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             if m.warmup == WARMUP_SCANS {
                 m.epoch = m.count;
                 m.usb.start(m.epoch);
-                m.stop_at = m.deadline(if m.extended { 1_020_000 } else { 345_000 });
-                if m.behavior {
-                    m.stop_at = m.deadline(crate::behavior::END_US);
-                }
-                if m.bench {
-                    m.stop_at = m.deadline(crate::bench::END_US);
-                }
+                m.stop_at = m.deadline(m.scenario.end_us());
                 if let Some(t) = &m.usb.transfer {
                     m.stop_at = m.deadline(t.end_us);
                 }
@@ -180,21 +174,12 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
         if row == 3 && (t.press_ms..t.press_ms + 20).contains(&ms) {
             pins &= !2;
         }
-    } else if m.bench {
+    } else if m.scenario == Scenario::Bench {
         if row == 3 && crate::bench::down(m.elapsed_us()) {
             pins &= !2;
         }
     } else {
-        let trace = if m.behavior {
-            crate::behavior::TRACE
-        } else {
-            TRACE
-        };
-        for &(key, from, until) in
-            trace
-                .iter()
-                .chain(if m.extended && !m.behavior { TEXT } else { &[] })
-        {
+        for &(key, from, until) in m.scenario.inputs() {
             if key / 8 == row && (from..until).contains(&ms) {
                 pins &= !(1 << (key % 8))
             }
