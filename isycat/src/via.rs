@@ -171,6 +171,21 @@ fn transfer(c: &mut Config, channel: u8, id: u8, v: &mut [u8], write: bool) -> b
         63 => flag(&mut c.game.bypass, v),
         64 => flag(&mut c.game.led, v),
         65 => flag(&mut c.game.follow, v),
+        69 if !write => v[0] = c.timing.host as u8,
+        69 => {
+            use keyboard_core::typing::Host;
+            c.timing.host = match v[0] {
+                0 => Host::Windows,
+                1 => Host::Linux,
+                2 => Host::Mac,
+                _ => return false,
+            };
+        }
+        70 => flag(&mut s.tap_ralt, v),
+        71 if !write || (10..=100).contains(&v[0]) => byte(&mut c.fps, v),
+        72 => flag(&mut c.extra_port, v),
+        73 => flag(&mut c.power_limit, v),
+        74 => flag(&mut c.nkro, v),
         66 | 67 => {
             let mut hsv = l.game.unwrap_or([85, 255, 255]);
             if id == 66 {
@@ -202,7 +217,7 @@ mod tests {
         let mut c = Config::default();
         let before = c.clone();
         for id in 0..=255 {
-            let supported = matches!(id, 1..=68);
+            let supported = matches!(id, 1..=74) || GROUPS.contains(&id);
             assert_eq!(
                 command(&mut c, [8, 0, id, 0, 0])[0] == 8,
                 supported,
@@ -221,6 +236,29 @@ mod tests {
         assert!(!custom(&mut c, &mut [4; 32]));
         assert!(crate::VIA_DEFINITION.contains("id_isycat_68"));
         assert!(crate::VIA_DEFINITION.contains("id_qmk_rgb_matrix_effect"));
+    }
+
+    #[test]
+    fn via_extensions_survive_native_round_trip() {
+        let mut c = Config::default();
+        for (id, value) in [(69, 2), (70, 1), (71, 55), (72, 1), (73, 0), (74, 1)] {
+            assert_eq!(command(&mut c, [7, 0, id, value, 0])[0], 7);
+            assert!(crate::VIA_DEFINITION.contains(match id {
+                69 => "id_isycat_69",
+                70 => "id_isycat_70",
+                71 => "id_isycat_71",
+                72 => "id_isycat_72",
+                73 => "id_isycat_73",
+                _ => "id_isycat_74",
+            }));
+            let mut read = Config::decode(&c.encode().unwrap()).unwrap();
+            assert_eq!(command(&mut read, [8, 0, id, 0, 0])[3], value);
+        }
+        let saved = c.clone();
+        for (id, value) in [(69, 3), (71, 9), (71, 101)] {
+            assert_eq!(command(&mut c, [7, 0, id, value, 0])[0], 255);
+        }
+        assert_eq!(c, saved);
     }
 
     #[test]
