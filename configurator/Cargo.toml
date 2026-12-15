@@ -30,6 +30,9 @@ pollster = "0.4"
 # Common dialogs are provided by Windows. No external picker runtime.
 windows-sys = { version = "0.61.2", features = ["Win32_UI_Controls_Dialogs"] }
 
+[build-dependencies]
+firmware-image = { path = "../firmware-image" }
+
 [dev-dependencies]
 # Desktop UI snapshot tests use Compost's own renderer.
 compost-ui = { version = "0.1.4", features = ["headless", "testing"] }

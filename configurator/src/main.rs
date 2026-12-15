@@ -1,3 +1,4 @@
+mod bundle;
 mod connection;
 mod controls;
 mod editor;
@@ -390,22 +391,42 @@ fn preview_snapshot() {
         .unwrap();
     use compost_ui::{MOUSE_POINTER_ID, PressKeyEventType, PxPosition};
     renderer.render_frames(3);
-    for (page, y) in [
-        ("dittoKEYS", 0.),
-        ("behaviour", 166.),
-        ("typing", 235.),
-        ("lighting", 304.),
-        ("game", 373.),
-        ("device", 442.),
+    for (page, x, y, expected) in [
+        ("dittoKEYS", 0., 0., "a: A"),
+        ("altgr", 225., 116., "a: å"),
+        ("fn", 288., 116., "u: USB port"),
+        ("behaviour", 57., 166., "Tap 1    Alt+F23"),
+        ("typing", 57., 235., "Save text"),
+        ("lighting", 57., 304., "Breathing"),
+        ("game", 57., 373., "F1 replacement    Alt+F23"),
+        ("device", 57., 442., "Load YAML"),
+        ("narrow", 57., 100., "a: FX −"),
     ] {
         if y > 0. {
-            let p = PxPosition::from_f32_xy(57., y);
+            let p = PxPosition::from_f32_xy(x, y);
             renderer.pointer_move(MOUSE_POINTER_ID, p);
             renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
             renderer.step_frame();
             renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
             renderer.render_frames(3);
         }
+        if page == "narrow" {
+            renderer.resize(530, 840);
+            renderer.render_frames(3);
+        }
+        let (width, height) = if page == "narrow" {
+            (530, 840)
+        } else {
+            (width, height)
+        };
+        assert!(
+            renderer
+                .inspect_components()
+                .matching_label(expected)
+                .next()
+                .is_some(),
+            "missing {expected} on {page}"
+        );
         let pixels = renderer.read_pixels().unwrap();
         assert!(pixels.chunks_exact(4).any(|p| p[0] > 160));
         write_png_file(

@@ -18,6 +18,8 @@ impl Kind {
 }
 #[derive(Clone, Default)]
 pub struct Files {
+    via: bool,
+    exported: Option<Result<String>>,
     #[cfg(not(any(windows, target_family = "wasm")))]
     paths: [String; 2],
     result: [Option<Result<String>>; 2],
@@ -77,7 +79,7 @@ mod platform {
         path::PathBuf,
     };
     #[cfg(not(windows))]
-    fn path(ui: Ui, kind: Kind, _save: bool) -> Result<PathBuf> {
+    fn path(ui: Ui, kind: Kind, _filename: Option<&str>) -> Result<PathBuf> {
         let path =
             ui.with(|s| PathBuf::from(s.files.paths[kind as usize].trim().trim_matches('"')));
         if !path.is_absolute() {
@@ -86,17 +88,32 @@ mod platform {
         Ok(path)
     }
     #[cfg(windows)]
-    fn path(_: Ui, kind: Kind, save: bool) -> Result<PathBuf> {
+    fn path(_: Ui, kind: Kind, filename: Option<&str>) -> Result<PathBuf> {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt};
         use windows_sys::Win32::UI::Controls::Dialogs::*;
         let mut path = vec![0u16; 32768];
-        let filter = match kind {
-            Kind::Profile => "dittoKEYS profile (*.yaml)\0*.yaml\0\0",
-            Kind::Firmware => "Firmware (*.bin, *.elf)\0*.bin;*.elf\0All files\0*.*\0\0",
+        let save = filename.is_some();
+        let extension = filename
+            .and_then(|s| s.rsplit_once('.'))
+            .map(|(_, ext)| ext);
+        if let Some(name) = filename {
+            for (p, c) in path.iter_mut().zip(name.encode_utf16()) {
+                *p = c
+            }
+        }
+        let filter = match (kind, extension) {
+            (Kind::Profile, _) => "dittoKEYS profile (*.yaml)\0*.yaml\0\0",
+            (_, Some("json")) => "VIA definition (*.json)\0*.json\0\0",
+            (_, Some("bin")) => "Firmware (*.bin)\0*.bin\0\0",
+            _ => "Firmware (*.bin, *.elf)\0*.bin;*.elf\0All files\0*.*\0\0",
         }
         .encode_utf16()
         .collect::<Vec<_>>();
-        let suffix = "yaml\0".encode_utf16().collect::<Vec<_>>();
+        let suffix = extension
+            .unwrap_or_default()
+            .encode_utf16()
+            .chain([0])
+            .collect::<Vec<_>>();
         let mut dialog = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             lpstrFile: path.as_mut_ptr(),
@@ -141,7 +158,7 @@ mod platform {
         Ok(PathBuf::from(OsString::from_wide(&path[..len])))
     }
     pub fn open(ui: Ui, kind: Kind) {
-        let data = path(ui, kind, false).and_then(|path| {
+        let data = path(ui, kind, None).and_then(|path| {
             let file = File::open(&path).map_err(|e| e.to_string())?;
             if !file.metadata().is_ok_and(|m| m.is_file()) {
                 return Err("Select a regular file.".into());
@@ -160,16 +177,25 @@ mod platform {
         });
         stage(ui, kind, data);
     }
-    pub fn save(ui: Ui, data: &str) -> Result<String> {
-        let path = path(ui, Kind::Profile, true)?;
+    pub fn save(ui: Ui, filename: &str, data: &[u8]) -> Result<String> {
+        let (_, ext) = filename.rsplit_once('.').unwrap();
+        let path = path(
+            ui,
+            if ext == "yaml" {
+                Kind::Profile
+            } else {
+                Kind::Firmware
+            },
+            Some(filename),
+        )?;
         if path
             .extension()
-            .is_none_or(|s| !s.eq_ignore_ascii_case("yaml"))
+            .is_none_or(|s| !s.eq_ignore_ascii_case(ext))
         {
-            return Err("Choose a new file ending in .yaml.".into());
+            return Err(format!("Choose a new file ending in .{ext}."));
         }
         let mut f = File::create_new(&path).map_err(|e| e.to_string())?;
-        f.write_all(data.as_bytes())
+        f.write_all(data)
             .and_then(|_| f.sync_all())
             .map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
@@ -180,7 +206,7 @@ mod platform {
 mod platform {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
-    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+    use wasm_bindgen::{JsCast, closure::Closure};
     use wasm_bindgen_futures::{JsFuture, spawn_local};
     use web_sys::{Blob, HtmlAnchorElement, HtmlInputElement, Url};
     fn create<T: JsCast>(tag: &str) -> Result<T> {
@@ -229,17 +255,18 @@ mod platform {
             stage(ui, kind, bytes);
         });
     }
-    pub fn save(_: Ui, data: &str) -> Result<String> {
+    pub fn save(_: Ui, filename: &str, data: &[u8]) -> Result<String> {
         let link: HtmlAnchorElement = create("a")?;
-        let parts = js_sys::Array::of1(&JsValue::from_str(data));
-        let blob = Blob::new_with_str_sequence(&parts).map_err(|_| "Cannot create download.")?;
+        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(data));
+        let blob =
+            Blob::new_with_u8_array_sequence(&parts).map_err(|_| "Cannot create download.")?;
         let url =
             Url::create_object_url_with_blob(&blob).map_err(|_| "Cannot create download link.")?;
         link.set_href(&url);
-        link.set_download("drop-ctrl-v1.yaml");
+        link.set_download(filename);
         link.click();
         let _ = Url::revoke_object_url(&url);
-        Ok("Profile download requested.".into())
+        Ok(format!("Requested download of {filename}."))
     }
 }
 
@@ -250,7 +277,7 @@ fn file_controls(ui: Ui, kind: Kind) {
         if kind == Kind::Profile {
             "Full path to .yaml file"
         } else {
-            "Full path to .bin or ELF file"
+            "Full path to firmware or export file"
         },
         ui.with(|s| s.files.paths[i].clone()),
         move |v| {
@@ -277,7 +304,7 @@ fn file_controls(ui: Ui, kind: Kind) {
             chip("Export YAML", false, move || {
                 let data = ui.with(|s| profiles::export(&s.config));
                 run_file_action(move || {
-                    let result = platform::save(ui, &data);
+                    let result = platform::save(ui, "drop-ctrl-v1.yaml", data.as_bytes());
                     ui.with_mut(|s| s.files.result[i] = Some(result));
                 });
             });
@@ -323,5 +350,74 @@ pub fn firmware(ui: Ui, width: f64) {
             MUTED,
         );
         file_controls(ui, Kind::Firmware);
+    });
+    card(width, PANEL, move || {
+        heading("Firmware export", false);
+        let via = ui.with(|s| s.files.via);
+        toggle("Include VIA compatibility", via, move |v| {
+            ui.with_mut(|s| {
+                s.files.via = v;
+                s.files.exported = None;
+            })
+        });
+        let Some((bytes, definition)) = bundle::get(via) else {
+            note(
+                "No firmware is bundled with this build of the configurator.",
+                MUTED,
+            );
+            return;
+        };
+        if let Err(e) = board::check_binary(bytes) {
+            note(e.to_string(), WARN);
+            return;
+        }
+        note(
+            format!(
+                "{}   ·   {} bytes",
+                if via {
+                    "Native HID + VIA"
+                } else {
+                    "Native HID"
+                },
+                bytes.len()
+            ),
+            TEAL,
+        );
+        note(
+            "Firmware uses the built-in defaults. Send your edits separately with Apply after connecting. These development images still need hardware verification.",
+            MUTED,
+        );
+        #[cfg(not(any(windows, target_family = "wasm")))]
+        note("Enter a new export path in the file field above.", MUTED);
+        wrap(move || {
+            chip("Save firmware", true, move || {
+                save_bundle(
+                    ui,
+                    if via {
+                        "drop-ctrl-v1-via.bin"
+                    } else {
+                        "drop-ctrl-v1.bin"
+                    },
+                    bytes,
+                )
+            });
+            if let Some(definition) = definition {
+                chip("Save VIA definition", false, move || {
+                    save_bundle(ui, "drop-ctrl-v1-via.json", definition.as_bytes())
+                });
+            }
+        });
+        if let Some(result) = ui.with(|s| s.files.exported.clone()) {
+            match result {
+                Ok(text) => note(text, TEAL),
+                Err(error) => note(error, WARN),
+            }
+        }
+    });
+}
+fn save_bundle(ui: Ui, name: &'static str, data: &'static [u8]) {
+    run_file_action(move || {
+        let result = platform::save(ui, name, data);
+        ui.with_mut(|s| s.files.exported = Some(result));
     })
 }
