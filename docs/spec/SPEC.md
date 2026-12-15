@@ -229,6 +229,8 @@ Keep the architecture open for an **optional** per-board custom UI component for
 
 The [build matrix](../../build-check/README.md) produces checked binaries and a VIA definition. The configurator can embed them with `DITTOKEYS_BUNDLE`. Edits to settings use the native snapshot independently of compilation.
 
+All three CTRL builds reserve a 1,984-byte first-boot slot inside the application. When explicitly selected, the app places a 1,952-byte settings snapshot into a copy of the bundled image. The 32-byte header includes the format marker, matrix and layer fingerprint, personal features and keymap digests, and a payload digest. No build or relocation is needed. Text and macros are readable in the exported file. An existing storage record takes priority, and storage errors never authorize replacing an existing configuration. Imported and custom images are ineligible for this operation.
+
 The first custom Rust build edits the personal Game mode module. The app sends its UTF-8 source and a profile flag to a Linux worker. It accepts a bounded diagnostic or an image that passes the CTRL validator. The worker runs stock Cargo offline with a frozen dependency set and the ARM standard library. The [desktop prototype](../../build-vm/README.md) uses QEMU and a framed virtio port. The browser uses a CheerpX input directory and reads the result from a separate output directory. Both use the same [guest workspace contract](../../build-guest/README.md).
 
 Shipping still requires prepared toolchain images, repeatable snapshots, runtime packaging and end-to-end measurements. A host Cargo benchmark or a simulated VM process cannot establish VM build speed.
@@ -248,7 +250,6 @@ The current Device screen simulates updates offline with 256 KiB of synthetic fl
 - Migration between native settings schemas.
 - Desktop USB/HID libraries; WebHID vs WebUSB per feature.
 - VM technology and image for desktop builds; how the fallback emulator is bundled.
-- Format of the prebuilt firmware + config blob.
 - WASM component interface and runtime (future).
 - How board crates are discovered in the app (crates.io search, URL, local path).
 - Wireless (BT / 2.4 GHz) support model for the AK820 Pro radio link.
