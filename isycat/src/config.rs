@@ -266,7 +266,7 @@ impl Config {
         let macros = self.macros.bytes();
         w.word(macros.len() as u16);
         w.put(macros);
-        w.put(&[self.fps]);
+        w.put(&[self.fps, self.timing.host as u8 + 1]);
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -393,6 +393,14 @@ impl Config {
                             fps @ 10..=90 => c.fps = fps,
                             _ => return None,
                         }
+                        use keyboard_core::typing::Host;
+                        c.timing.host = match r.byte()? {
+                            0 => c.timing.host,
+                            1 => Host::Windows,
+                            2 => Host::Linux,
+                            3 => Host::Mac,
+                            _ => return None,
+                        };
                     }
                     _ => return None,
                 }
@@ -406,6 +414,7 @@ impl Config {
 fn round_trip() {
     let mut c = Config::default();
     c.map.set_parent(4, 2);
+    c.timing.host = keyboard_core::typing::Host::Mac;
     c.paint[10] = Some([2, 44, 55]);
     c.paint_slots[10] = 15;
     c.palette[14] = [2, 44, 55];
