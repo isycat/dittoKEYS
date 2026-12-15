@@ -52,7 +52,9 @@ enum Phase {
 /// All transitions are driven by acknowledged reports. No blocking delays in the scan loop.
 pub struct Typing {
     pub timing: Timing,
-    text: &'static str,
+    text: [u8; 255],
+    pos: usize,
+    end_text: usize,
     steps: [u16; 16],
     next: usize,
     end: usize,
@@ -68,7 +70,9 @@ impl Typing {
     pub fn new(timing: Timing) -> Self {
         Self {
             timing,
-            text: "",
+            text: [0; 255],
+            pos: 0,
+            end_text: 0,
             steps: [0; 16],
             next: 0,
             end: 0,
@@ -82,7 +86,7 @@ impl Typing {
         }
     }
     pub fn busy(&self) -> bool {
-        !self.text.is_empty() || self.phase != Phase::Ready
+        self.pos < self.end_text || self.phase != Phase::Ready
     }
     pub fn owns_lock(&self, now: u32) -> bool {
         self.borrowed
@@ -101,9 +105,11 @@ impl Typing {
         self.quiet = None;
         true
     }
-    pub fn start(&mut self, text: &'static str) {
+    pub fn start(&mut self, text: &str) {
         assert!(!self.busy());
-        self.text = text;
+        self.pos = 0;
+        self.end_text = text.len();
+        self.text[..text.len()].copy_from_slice(text.as_bytes());
     }
     fn push(&mut self, key: u16) {
         self.steps[self.end] = key;
@@ -169,7 +175,11 @@ impl Typing {
         };
         match self.phase {
             Phase::Ready => {
-                if let Some(c) = self.text.chars().next() {
+                if let Some(c) = core::str::from_utf8(&self.text[self.pos..self.end_text])
+                    .unwrap()
+                    .chars()
+                    .next()
+                {
                     let how = method(c);
                     if matches!(how, Method::AltCode(_)) && !num && !self.borrowed {
                         if physical.mods & 0x11 == 0 && key(0x53) {
@@ -179,7 +189,7 @@ impl Typing {
                         }
                         return;
                     }
-                    self.text = &self.text[c.len_utf8()..];
+                    self.pos += c.len_utf8();
                     self.plan(how, locks & 2 != 0);
                 } else if self.borrowed && now.wrapping_sub(self.last_alt) >= self.timing.restore_ms
                 {
@@ -227,7 +237,7 @@ impl Typing {
                         if self.steps[0] == 0xe2 {
                             self.last_alt = now
                         }
-                        if self.text.is_empty() && !send(physical) {
+                        if self.pos == self.end_text && !send(physical) {
                             return;
                         }
                         self.phase = Phase::Ready;

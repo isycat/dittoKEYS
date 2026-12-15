@@ -71,7 +71,7 @@ impl Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Hid(Report),
-    Text(&'static str),
+    Text(usize, bool),
     Action(u16),
 }
 #[derive(Clone, Copy, Default)]
@@ -250,9 +250,9 @@ impl<const N: usize> Engine<N> {
                 }
             }
         }
-        if let Some(text) = action.binding.text(mods & 0x22 != 0) {
+        if (0x7e10..=0x7e1f).contains(&code) {
             h.mods = 0;
-            out(Event::Text(text))
+            out(Event::Text((code - 0x7e10) as usize, mods & 0x22 != 0))
         } else if (0x5220..0x5240).contains(&code) {
             let layer = (code - 0x5220) as usize;
             if layer >= L {

@@ -33,7 +33,13 @@ fn debounce_and_wrap() {
 fn layers_and_releases() {
     let mut e = Engine::new(SETTINGS);
     assert!(press(&mut e, "ralt", true, 1).is_empty());
-    assert_eq!(press(&mut e, "a", true, 2), [Event::Text("å")]);
+    assert_eq!(
+        press(&mut e, "a", true, 2),
+        [Event::Text(
+            (DEFAULT.keys[1][25].code - 0x7e10) as usize,
+            false
+        )]
+    );
     press(&mut e, "a", false, 3);
     press(&mut e, "s", true, 4);
     assert_eq!(e.report().boot()[..3], [64, 0, 22]);

@@ -1,9 +1,10 @@
 use isycat::{
-    COLS, DEFAULT, SETTINGS,
+    COLS, Config,
     board::{
         hardware::{self},
         mcu::{cortex_m::peripheral::DWT, hid::*, usb_device::prelude::*},
     },
+    protocol::{Session, Status},
 };
 use keyboard_core::engine::{Engine, Event, Report};
 
@@ -12,8 +13,9 @@ fn main() -> ! {
     let mut hw = hardware::init();
     let bus = &hw.bus;
     let mut keyboard = Hid::new(bus, KEYBOARD, 8);
-    let mut consumer = Hid::new(bus, CONSUMER, 2);
+
     let mut raw = Hid::new(bus, RAW, 32);
+    let mut consumer = Hid::new(bus, CONSUMER, 2);
     let mut nkro = Hid::new(bus, NKRO, 29);
     let mut device = UsbDeviceBuilder::new(bus, UsbVidPid(hardware::VID, hardware::PID))
         .strings(&[StringDescriptors::default()
@@ -24,11 +26,12 @@ fn main() -> ! {
         .max_packet_size_0(64)
         .unwrap()
         .build();
-    let mut map = DEFAULT;
-    let mut engine = Engine::new(SETTINGS);
+    let mut config = Config::default();
+    let mut session = Session::default();
+    let mut engine = Engine::new(config.settings);
     let mut queue = [Event::Hid(Report::default()); 64];
-    let mut typing = isycat::typing::Typing::new(isycat::TIMING);
-    let mut game = isycat::GAME;
+    let mut typing = isycat::typing::Typing::new(config.timing);
+    let mut game = config.game;
     let mut locks = 0;
     let mut toggle_num = false;
     let (mut head, mut len) = (0usize, 0usize);
@@ -36,11 +39,9 @@ fn main() -> ! {
     let mut cycles = DWT::cycle_count();
     let mut now = 0u32;
     let mut use_nkro = false;
-    let mut light = isycat::lighting::Light {
-        scroll: Some([0, 255, 255]),
-        game: Some([85, 255, 255]),
-        ..Default::default()
-    };
+    let mut cc = None;
+    let mut unplug = false;
+    let mut debug = false;
     let mut last_power = 0u32;
     let mut previous = [0u32; 11];
     loop {
@@ -48,7 +49,25 @@ fn main() -> ! {
         now = now.wrapping_add(elapsed);
         cycles = cycles.wrapping_add(elapsed * 120000);
         device.poll(&mut [&mut keyboard, &mut raw, &mut consumer, &mut nkro]);
-        raw.service(|p| isycat::handle(&mut map, p));
+        raw.service(|p| {
+            let status = Status {
+                locks,
+                millivolts: 0,
+                game: game.active,
+            };
+            if session.request(&mut config, p, status, |_| false) {
+                engine.settings = config.settings;
+                typing.timing = config.timing;
+                let active = game.active;
+                game = config.game;
+                game.active = active;
+                hw.leds.paint = config.paint;
+                hw.leds.limit = config.power_limit;
+            }
+        });
+        if last == Report::default() && len == 0 && !typing.busy() {
+            use_nkro = config.nkro
+        }
         if let Some(bits) = keyboard.lights.take().or(nkro.lights.take()) {
             locks = bits
         }
@@ -78,7 +97,13 @@ fn main() -> ! {
         }
         if !typing.busy() && len > 0 {
             let done = match queue[head] {
-                Event::Text(text) => {
+                Event::Text(slot, shift) => {
+                    let t = &config.texts[slot];
+                    let text = if shift && !t.shift().is_empty() {
+                        t.shift()
+                    } else {
+                        t.plain()
+                    };
                     if send(Report::default()) {
                         typing.start(text);
                         true
@@ -107,12 +132,27 @@ fn main() -> ! {
             let raw = hardware::sample(&hw.adc, 12);
             hw.leds.power(raw);
             let bits = hw.shift.bits;
-            let next = if raw < 2200 { bits & !16 } else { bits | 16 };
+            let sample = hardware::sample(&hw.adc, if hw.port_one { 13 } else { 14 });
+            let avg = cc.map_or(sample, |v: u16| (v * 9 + sample) / 10);
+            cc = Some(avg);
+            if raw < 2200 {
+                unplug = true
+            } else if avg > 900 {
+                unplug = false
+            }
+            let extra = if hw.port_one { 0x100 } else { 0x200 };
+            let mut next = if raw < 2200 { bits & !16 } else { bits | 16 };
+            if !unplug && (config.extra_port || avg < 900) {
+                next = (next | extra) & !0x400
+            } else {
+                next = (next & !extra) | 0x400
+            }
             if next != bits {
                 hw.shift.write(next)
             }
         }
-        hw.leds.tick(now, light, locks, game.active && game.led);
+        hw.leds
+            .tick(now, config.light, locks, game.active && game.led);
         {
             let rows = hardware::scan(&mut hw.matrix);
             if rows != previous {
@@ -128,18 +168,28 @@ fn main() -> ! {
                 }
                 previous = rows;
             }
-            engine.scan(&map, &rows, COLS, now, |event| match event {
-                event @ (Event::Hid(_) | Event::Text(_)) => {
+            let mods = engine.report().mods;
+            engine.scan(&config.map, &rows, COLS, now, |event| match event {
+                event @ (Event::Hid(_) | Event::Text(..)) => {
                     let i = (head + len.min(queue.len() - 1)) % queue.len();
                     queue[i] = event;
                     len = (len + 1).min(queue.len());
                 }
-                Event::Action(c @ 0x7820..=0x782a) => light.action(c),
+                Event::Action(c @ 0x7820..=0x782a) => config.light.action(c),
+                Event::Action(0x7c00) => isycat::board::mcu::bootloader::jump(),
+                Event::Action(0x7e02) => debug = !debug,
+                Event::Action(0x7e00) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
+                    config.extra_port = !config.extra_port
+                }
+                Event::Action(0x7e01) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
+                    config.power_limit = !config.power_limit;
+                    hw.leds.limit = config.power_limit
+                }
                 Event::Action(0x7e0e) => toggle_num = game.toggle(&mut typing),
                 Event::Action(0x7013)
                     if last == Report::default() && len == 0 && !typing.busy() =>
                 {
-                    use_nkro = !use_nkro
+                    config.nkro = !config.nkro
                 }
                 _ => {}
             });
