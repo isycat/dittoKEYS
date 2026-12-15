@@ -134,6 +134,7 @@ The CTRL uses 32-byte reports on usage page `0xff60`, usage `0x61`. Each command
 | D3 / D4 | Read or write 1–28 bytes at a time. Bytes 1–2 hold the little-endian offset, byte 3 gives the size. Chunks must be consecutive from offset zero. |
 | D5 | Commit a complete upload. Bytes 1–4 carry its little-endian digest. Byte 5 keeps the live Game mode state (0), disables it (1) or enables it (2) when Num Lock tracking is off. The app sets byte 6 to 1 and includes the digest of the last read at bytes 7–10. If settings have changed since that read, return FD without saving. Validate and persist before activation. Read back the entire snapshot to verify. |
 | D6 | Return the D0 status fields without disturbing transfers. |
+| D7 | Byte 1 gives the document count (5). Each six-byte entry gives the little-endian length and digest of one D1 document. Reuse an identical local copy or fetch and verify the full document. |
 
 D0 and D6 byte 28 advertises macros (bit 0) and compare-before-commit (bit 1). Digests use 32-bit FNV-1a. They detect transfer errors and incompatible layout data. They provide no authentication. The CTRL v1 snapshot is 1,952 bytes. The current editor requires both capabilities, a matching layout digest and schema before sending edits. The packed snapshot still needs named setting migration for cross-schema upgrades.
 

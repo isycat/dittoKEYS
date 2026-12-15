@@ -14,6 +14,29 @@ pub const fn digest(bytes: &[u8]) -> u32 {
 }
 #[cfg(feature = "native")]
 pub const LAYOUT_ID: u32 = digest(crate::board::LAYOUT.as_bytes());
+#[cfg(feature = "native")]
+const DOCUMENTS: [u8; 32] = {
+    let mut reply = [0; 32];
+    reply[0] = 0xd7;
+    reply[1] = 5;
+    let mut i = 0;
+    while i < 5 {
+        let doc = crate::descriptor(i as u8).unwrap().as_bytes();
+        assert!(doc.len() <= u16::MAX as usize);
+        let len = (doc.len() as u16).to_le_bytes();
+        let hash = digest(doc).to_le_bytes();
+        let pos = 2 + 6 * i;
+        reply[pos] = len[0];
+        reply[pos + 1] = len[1];
+        let mut j = 0;
+        while j < 4 {
+            reply[pos + 2 + j] = hash[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    reply
+};
 pub struct Session {
     #[cfg(feature = "via")]
     upload: crate::via_macros::Upload,
@@ -57,6 +80,10 @@ impl Session {
     ) -> bool {
         #[cfg(feature = "native")]
         match p[0] {
+            0xd7 => {
+                *p = DOCUMENTS;
+                return false;
+            }
             0xd0 | 0xd6 => {
                 p[1..].fill(0);
                 p[1..13].copy_from_slice(SIGNATURE);
@@ -129,7 +156,12 @@ impl Session {
                     p[0] = 0xfd;
                     return false;
                 }
-                if valid && let Some(mut candidate) = Config::decode(&self.bytes) {
+                if valid {
+                    let mut candidate = Config::default();
+                    if candidate.read_snapshot(&self.bytes).is_none() {
+                        p[0] = 255;
+                        return false;
+                    }
                     candidate.game.active = match p[5] {
                         1 | 2 if !candidate.game.follow => p[5] == 2,
                         _ => status.game,
