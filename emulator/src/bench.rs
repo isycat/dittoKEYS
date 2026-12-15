@@ -18,6 +18,8 @@ pub(super) fn verify(m: &Machine) {
     );
     let mut presses = Vec::new();
     let mut releases = Vec::new();
+    let mut host_presses = Vec::new();
+    let mut host_releases = Vec::new();
     for (i, pair) in m.reports.as_chunks::<2>().0.iter().enumerate() {
         let onset = START + i as u64 * PERIOD;
         assert_eq!(pair[0].1, [0, 0, 4, 0, 0, 0, 0, 0]);
@@ -26,8 +28,15 @@ pub(super) fn verify(m: &Machine) {
         assert!((onset + HOLD..onset + PERIOD).contains(&pair[1].0));
         presses.push(pair[0].0 - onset);
         releases.push(pair[1].0 - onset - HOLD);
+        host_presses.push(m.arrived(pair[0].0) - onset);
+        host_releases.push(m.arrived(pair[1].0) - onset - HOLD);
     }
-    for (label, mut sample) in [("press", presses), ("release", releases)] {
+    for (label, mut sample) in [
+        ("press", presses),
+        ("release", releases),
+        ("host press", host_presses),
+        ("host release", host_releases),
+    ] {
         sample.sort_unstable();
         let n = sample.len();
         println!(

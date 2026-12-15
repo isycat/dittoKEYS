@@ -1,0 +1,59 @@
+# Drop CTRL v1 ARM comparison
+
+This separate developer tool executes the two application images in Unicorn. All peripheral state lives in process memory. It never uses physical HID, USB, a debugger or a flash tool.
+
+From the repository root in PowerShell, with the ARM target installed and the host C toolchain, CMake and Ninja available for Unicorn, run
+
+```powershell
+cargo build --locked --release --target thumbv7em-none-eabihf -p isycat
+cargo build --locked --manifest-path emulator/Cargo.toml
+$emu = "emulator/target/debug/ctrl-emulator.exe"
+$elf = "target/thumbv7em-none-eabihf/release/isycat"
+$qmk = "../keyboard-firmware/isycat/massdrop_ctrl_isycat_v12_emdash.bin"
+Get-FileHash $qmk
+& $emu $elf $qmk
+```
+
+The v12 reference has SHA-256 `114113B7976BADF759CDF2B97841AA05DC3FF5CCA75CA3179FF0FF7263CC78E3`. The timer, lock output and keyboard submission hooks depend on that binary. The Rust argument is the **linked ARM ELF**, which supplies the static RAM extent. An image alone runs the checks without the differential comparison.
+
+### Replay modes
+
+Use a fresh shell for each scenario or clear the flags between runs. Any defined flag enables that option. All comparisons require identical ordered keyboard packet bytes. Timing is printed separately.
+
+```powershell
+# AltGr+A, AltGr+O, temporary Num Lock and host lock feedback
+$env:CTRL_EXTENDED = "1"
+$env:CTRL_PORT_TWO = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_EXTENDED, Env:CTRL_PORT_TWO
+
+# 64 presses of A with 9 ms hold and 18,137 µs between presses
+$env:CTRL_BENCH = "1"
+& $emu $elf $qmk
+$env:CTRL_TRAFFIC = "1"
+& $emu $elf
+Remove-Item Env:CTRL_BENCH, Env:CTRL_TRAFFIC
+
+# Remap A to B over native raw HID and check it before and after a cold reboot
+foreach ($layout in "flash", "shared", "see") {
+    $env:CTRL_STORAGE = $layout
+    & $emu $elf
+    if ($LASTEXITCODE) { throw "Failed on $layout" }
+}
+# Repeat using VIA and wait for its idle save
+$env:CTRL_STORAGE = "shared"
+$env:CTRL_VIA_SAVE = "1"
+& $emu $elf
+Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_SAVE
+```
+
+- The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
+- `CTRL_PORT_TWO` exchanges the ADC readings for CC1 and CC2. The test decodes the GPIO or SPI shift register, checks the port selection, hub reset, final power state and all 272 hub writes.
+- Native and VIA settings tests require the corresponding firmware feature. The simulated flash layouts use zero or one reserved SmartEEPROM block per sector. The `see` layout maps an 8 KiB virtual window and guards the first 1 KiB. Writes are checked for destination, sequence and command but complete immediately. The reboot reuses only the resulting storage bytes.
+- The Rust USB model exercises endpoint banks, enumeration, host lock output, raw HID and per-frame IN completion. The v12 path supplies the same polling delay via its class busy flag and updates the class lock bytes. Its USB stack itself is outside the comparison. The traffic run sends 644 raw HID requests to the Rust image. The firmware in v12 has no equivalent configurator traffic.
+
+### Interpreting timing
+
+After 24 row-zero strobes of accelerated startup, each emulated instruction costs two assumed core cycles at 120 MHz for Rust and 48 MHz for v12. LED bus transactions use a 580 kHz clock model. The scanner sees the same active-low inputs. The benchmark reports instruction counts between row-zero strobes, time to firmware submission, then time to the next modeled 1 ms host poll. The minimum stack pointer covers the executed paths only.
+
+These measurements guide optimization. Actual flash and bus stalls, USB interrupt latency, switch bounce, power integrity, oscillator startup and flash programming behavior require board-level validation.

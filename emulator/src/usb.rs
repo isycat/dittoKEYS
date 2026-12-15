@@ -35,23 +35,38 @@ pub(super) struct Host {
     pub(super) lock_writes: u8,
     raw_out: u8,
     raw_in: u8,
-    raw_count: u8,
-    raw_sent: u8,
+    raw_count: usize,
+    raw_sent: usize,
+    raw_limit: usize,
+    next_raw: u64,
+    frame: u64,
     pub(super) via: bool,
     pub(super) native: bool,
     prev_num: bool,
 }
 impl Host {
+    pub(super) fn new(frame: u64, traffic: bool) -> Self {
+        Self {
+            frame,
+            raw_limit: if traffic { 644 } else { 4 },
+            next_raw: 100_000,
+            ..Default::default()
+        }
+    }
+    pub(super) fn start(&mut self, epoch: u64) {
+        // Keep the frame phase identical relative to the first stimulus,
+        // independently of the accelerated power-up of each firmware.
+        self.frame = (self.frame + epoch) % 1000;
+    }
+    pub(super) fn arrival(&self, now: u64) -> u64 {
+        now + 1000 - ((now + 1000 - self.frame) % 1000)
+    }
     pub(super) fn keyboard_busy(&self, now: u64) -> bool {
         self.done[1] > now
     }
     pub(super) fn queue_in(&mut self, ep: usize, now: u64) {
         assert!(self.done[ep] <= now, "IN overwrite");
-        self.done[ep] = if ep == 0 {
-            now + 1
-        } else {
-            (now / 1000 + 1) * 1000
-        };
+        self.done[ep] = if ep == 0 { now + 1 } else { self.arrival(now) };
     }
     pub(super) fn observe(&mut self, packet: Packet, now: u64) {
         let down = packet[2..].contains(&0x53);
@@ -70,7 +85,8 @@ impl Host {
         if let Some(t) = &self.transfer {
             return t.verify();
         }
-        assert_eq!(self.raw_count, 4, "expected four raw HID replies");
+        assert_eq!(self.raw_count, self.raw_limit, "missing raw HID replies");
+        println!("{} raw HID replies", self.raw_count);
         assert!(self.via || self.native, "no recognized protocol");
         println!(
             "USB device configured, VIA {}, native {}, {} lock updates",
@@ -182,7 +198,7 @@ fn input(cpu: &mut Cpu, ep: usize) {
         if let Some(t) = &mut h.transfer {
             return t.reply(&bytes);
         }
-        match h.raw_count {
+        match h.raw_count % 4 {
             0 => {
                 h.via = bytes[0] == 1;
                 if h.via {
@@ -260,11 +276,16 @@ fn poll(cpu: &mut Cpu) {
                 {
                     out(cpu, ep, &packet, false);
                 }
-            } else if timed >= 100_000 && h.raw_sent < 4 && h.ready[h.raw_out as usize] & 64 == 0 {
+            } else if timed >= h.next_raw
+                && h.raw_sent < h.raw_limit
+                && h.raw_count == h.raw_sent
+                && h.done[h.raw_in as usize] == 0
+                && h.ready[h.raw_out as usize] & 64 == 0
+            {
+                h.next_raw = timed + 1000;
                 let mut packet = [0; 32];
                 packet[..4].copy_from_slice(
-                    &[[1, 0, 0, 0], [0xd1, 0, 0, 0], [0x11, 0, 0, 0], [4, 0, 3, 1]]
-                        [h.raw_sent as usize],
+                    &[[1, 0, 0, 0], [0xd1, 0, 0, 0], [0x11, 0, 0, 0], [4, 0, 3, 1]][h.raw_sent % 4],
                 );
                 h.raw_sent += 1;
                 let ep = h.raw_out as usize;
