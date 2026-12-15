@@ -224,9 +224,9 @@ fn main() {
             "settings mode takes one ARM ELF"
         );
         let mut bytes = vec![];
-        run(&path, &mut bytes);
+        run(&path, &mut bytes, false);
         let saved = bytes.clone();
-        run(&path, &mut bytes);
+        run(&path, &mut bytes, false);
         assert_eq!(saved, bytes);
         let binding = if macros {
             "A → VIA macro 0"
@@ -234,11 +234,23 @@ fn main() {
             "A → B"
         };
         println!("{binding} verified before and after cold reboot");
+        if storage::reclaim() {
+            // Reboot with each possible prefix of complete page writes after
+            // erasing the older block. The preceding A → C record must win.
+            for pages in 0..4 {
+                let mut interrupted = saved.clone();
+                interrupted[pages * 512..2048].fill(0xff);
+                let before = interrupted.clone();
+                run(&path, &mut interrupted, true);
+                assert_eq!(interrupted, before, "recovery changed the journal");
+                println!("Recovered A → C after {pages}/4 pages");
+            }
+        }
         return;
     }
-    let (first, metrics) = run(&path, &mut vec![]);
+    let (first, metrics) = run(&path, &mut vec![], false);
     if let Some(other) = env::args_os().nth(2) {
-        let (second, baseline) = run(&other, &mut vec![]);
+        let (second, baseline) = run(&other, &mut vec![], false);
         let mut same = true;
         for i in 0..first.len().max(second.len()) {
             if first.get(i).map(|p| p.1) != second.get(i).map(|p| p.1) {
@@ -256,7 +268,7 @@ fn main() {
     }
 }
 type Trace = (Vec<(u64, Packet)>, Option<bench::Metrics>);
-fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Trace {
+fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
     let file = fs::read(path).unwrap();
     let elf = file.starts_with(b"\x7fELF");
     let (mut image, ram_end) = if elf {
@@ -308,7 +320,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Trace {
         let macros = env::var_os("CTRL_VIA_MACRO").is_some();
         if layout.is_ok() {
             cpu.get_data_mut().usb.transfer = Some(transfer::Transfer::new(
-                env::var_os("CTRL_VIA_SAVE").is_some(),
+                !recovery && env::var_os("CTRL_VIA_SAVE").is_some(),
                 macros,
                 !persisted.is_empty(),
             ));
@@ -497,6 +509,10 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Trace {
             via_macro::verify(m);
             return (m.reports.clone(), None);
         }
+        if m.nvm.extra_us() != 0 {
+            // The NVM replay checks both the overlapping and post-commit taps.
+            return (m.reports.clone(), None);
+        }
         assert_eq!(
             m.reports.len(),
             2,
@@ -505,8 +521,8 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Trace {
         );
         assert_eq!(
             m.reports[0].1,
-            [0, 0, 5, 0, 0, 0, 0, 0],
-            "A should be remapped to B"
+            [0, 0, if recovery { 6 } else { 5 }, 0, 0, 0, 0, 0],
+            "unexpected remap from the journal"
         );
         assert_eq!(m.reports[1].1, [0; 8]);
         return (m.reports.clone(), None);
