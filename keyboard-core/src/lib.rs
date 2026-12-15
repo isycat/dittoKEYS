@@ -21,6 +21,11 @@ pub struct Binding {
     pub shift: Option<&'static str>,
 }
 impl Binding {
+    pub const TRANSPARENT: Self = Self {
+        code: 1,
+        name: "Transparent",
+        shift: None,
+    };
     pub const NONE: Self = Self {
         code: 0,
         name: "None",
