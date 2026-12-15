@@ -48,6 +48,7 @@ pub enum Page {
 }
 #[derive(Clone)]
 pub struct Editor {
+    pub device: Option<Arc<crate::descriptor::Device>>,
     pub sequence: crate::macro_editor::Selection,
     pub files: crate::files::Files,
     pub bounds: Arc<std::sync::Mutex<[compost_ui::PxRect; isycat::ROWS * isycat::COLS]>>,
@@ -90,6 +91,7 @@ impl Default for Editor {
         let config = Arc::new(Config::default());
         Self {
             files: Default::default(),
+            device: None,
             sequence: Default::default(),
             bounds: Arc::new(std::sync::Mutex::new(
                 [compost_ui::PxRect::ZERO; isycat::ROWS * isycat::COLS],
@@ -131,6 +133,13 @@ impl Default for Editor {
     }
 }
 impl Editor {
+    pub fn info(&self) -> &crate::descriptor::Device {
+        if let Some(device) = self.device.as_deref() {
+            device
+        } else {
+            crate::descriptor::Device::offline()
+        }
+    }
     pub fn changed(&self) -> bool {
         self.config != self.saved
     }

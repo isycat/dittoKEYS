@@ -1,6 +1,7 @@
 mod bundle;
 mod connection;
 mod controls;
+mod descriptor;
 mod editor;
 mod files;
 mod keymap;
@@ -104,7 +105,15 @@ fn header(ui: Ui, width: f64) {
             column()
                 .modifier(Modifier::new().width(Dp(if wide { 176. } else { 148. })))
                 .children(move || {
-                    title(isycat::NAME, 20., INK);
+                    title(
+                        ui.with(|s| {
+                            s.device
+                                .as_ref()
+                                .map_or_else(|| isycat::NAME.to_string(), |d| d.name.clone())
+                        }),
+                        20.,
+                        INK,
+                    );
                     title(
                         if e.connected {
                             "isycat  ·  Native HID"

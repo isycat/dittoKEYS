@@ -131,14 +131,19 @@ pub fn card(width: f64, bg: u32, content: impl Fn() + Send + Sync + 'static) {
                 .children(move || content());
         });
 }
-pub fn heading(name: &'static str, board: bool) {
+pub fn heading(name: impl Into<String>, board: bool) {
+    group_title(name, board.then_some("drop-ctrl-v1"));
+}
+pub fn group_title(name: impl Into<String>, source: Option<&str>) {
+    let name = name.into();
+    let source = source.map(str::to_string);
     row()
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .item_spacing(Dp(9.))
         .children(move || {
-            title(name, 19., INK);
-            if board {
-                badge("drop-ctrl-v1", 0x1e4652, TEAL)
+            title(name.clone(), 19., INK);
+            if let Some(id) = &source {
+                badge(id, 0x1e4652, TEAL)
             } else {
                 badge("isycat", ACCENT_BG, ACCENT)
             }
