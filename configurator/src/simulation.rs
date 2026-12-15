@@ -114,7 +114,7 @@ impl Simulation {
 impl Files {
     fn candidate(&self) -> Option<&[u8]> {
         match self.simulation.source {
-            Source::Bundle => self.protocol.image().map(|p| p.0),
+            Source::Bundle => self.bundled().ok(),
             Source::Imported => self.simulation.imported.as_deref(),
             Source::Custom => self
                 .build
@@ -129,7 +129,12 @@ impl Files {
         // No source remains borrowed across frames. Re-check the exact inputs
         // when starting, so an earlier successful check cannot be reused.
         let mut next = self.simulation.clone();
-        if let Some(bytes) = self.candidate() {
+        if next.source == Source::Bundle
+            && let Err(error) = self.bundled()
+        {
+            next.reset();
+            next.error = Some(error);
+        } else if let Some(bytes) = self.candidate() {
             next.begin(bytes);
         } else {
             next.reset();
@@ -224,6 +229,7 @@ fn render_progress(ui: Ui, width: f64, p: Progress, protected: bool, v12: bool) 
 }
 pub(super) fn panel(ui: Ui, width: f64) {
     card(width, PANEL, move || {
+        sync_bundle(ui);
         group_title("Offline update simulation", Some("drop-ctrl-v1"));
         note(
             "This test uses simulated flash with one SmartEEPROM block per sector. It never writes to the keyboard.",
@@ -279,6 +285,7 @@ pub(super) fn panel(ui: Ui, width: f64) {
         });
         if selected == Source::Bundle && protocol.image().is_some() && !busy {
             select_protocol(ui, protocol);
+            defaults_switch(ui);
         }
         let candidate = files.candidate();
         if let Some(bytes) = candidate {
@@ -288,8 +295,13 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 Source::Custom if files.build.via => "Custom native HID + VIA",
                 Source::Custom => "Custom native HID",
             };
-            note(format!("{protocol} · {} bytes", bytes.len()), INK);
-        } else {
+            let profile = if selected == Source::Bundle && files.defaults.is_some() {
+                " · Editor defaults"
+            } else {
+                ""
+            };
+            note(format!("{protocol} · {} bytes{profile}", bytes.len()), INK);
+        } else if selected != Source::Bundle || files.defaults.is_none() {
             note(
                 "Check a firmware file above or select a bundled or custom build.",
                 MUTED,
@@ -305,7 +317,12 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 "Simulate update",
                 true,
                 candidate.is_some() && simulation.backup.is_some(),
-                move || ui.with_mut(|s| s.files.start_simulation()),
+                move || {
+                    ui.with_mut(|s| {
+                        s.files.sync(&s.config);
+                        s.files.start_simulation();
+                    })
+                },
             );
         } else if let Some(Ok(info)) = &files.result[Kind::Recovery as usize] {
             note(info, TEAL);
@@ -355,7 +372,19 @@ mod tests {
             })
             .unwrap();
         renderer.render_frames(3);
+        let label = "Use editor settings on first boot";
+        let summary = String::from(
+            "Saved settings on the keyboard take priority after reflashing. These defaults apply when no saved settings exist.",
+        );
+        assert!(
+            renderer
+                .inspect_components()
+                .matching_label(&summary)
+                .next()
+                .is_none()
+        );
         for (action, after, expected, file) in [
+            (label, 3, summary.as_str(), "offline-defaults"),
             (
                 "Simulate update",
                 2,
@@ -381,8 +410,12 @@ mod tests {
                 .filter_map(|n| n.bounds())
                 .next()
                 .unwrap();
-            let point =
-                PxPosition::from_f32_xy(node.x + node.width / 2., node.y + node.height / 2.);
+            let x = if action == label {
+                width as f32 - 40.
+            } else {
+                node.x + node.width / 2.
+            };
+            let point = PxPosition::from_f32_xy(x, node.y + node.height / 2.);
             renderer.pointer_move(MOUSE_POINTER_ID, point);
             renderer.pointer_press(MOUSE_POINTER_ID, point, PressKeyEventType::Left);
             renderer.step_frame();
@@ -430,6 +463,65 @@ mod tests {
         assert!(inspect(Kind::Recovery, b"\x7fELF".to_vec()).is_err());
     }
 
+    #[cfg(bundled)]
+    #[test]
+    fn editor_defaults_target_only_the_selected_bundle() {
+        let mut files = Files::default();
+        assert!(files.defaults.is_none());
+        let mut config = Arc::new(Config::default());
+        let edits = Arc::make_mut(&mut config);
+        edits.fps = 64;
+        edits.texts[14] = isycat::Text::new("Hej!", "HEY").unwrap();
+        assert!(edits.macros.replace(2, b"example"));
+        let backup = Arc::from(bundle::get(false).unwrap().0);
+        files.simulation.load(Kind::Recovery, backup);
+        for protocol in [Protocol::Native, Protocol::Both, Protocol::Via] {
+            files.protocol = protocol;
+            files.prepare(Some(&config));
+            let original = protocol.image().unwrap().0;
+            let bytes = files.bundled().unwrap();
+            assert_ne!(bytes.as_ptr(), original.as_ptr());
+            let payload = config.encode().unwrap();
+            assert!(bytes.windows(payload.len()).any(|p| p == payload));
+            let expected = bytes.to_vec();
+            files.start_simulation();
+            let active = config.game.active;
+            Arc::make_mut(&mut config).game.active = !active;
+            files.sync(&config);
+            assert!(files.bundled().unwrap() == expected);
+            {
+                let mut m = files.simulation.machine.as_ref().unwrap().lock().unwrap();
+                m.run().unwrap();
+                let start = board::APPLICATION.start as usize;
+                assert!(&m.flash()[start..start + expected.len()] == expected);
+            }
+            Arc::make_mut(&mut config).fps += 1;
+            files.sync(&config);
+            assert!(files.simulation.machine.is_none());
+            assert!(files.bundled().unwrap() != expected);
+            files.prepare(None);
+            assert!(files.bundled().unwrap() == original);
+        }
+    }
+
+    #[test]
+    fn failed_preparation_never_substitutes_stock_firmware() {
+        let mut files = Files::default();
+        let invalid = Arc::new(Config {
+            fps: 255,
+            ..Config::default()
+        });
+        files.prepare(Some(&invalid));
+        assert!(files.bundled().is_err());
+        assert!(files.candidate().is_none());
+        files.start_simulation();
+        assert!(files.simulation.machine.is_none() && files.simulation.error.is_some());
+        let imported: Arc<[u8]> = Arc::from([42; 32]);
+        files.simulation.load(Kind::Firmware, imported.clone());
+        assert_eq!(files.candidate(), Some(&*imported));
+        files.prepare(None);
+        assert_eq!(files.candidate(), Some(&*imported));
+    }
     #[cfg(bundled)]
     #[test]
     fn protocol_options_reach_separate_validated_images() {
