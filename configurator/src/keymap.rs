@@ -105,10 +105,16 @@ pub fn rgb([r, g, b]: [u8; 3]) -> u32 {
 fn preview(e: &Editor, led: Led, now: u32) -> u32 {
     let c = &*e.config;
     let light = c.light;
+    let d = &e.info().defaults;
+    let game = if !e.connected && c.game.follow {
+        e.locks & 1 != 0
+    } else {
+        c.game.active
+    };
     let indicator = match led.key {
-        Some(24) if e.locks & 2 != 0 => light.caps,
-        Some(54) if e.locks & 4 != 0 => light.scroll,
-        Some(1) if c.game.active && c.game.led => light.game,
+        Some(k) if d.locks[0].key == Some(k) && e.locks & 2 != 0 => light.caps,
+        Some(k) if d.locks[1].key == Some(k) && e.locks & 4 != 0 => light.scroll,
+        Some(k) if d.game_key == Some(k) && game && c.game.led => light.game,
         _ => None,
     };
     let hit = LEDS.iter().find(|p| p.key == Some(e.key)).map(|p| Hit {

@@ -1,5 +1,42 @@
 use isycat::{Config, KEYS, binding};
 use std::sync::Arc;
+/// Respect the system setting for the continuous LED preview. The preview
+/// switch can override the initial choice without changing board settings.
+#[cfg(target_family = "wasm")]
+fn motion_enabled() -> bool {
+    use wasm_bindgen::JsCast;
+    fn reduced() -> Option<bool> {
+        let w = web_sys::window()?;
+        let matcher = js_sys::Reflect::get(&w, &"matchMedia".into())
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        let result = matcher
+            .call1(&w, &"(prefers-reduced-motion: reduce)".into())
+            .ok()?;
+        js_sys::Reflect::get(&result, &"matches".into())
+            .ok()?
+            .as_bool()
+    }
+    !reduced().unwrap_or(false)
+}
+#[cfg(windows)]
+fn motion_enabled() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, value: *mut i32, flags: u32) -> i32;
+    }
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut enabled = 1i32;
+    // SAFETY: this read-only action writes one Win32 BOOL into the caller's buffer.
+    unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut enabled, 0) == 0 || enabled != 0
+    }
+}
+#[cfg(not(any(windows, target_family = "wasm")))]
+fn motion_enabled() -> bool {
+    true
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -90,6 +127,15 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         let config = Arc::new(Config::default());
+        let trial = config
+            .texts
+            .iter()
+            .map(|t| t.plain())
+            .filter(|s| !s.is_empty())
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let initial = usize::from(config.brush.saturating_sub(1)).min(config.palette.len() - 1);
         Self {
             files: Default::default(),
             device: None,
@@ -121,12 +167,12 @@ impl Default for Editor {
             text_slot: 0,
             draft: String::new(),
             shift: String::new(),
-            trial: "åäö — ¡".into(),
+            trial,
             painting: false,
-            animate: true,
+            animate: motion_enabled(),
             hit: 0,
-            brush: Some(isycat::PALETTE[9]),
-            slot: Some(9),
+            brush: Some(isycat::PALETTE[initial]),
+            slot: Some(initial),
 
             parent_menu: false,
             request_read: false,
@@ -256,6 +302,17 @@ impl Editor {
             self.brush = Some(hsv)
         }
     }
+    pub fn reset_palette(&mut self) {
+        let palette = self.info().defaults.palette;
+        self.edit(|c| {
+            c.palette = palette;
+            for (p, &link) in c.paint.iter_mut().zip(&c.paint_slots) {
+                if link > 0 {
+                    *p = Some(palette[usize::from(link - 1)])
+                }
+            }
+        });
+    }
     pub fn navigate(&mut self, page: Page) {
         self.drag = None;
         self.drop_target = None;
@@ -350,6 +407,47 @@ impl Editor {
         if assign {
             self.navigate(Page::Keymap)
         }
+    }
+    pub fn save_trial(&mut self) {
+        if self.busy || self.trial.is_empty() {
+            return;
+        }
+        if let Some(i) = self
+            .config
+            .texts
+            .iter()
+            .position(|t| t.plain() == self.trial)
+        {
+            self.load_text(i);
+            return;
+        }
+        let Some(i) = self
+            .config
+            .texts
+            .iter()
+            .position(|t| *t == isycat::Text::EMPTY)
+        else {
+            self.status = "All text slots are in use. Clear a slot first.".into();
+            return;
+        };
+        let shift = if self.trial.chars().count() == 1 && self.trial.to_uppercase() != self.trial {
+            self.trial.to_uppercase()
+        } else {
+            String::new()
+        };
+        if self.trial.len() > 255
+            || self.trial.len()
+                + shift.len()
+                + self.config.text_bytes()
+                + self.config.macros.bytes().len()
+                > crate::macro_editor::SHARED
+        {
+            self.status = "This text will not fit alongside the other texts and macros.".into();
+            return;
+        }
+        let entry = isycat::Text::new(&self.trial, &shift).unwrap();
+        self.edit(|c| c.texts[i] = entry);
+        self.load_text(i);
     }
     fn remove_text(c: &mut Config, i: usize) {
         c.texts[i] = isycat::Text::EMPTY;

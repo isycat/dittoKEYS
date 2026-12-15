@@ -1,5 +1,9 @@
 //! Device-reported labels and facts. Only recognized IDs and matching field types
 //! are editable. A keyboard cannot supply executable UI logic or change HID commands.
+use isycat::{
+    lighting::{EFFECTS, Rgb},
+    typing::Timing,
+};
 use yaml_rust::{
     Yaml, YamlLoader,
     scanner::{Scanner, TokenType},
@@ -106,7 +110,168 @@ impl Group {
     }
 }
 #[derive(Debug)]
+pub struct Defaults {
+    pub timing: Timing,
+    pub host: String,
+    pub methods: Vec<String>,
+    pub hsv: Rgb,
+    pub speed: u8,
+    pub effect: u8,
+    pub under_name: String,
+    pub under: u8,
+    pub under_hsv: Rgb,
+    pub under_choices: Vec<u8>,
+    pub locks: [Lock; 2],
+    pub game_key: Option<usize>,
+    pub game_colour: Rgb,
+    pub paint_label: String,
+    pub palette: [Rgb; 15],
+}
+#[derive(Debug)]
+pub struct Lock {
+    pub key: Option<usize>,
+    pub label: String,
+    pub colour: Rgb,
+}
+fn byte(v: &Yaml, fallback: u8) -> u8 {
+    v.as_i64()
+        .and_then(|n| n.try_into().ok())
+        .unwrap_or(fallback)
+}
+fn hsv(colour: &Yaml, brightness: &Yaml, base: Rgb) -> Rgb {
+    [
+        byte(&colour["h"], base[0]),
+        byte(&colour["s"], base[1]),
+        byte(brightness, byte(&colour["v"], base[2])),
+    ]
+}
+fn ms(v: &Yaml, fallback: u32) -> u32 {
+    v.as_str()
+        .and_then(|s| s.strip_suffix("ms"))
+        .and_then(|s| s.parse::<u16>().ok())
+        .map(u32::from)
+        .unwrap_or(fallback)
+}
+fn key(id: &str) -> Option<usize> {
+    isycat::KEYS.iter().find(|k| k.id == id).map(|p| p.index)
+}
+fn title_or(v: &Yaml, fallback: &str) -> String {
+    label(v, "setting").unwrap_or_else(|_| fallback.to_string())
+}
+pub const UNDER: [(&str, &str); 5] = [
+    ("same_as_keys", "Follow keys"),
+    ("own_colour", "Solid"),
+    ("own_colour_breathing", "Breathing"),
+    ("rainbow", "Rainbow"),
+    ("off", "Off"),
+];
+fn under(v: &Yaml) -> Option<u8> {
+    UNDER
+        .iter()
+        .position(|&(id, _)| v.as_str() == Some(id))
+        .map(|n| n as u8)
+}
+impl Defaults {
+    fn parse(board: &Yaml, personal: &Yaml) -> Self {
+        let text = &personal["type_text"];
+        let host = title_or(&text["host"], "windows");
+        let params = &text[host.as_str()];
+        let methods = params["methods"]
+            .as_vec()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| label(m, "method").ok())
+            .take(8)
+            .collect();
+        let timing = Timing {
+            key_ms: ms(&params["key_delay"], isycat::TIMING.key_ms),
+            confirm_ms: ms(
+                &params["num_lock"]["confirm_with_host"],
+                isycat::TIMING.confirm_ms,
+            ),
+            restore_ms: ms(
+                &params["num_lock"]["restore_after"],
+                isycat::TIMING.restore_ms,
+            ),
+        };
+        let light = &board["lighting"];
+        let defaults = &light["defaults"];
+        let base = isycat::lighting::Light::default();
+        let effect = match defaults["effect"].as_str() {
+            Some("cycle_left_right") => 3,
+            Some(name) => EFFECTS
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(name))
+                .map_or(base.effect, |i| i as u8),
+            None => base.effect,
+        };
+        let options = &personal["lighting"];
+        let underglow = &options["underglow"];
+        let choices = &underglow["setting"];
+        let paint = &options["paint"];
+        let mut palette = isycat::PALETTE;
+        if let Some(colours) = paint["palette"]["defaults"].as_vec() {
+            for (p, value) in palette.iter_mut().zip(colours) {
+                if let Some(channels) = value.as_vec() {
+                    for (ch, v) in p.iter_mut().zip(channels) {
+                        *ch = byte(v, *ch)
+                    }
+                }
+            }
+        }
+        let locks = ["caps_lock", "scroll_lock"].map(|id| {
+            let indicator = &light["indicators"][id];
+            let setting = &indicator["setting"];
+            let items = &setting["items"];
+            let default_colour = hsv(
+                &items["colour"]["default"],
+                &items["brightness"]["default"],
+                [0, 0, 255],
+            );
+            let custom = &options["indicators"][id]["defaults"];
+            Lock {
+                label: title_or(&setting["label"], id),
+                key: indicator["led"].as_str().and_then(key),
+                colour: hsv(&custom["colour"], &custom["brightness"], default_colour),
+            }
+        });
+        let game = &personal["custom"]["settings"]["game"]["items"];
+        Self {
+            host,
+            methods,
+            timing,
+            effect,
+            speed: byte(&defaults["speed"], base.speed),
+            hsv: hsv(&defaults["color"], &defaults["brightness"], base.hsv),
+            under_name: title_or(&choices["label"], "Underglow"),
+            under: under(&choices["default"]).unwrap_or(base.under),
+            under_choices: choices["options"]
+                .as_vec()
+                .into_iter()
+                .flatten()
+                .filter_map(under)
+                .take(UNDER.len())
+                .collect(),
+            under_hsv: hsv(
+                &underglow["colour"]["setting"]["default"],
+                &underglow["brightness"]["setting"]["default"],
+                base.under_hsv,
+            ),
+            locks,
+            game_key: key("f1"),
+            game_colour: hsv(
+                &game["led_colour"]["default"],
+                &game["led_brightness"]["default"],
+                [0, 0, 255],
+            ),
+            paint_label: title_or(&paint["show"]["setting"]["label"], "Show painted colours"),
+            palette,
+        }
+    }
+}
+#[derive(Debug)]
 pub struct Device {
+    pub defaults: Defaults,
     pub id: String,
     pub name: String,
     pub chip: String,
@@ -174,6 +339,7 @@ impl Device {
         }
         let usb = &board["usb"];
         Ok(Self {
+            defaults: Defaults::parse(&features, &personal),
             id: label(&board["id"], "board ID")?,
             name: label(&board["name"], "name")?,
             chip: label(&board["chip"], "chip")?,
@@ -201,6 +367,21 @@ mod tests {
     use super::*;
     fn docs() -> [String; 5] {
         std::array::from_fn(|i| isycat::descriptor(i as u8).unwrap().to_string())
+    }
+    #[test]
+    fn defaults_come_from_both_feature_documents() {
+        let mut docs = docs();
+        docs[3] = docs[3].replace("speed: 128", "speed: 17");
+        docs[4] = docs[4]
+            .replace("key_delay: 5ms", "key_delay: 12ms")
+            .replace("170, s: 255", "42, s: 255");
+        let d = Device::parse(&docs).unwrap();
+        assert_eq!(d.defaults.speed, 17);
+        assert_eq!(d.defaults.timing.key_ms, 12);
+        assert_eq!(d.defaults.under_hsv, [42, 255, 128]);
+        assert_eq!(d.defaults.locks[1].key, key("scrl"));
+        assert_eq!(d.defaults.locks[1].colour, [0, 255, 255]);
+        assert_eq!(d.defaults.palette, isycat::PALETTE);
     }
     #[test]
     fn reported_identity_and_controls() {
