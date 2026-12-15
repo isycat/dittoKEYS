@@ -146,32 +146,79 @@ struct Scan {
     unknown: u8,
 }
 
+#[derive(Default, Clone, Copy)]
+enum Step {
+    #[default]
+    Idle,
+    Inspect(usize),
+    Compare,
+    Prepare,
+    Erase(usize),
+    Program(usize),
+    Verify(usize),
+}
+
+struct Pending {
+    step: Step,
+    scan: Scan,
+    bytes: [u8; SLOT],
+    len: usize,
+}
+impl Pending {
+    fn new() -> Self {
+        Self {
+            step: Step::Idle,
+            scan: Scan::default(),
+            bytes: [0; SLOT],
+            len: 0,
+        }
+    }
+    fn begin(&mut self, data: &[u8]) -> Result<(), Error> {
+        if !matches!(self.step, Step::Idle) {
+            return Err(Error::Busy);
+        }
+        if data.len() > CAPACITY {
+            return Err(Error::TooLarge);
+        }
+        self.bytes[..data.len()].copy_from_slice(data);
+        self.len = data.len();
+        self.scan = Scan::default();
+        self.step = Step::Inspect(0);
+        Ok(())
+    }
+}
+
 impl<M: Medium> Journal<M> {
     fn scan(&self) -> Result<Scan, Error> {
         let mut state = Scan::default();
-        let mut bytes = [0; SLOT];
         for slot in 0..self.layout.slots() {
-            self.medium.read(slot, &mut bytes)?;
-            if let Some((seq, _)) = decode(&bytes) {
-                if state
-                    .newest
-                    .is_none_or(|(_, old)| (seq.wrapping_sub(old) as i32) > 0)
-                {
-                    state.newest = Some((slot, seq));
-                }
-            } else if bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|word| *word == [0xff; 4])
-            {
-                state.blank |= 1 << slot;
-            } else if bytes[..4] != MAGIC {
-                // Never erase a block containing an unrecognized record.
-                state.unknown |= 1 << slot;
-            }
+            self.inspect(&mut state, slot)?;
         }
         Ok(state)
+    }
+
+    fn inspect(&self, state: &mut Scan, slot: usize) -> Result<(), Error> {
+        let mut bytes = [0; SLOT];
+        self.medium.read(slot, &mut bytes)?;
+        if let Some((seq, _)) = decode(&bytes) {
+            if state
+                .newest
+                .is_none_or(|(_, old)| (seq.wrapping_sub(old) as i32) > 0)
+            {
+                state.newest = Some((slot, seq));
+            }
+        } else if bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| *word == [0xff; 4])
+        {
+            state.blank |= 1 << slot;
+        } else if bytes[..4] != MAGIC {
+            // Never erase a block containing an unrecognized record.
+            state.unknown |= 1 << slot;
+        }
+        Ok(())
     }
 
     fn load(&self, out: &mut [u8]) -> Result<Option<usize>, Error> {
@@ -192,49 +239,91 @@ impl<M: Medium> Journal<M> {
         Ok(Some(data.len()))
     }
 
-    fn save(&mut self, data: &[u8]) -> Result<(), Error> {
-        if data.len() > CAPACITY {
-            return Err(Error::TooLarge);
-        }
-        let scan = self.scan()?;
-        if scan.unknown != 0 {
-            return Err(Error::ForeignData);
-        }
-        let mut check = [0; SLOT];
-        let (start, seq) = if let Some((slot, seq)) = scan.newest {
-            self.medium.read(slot, &mut check)?;
-            if decode(&check).ok_or(Error::Verification)?.1 == data {
-                return Ok(());
+    // At most one journal slot per call. Leave the state idle on every
+    // failure so a subsequent request starts with a fresh media scan.
+    fn advance(&mut self, pending: &mut Pending) -> Result<(), Error> {
+        use Step::*;
+        let step = core::mem::take(&mut pending.step);
+        let scan = &mut pending.scan;
+        pending.step = match step {
+            Idle => Idle,
+            Inspect(i) => {
+                self.inspect(scan, i)?;
+                if scan.unknown != 0 {
+                    return Err(Error::ForeignData);
+                }
+                if i + 1 < self.layout.slots() {
+                    Inspect(i + 1)
+                } else {
+                    Compare
+                }
             }
-            ((slot + 1) % self.layout.slots(), seq.wrapping_add(1))
-        } else {
-            (0, 0)
+            Compare => {
+                let mut check = [0; SLOT];
+                if let Some((slot, _)) = scan.newest {
+                    self.medium.read(slot, &mut check)?;
+                    if decode(&check).ok_or(Error::Verification)?.1 == &pending.bytes[..pending.len]
+                    {
+                        return Ok(());
+                    }
+                }
+                Prepare
+            }
+            Prepare => {
+                let (start, seq) = scan.newest.map_or((0, 0), |(slot, seq)| {
+                    ((slot + 1) % self.layout.slots(), seq.wrapping_add(1))
+                });
+                pending.bytes = record(&pending.bytes[..pending.len], seq)?;
+                if self.layout.backend == Backend::SmartEeprom {
+                    Program(start)
+                } else if scan.blank != 0 {
+                    Program(
+                        (0..self.layout.slots())
+                            .map(|delta| (start + delta) % self.layout.slots())
+                            .find(|&slot| scan.blank & (1 << slot) != 0)
+                            .unwrap(),
+                    )
+                } else {
+                    // Erase only the block opposite the newest intact snapshot,
+                    // even after a power failure in the middle of compaction.
+                    let first = if scan.newest.is_some_and(|(slot, _)| slot < BLOCK / SLOT) {
+                        BLOCK / SLOT
+                    } else {
+                        0
+                    };
+                    Erase(first)
+                }
+            }
+            Erase(first) => {
+                self.medium.erase(first)?;
+                Program(first)
+            }
+            Program(slot) => {
+                self.medium.program(slot, &pending.bytes)?;
+                Verify(slot)
+            }
+            Verify(slot) => {
+                let mut check = [0; SLOT];
+                self.medium.read(slot, &mut check)?;
+                if check != pending.bytes {
+                    return Err(Error::Verification);
+                }
+                Idle
+            }
         };
-        let bytes = record(data, seq)?;
-        let slot = if self.layout.backend == Backend::SmartEeprom {
-            start
-        } else if scan.blank != 0 {
-            (0..self.layout.slots())
-                .map(|delta| (start + delta) % self.layout.slots())
-                .find(|&slot| scan.blank & (1 << slot) != 0)
-                .unwrap()
-        } else {
-            // Erase only the block opposite the newest intact snapshot,
-            // even after a power failure in the middle of compaction.
-            let first = if scan.newest.is_some_and(|(slot, _)| slot < BLOCK / SLOT) {
-                BLOCK / SLOT
-            } else {
-                0
-            };
-            self.medium.erase(first)?;
-            first
-        };
-        self.medium.program(slot, &bytes)?;
-        self.medium.read(slot, &mut check)?;
-        if check != bytes {
-            return Err(Error::Verification);
+        Ok(())
+    }
+    fn finish(&mut self, pending: &mut Pending) -> Result<(), Error> {
+        while !matches!(pending.step, Step::Idle) {
+            self.advance(pending)?
         }
         Ok(())
+    }
+    #[cfg(test)]
+    fn save(&mut self, data: &[u8]) -> Result<(), Error> {
+        let mut pending = Pending::new();
+        pending.begin(data)?;
+        self.finish(&mut pending)
     }
 }
 
@@ -265,13 +354,16 @@ mod device {
     }
 
     /// Owns the NVM controller. Construction and boot-time load never write.
-    pub struct Storage(Result<Journal<Device>, Error>);
+    pub struct Storage(Result<Journal<Device>, Error>, Pending);
     impl Storage {
         pub fn new(nvm: Nvmctrl) -> Self {
-            Self(Device::open(nvm).map(|medium| Journal {
-                layout: medium.layout,
-                medium,
-            }))
+            Self(
+                Device::open(nvm).map(|medium| Journal {
+                    layout: medium.layout,
+                    medium,
+                }),
+                Pending::new(),
+            )
         }
         pub fn backend(&self) -> Result<Backend, Error> {
             Ok(self.0.as_ref().map_err(|e| *e)?.layout.backend)
@@ -280,7 +372,20 @@ mod device {
             self.0.as_ref().map_err(|e| *e)?.load(out)
         }
         pub fn save(&mut self, data: &[u8]) -> Result<(), Error> {
-            self.0.as_mut().map_err(|e| *e)?.save(data)
+            let journal = self.0.as_mut().map_err(|e| *e)?;
+            journal.finish(&mut self.1)?;
+            self.1.begin(data)?;
+            journal.finish(&mut self.1)
+        }
+        pub fn saving(&self) -> bool {
+            !matches!(self.1.step, Step::Idle)
+        }
+        pub fn begin_save(&mut self, data: &[u8]) -> Result<(), Error> {
+            self.0.as_ref().map_err(|e| *e)?;
+            self.1.begin(data)
+        }
+        pub fn poll_save(&mut self) -> Result<(), Error> {
+            self.0.as_mut().map_err(|e| *e)?.advance(&mut self.1)
         }
     }
 
@@ -387,10 +492,10 @@ mod device {
         fn read(&self, slot: usize, buf: &mut [u8; SLOT]) -> Result<(), Error> {
             let base = self.layout.address(slot)?;
             self.ready()?;
-            for (i, dest) in buf.chunks_exact_mut(4).enumerate() {
+            for (i, dest) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 // SAFETY: address() bounds a full aligned slot in the detected medium.
                 let word = unsafe { read_volatile((base + i * 4) as *const u32) };
-                dest.copy_from_slice(&word.to_le_bytes());
+                *dest = word.to_le_bytes();
             }
             self.ready()
         }
@@ -527,6 +632,34 @@ mod tests {
         assert!(l.address(2).is_err());
         for (blocks, page, end) in [(2, 3, 0x38000), (2, 4, 0x38001), (255, 0, 0), (0, 8, 0)] {
             assert!(Layout::detect(blocks, page, end).is_err());
+        }
+    }
+
+    #[test]
+    fn background_save_owns_its_bytes_and_verifies_before_completion() {
+        for flash in [true, false] {
+            let mut j = setup(flash);
+            let mut pending = Pending::new();
+            let mut data = [42; CAPACITY];
+            pending.begin(&data).unwrap();
+            data.fill(0);
+            let mut out = [0; CAPACITY];
+            for _ in 0..j.layout.slots() + 2 {
+                assert_eq!(pending.begin(&data), Err(Error::Busy));
+                j.advance(&mut pending).unwrap();
+                assert_eq!(j.load(&mut out), Ok(None));
+            }
+            assert!(matches!(pending.step, Step::Program(_)));
+            j.advance(&mut pending).unwrap();
+            assert!(matches!(pending.step, Step::Verify(0)));
+            assert_eq!(j.load(&mut out), Ok(Some(CAPACITY)));
+            assert_eq!(out, [42; CAPACITY]);
+            j.medium.slots[0][31] ^= 1;
+            assert_eq!(j.finish(&mut pending), Err(Error::Verification));
+            pending.begin(b"second").unwrap();
+            j.finish(&mut pending).unwrap();
+            assert_eq!(j.load(&mut out), Ok(Some(6)));
+            assert_eq!(&out[..6], b"second");
         }
     }
 

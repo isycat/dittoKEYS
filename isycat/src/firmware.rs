@@ -119,7 +119,7 @@ fn main() -> ! {
                         | (u8::from(debug) << 3)
                         | (u8::from(!writable) << 4)
                         | (u8::from(save_failed) << 5)
-                        | (u8::from(dirty.is_some()) << 6),
+                        | (u8::from(dirty.is_some() || hw.storage.saving()) << 6),
                     game: game.active,
                 };
                 if session.request(&mut config, p, status, |data| {
@@ -178,7 +178,7 @@ fn main() -> ! {
                 .wrapping_mul(1000)
                 .wrapping_add(DWT::cycle_count().wrapping_sub(cycles) / 120);
             if writable
-                && dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000)
+                && (hw.storage.saving() || dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000))
                 && (!awake || !power.enabled() || hw.leds.between_frames())
                 && rows == [0; 11]
                 && last == Report::default()
@@ -186,10 +186,14 @@ fn main() -> ! {
                 && !typing.busy()
                 && resume.is_none()
             {
-                dirty = None;
-                save_failed = config.encode().is_none_or(|bytes| {
-                    !isycat::persistence::save(&bytes, |b| hw.storage.save(b).is_ok())
-                });
+                if hw.storage.saving() {
+                    save_failed = hw.storage.poll_save().is_err();
+                } else {
+                    dirty = None;
+                    save_failed = config.encode().is_none_or(|bytes| {
+                        !isycat::persistence::save(&bytes, |b| hw.storage.begin_save(b).is_ok())
+                    });
+                }
             }
             if now.wrapping_sub(paint_at) > 60_000 {
                 config.paint_mode = false;
