@@ -43,6 +43,9 @@ pub enum Page {
 }
 #[derive(Clone)]
 pub struct Editor {
+    pub bounds: Arc<std::sync::Mutex<[compost_ui::PxRect; isycat::ROWS * isycat::COLS]>>,
+    pub drop_target: Option<usize>,
+    pub drag: Option<(compost_ui::PointerId, compost_ui::PxPosition)>,
     pub config: Arc<Config>,
     pub saved: Arc<Config>,
     undo: Vec<Arc<Config>>,
@@ -65,6 +68,7 @@ pub struct Editor {
     pub trial: String,
     pub painting: bool,
     pub brush: Option<[u8; 3]>,
+    pub slot: Option<usize>,
 
     pub parent_menu: bool,
     pub request_read: bool,
@@ -74,6 +78,11 @@ impl Default for Editor {
     fn default() -> Self {
         let config = Arc::new(Config::default());
         Self {
+            bounds: Arc::new(std::sync::Mutex::new(
+                [compost_ui::PxRect::ZERO; isycat::ROWS * isycat::COLS],
+            )),
+            drop_target: None,
+            drag: None,
             saved: config.clone(),
             config,
             undo: vec![],
@@ -95,7 +104,8 @@ impl Default for Editor {
             shift: String::new(),
             trial: "åäö — ¡".into(),
             painting: false,
-            brush: Some([191, 255, 255]),
+            brush: Some(isycat::PALETTE[9]),
+            slot: Some(9),
 
             parent_menu: false,
             request_read: false,
@@ -160,11 +170,41 @@ impl Editor {
     pub fn select(&mut self, key: usize) {
         self.key = key;
         if self.page == Page::Lighting && self.painting {
-            let brush = self.brush;
-            self.edit(|c| c.paint[key] = brush)
+            self.paint(Some(key))
+        }
+    }
+    pub fn brush_colour(&self) -> Option<[u8; 3]> {
+        self.slot.map(|i| self.config.palette[i]).or(self.brush)
+    }
+    pub fn paint(&mut self, key: Option<usize>) {
+        let brush = self.brush_colour();
+        let slot = self.slot.map_or(0, |i| i as u8 + 1);
+        self.edit(|c| {
+            for position in KEYS {
+                if key.is_none_or(|k| k == position.index) {
+                    c.paint[position.index] = brush;
+                    c.paint_slots[position.index] = slot;
+                }
+            }
+        });
+    }
+    pub fn update_colour(&mut self, hsv: [u8; 3]) {
+        if let Some(i) = self.slot {
+            self.edit(|c| {
+                c.palette[i] = hsv;
+                for (p, &link) in c.paint.iter_mut().zip(&c.paint_slots) {
+                    if usize::from(link) == i + 1 {
+                        *p = Some(hsv)
+                    }
+                }
+            });
+        } else {
+            self.brush = Some(hsv)
         }
     }
     pub fn navigate(&mut self, page: Page) {
+        self.drag = None;
+        self.drop_target = None;
         self.page = page;
         self.parent_menu = false;
         self.target = Target::Key;
@@ -281,6 +321,22 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn palette_tracks_only_linked_keys() {
+        let mut e = Editor::default();
+        e.slot = Some(0);
+        e.paint(None);
+        e.slot = None;
+        e.brush = Some([0, 2, 4]);
+        e.paint(Some(25));
+        e.slot = Some(0);
+        e.update_colour([3, 5, 7]);
+        assert_eq!(e.config.paint_slots[25], 0);
+        assert_eq!(e.config.paint[25], Some([0, 2, 4]));
+        assert_eq!(e.config.paint[26], Some([3, 5, 7]));
+        e.history(true);
+        assert_eq!(e.config.paint[26], Some(isycat::PALETTE[0]));
+    }
     #[test]
     fn edit_history_and_branch() {
         let mut e = Editor::default();
