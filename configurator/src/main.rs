@@ -1,153 +1,387 @@
-mod editor;
+mod connection;
 mod controls;
+mod editor;
 mod keymap;
 mod panels;
-mod connection;
 
-use editor::{Editor, Page, Target};
-use controls::*;
 use compost_components::{
- ComponentsPackage,
- alignment::{Alignment,CrossAxisAlignment},
- boxed::{boxed,box_with_constraints},
- column::column,flow_row::flow_row,row::row,spacer::spacer,
- md3::{icon::icon,material_icons::{round,Asset},modifier::ModifierExt as _,scrollable::ScrollableController,
-       surface::{SurfaceStyle,surface},text::text,theme::{MaterialColorScheme,MaterialTheme,material_theme}}
+    ComponentsPackage,
+    alignment::{Alignment, CrossAxisAlignment},
+    boxed::{box_with_constraints, boxed},
+    column::column,
+    flow_row::flow_row,
+    md3::{
+        icon::icon,
+        material_icons::{Asset, round},
+        modifier::ModifierExt as _,
+        scrollable::ScrollableController,
+        surface::{SurfaceStyle, surface},
+        text::text,
+        theme::{MaterialColorScheme, MaterialTheme, material_theme},
+    },
+    row::row,
+    spacer::spacer,
 };
 use compost_foundation::modifier::ModifierExt as _;
-use compost_ui::{Color,Dp,EntryPoint,Modifier,State,compost,remember,renderer::CompostConfig};
-use isycat::{Config,KEYS,DEFAULT,LEDS};
-type Ui=State<Editor>;
+use compost_ui::{
+    Color, Dp, EntryPoint, Modifier, State, compost, remember, renderer::CompostConfig,
+};
+use controls::*;
+use editor::{Editor, Page, Target};
+use isycat::{Config, DEFAULT, KEYS, LEDS};
+type Ui = State<Editor>;
 
-fn transfer(state:Ui,apply:bool){
- let action=state.with_mut(|e|{
-  if e.busy{return None}
-  if !apply && e.changed() && !e.request_read {
-   e.request_read=true;e.status="Reading replaces unsent edits. Select Read again to continue.".into();return None
-  }
-  e.busy=true;e.status=if apply{"Sending configuration…"}else{"Reading keyboard…"}.into();
-  Some(apply.then(||(*e.config).clone()))
- });
- if let Some(action)=action{
- connection::start(action,move |result|state.with_mut(|e|{
-  e.busy=false;
-  match result{
-   Ok((config,locks,voltage))=>{e.read(config,locks,voltage);e.status=if apply{"Configuration sent"}else{"Read from keyboard"}.into()},
-   Err(error)=>{e.status=error;e.connected=false}
-  }
- }));
- }
-}
-
-fn header(ui:Ui,width:f64){
- let e=ui.get();
- let wide=width>=900.;
- flow_row().modifier(Modifier::new().fill_max_width()).item_spacing(Dp(10.)).line_spacing(Dp(5.)).cross_axis_alignment(CrossAxisAlignment::Center).children(move||{
-  surface().shape(rounded(15.)).style(fill(ACCENT_BG)).modifier(size(46.,46.)).content_alignment(Alignment::Center).child(||{symbol(round::KEYBOARD_SVG,ACCENT,26.)});
-  column().modifier(Modifier::new().width(Dp(if wide{176.}else{148.}))).children(move||{
-   title(isycat::NAME,20.,INK);
-   title(if e.connected{"isycat  ·  Native HID"}else{"isycat  ·  Offline preview"},12.,TEAL);
-  });
-  let names=["Num","Caps",if e.locks&4!=0{"Mic muted"}else{"Scroll"}];
-  for (index,label) in names.into_iter().enumerate(){
-    let active=e.locks&(1<<index)!=0;
-    badge(label,if active{if index==2{0x5c1a24}else{ACCENT_BG}}else{PANEL},if active{INK}else{MUTED});
-  }
-  if wide{
-   spacer().modifier(Modifier::new().width(Dp((width-895.).max(0.))));
-   title(if e.busy{"Working…"}else if e.changed(){"Unsent edits"}else if e.connected{"In sync"}else{"Offline"},13.,if e.changed(){WARN}else{MUTED});
-  }
-  for undo in [true,false]{
-   let enabled=e.has(undo)&&!e.busy;
-   icon_button(if undo{round::UNDO_SVG}else{round::REDO_SVG},if undo{"Undo"}else{"Redo"},enabled,move||ui.with_mut(|s|s.history(undo)));
-  }
-  chip(if e.connected||e.request_read{"Read"}else{"Connect"},false,move||transfer(ui,false));
-  button("Apply",true,e.connected&&e.changed()&&!e.busy,move||transfer(ui,true));
- });
-}
-fn nav(ui:Ui,wide:bool){
- let active=ui.with(|s|s.page);
- let items=move||{
-  for (page,name,asset) in [
-   (Page::Keymap,"Keymap",round::KEYBOARD_SVG),
-   (Page::Behaviour,"Behaviours",round::TUNE_SVG),
-   (Page::Typing,"Typing",round::TEXT_FIELDS_SVG),
-   (Page::Lighting,"Lighting",round::PALETTE_SVG),
-   (Page::Game,"Game mode",round::SPORTS_ESPORTS_SVG),
-   (Page::Device,"Device",round::USB_SVG),
-   #[cfg(not(target_family="wasm"))]
-   (Page::Ide,"Firmware IDE",round::CODE_SVG)]{
-    let selected=active==page;
-    if wide{
-    surface().modifier(size(93.,61.)).shape(rounded(18.)).style(fill(BG)).accessibility_label(name).content_alignment(Alignment::Center).on_click(move||ui.with_mut(|s|s.navigate(page))).child(move||{
-      column().item_spacing(Dp(4.)).cross_axis_alignment(CrossAxisAlignment::Center).children(move||{
-       surface().modifier(size(58.,32.)).shape(rounded(16.)).style(fill(if selected{ACCENT_BG}else{BG})).content_alignment(Alignment::Center).child(move||symbol(asset,if selected{ACCENT}else{MUTED},22.));
-       title(name,12.,if selected{INK}else{MUTED});
-      });
+fn transfer(state: Ui, apply: bool) {
+    let action = state.with_mut(|e| {
+        if e.busy {
+            return None;
+        }
+        if !apply && e.changed() && !e.request_read {
+            e.request_read = true;
+            e.status = "Reading replaces unsent edits. Select Read again to continue.".into();
+            return None;
+        }
+        e.busy = true;
+        e.status = if apply {
+            "Sending configuration…"
+        } else {
+            "Reading keyboard…"
+        }
+        .into();
+        Some(apply.then(|| (*e.config).clone()))
     });
-    }else{chip(name,selected,move||ui.with_mut(|s|s.navigate(page)))}
-  }
- };
- if wide{column().item_spacing(Dp(7.)).children(items);}else{flow_row().item_spacing(Dp(4.)).line_spacing(Dp(5.)).children(items);}
-}
-fn body(ui:Ui,width:f64){
- let e=ui.get();let page=e.page;
- column().modifier(Modifier::new().width(Dp(width))).item_spacing(Dp(14.)).children(move||{
-   if !e.status.is_empty(){note(e.status.clone(),if e.busy{TEAL}else{WARN});}
-   if matches!(page,Page::Keymap|Page::Lighting|Page::Game){keymap::stage(ui,width);}
-   compost_ui::key(page as usize,||{
-    match page{
-     Page::Keymap=>keymap::panel(ui,width),
-     _=>panels::show(ui,page,width),
+    if let Some(action) = action {
+        connection::start(action, move |result| {
+            state.with_mut(|e| {
+                e.busy = false;
+                match result {
+                    Ok((config, locks, voltage)) => {
+                        e.read(config, locks, voltage);
+                        e.status = if apply {
+                            "Configuration sent"
+                        } else {
+                            "Read from keyboard"
+                        }
+                        .into()
+                    }
+                    Err(error) => {
+                        e.status = error;
+                        e.connected = false
+                    }
+                }
+            })
+        });
     }
-   });
-   spacer().modifier(size(1.,16.));
- });
+}
+
+fn header(ui: Ui, width: f64) {
+    let e = ui.get();
+    let wide = width >= 900.;
+    flow_row()
+        .modifier(Modifier::new().fill_max_width())
+        .item_spacing(Dp(10.))
+        .line_spacing(Dp(5.))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            surface()
+                .shape(rounded(15.))
+                .style(fill(ACCENT_BG))
+                .modifier(size(46., 46.))
+                .content_alignment(Alignment::Center)
+                .child(|| symbol(round::KEYBOARD_SVG, ACCENT, 26.));
+            column()
+                .modifier(Modifier::new().width(Dp(if wide { 176. } else { 148. })))
+                .children(move || {
+                    title(isycat::NAME, 20., INK);
+                    title(
+                        if e.connected {
+                            "isycat  ·  Native HID"
+                        } else {
+                            "isycat  ·  Offline preview"
+                        },
+                        12.,
+                        TEAL,
+                    );
+                });
+            let names = [
+                "Num",
+                "Caps",
+                if e.locks & 4 != 0 {
+                    "Mic muted"
+                } else {
+                    "Scroll"
+                },
+            ];
+            for (index, label) in names.into_iter().enumerate() {
+                let active = e.locks & (1 << index) != 0;
+                badge(
+                    label,
+                    if active {
+                        if index == 2 { 0x5c1a24 } else { ACCENT_BG }
+                    } else {
+                        PANEL
+                    },
+                    if active { INK } else { MUTED },
+                );
+            }
+            if wide {
+                spacer().modifier(Modifier::new().width(Dp((width - 895.).max(0.))));
+                title(
+                    if e.busy {
+                        "Working…"
+                    } else if e.changed() {
+                        "Unsent edits"
+                    } else if e.connected {
+                        "In sync"
+                    } else {
+                        "Offline"
+                    },
+                    13.,
+                    if e.changed() { WARN } else { MUTED },
+                );
+            }
+            for undo in [true, false] {
+                let enabled = e.has(undo) && !e.busy;
+                icon_button(
+                    if undo {
+                        round::UNDO_SVG
+                    } else {
+                        round::REDO_SVG
+                    },
+                    if undo { "Undo" } else { "Redo" },
+                    enabled,
+                    move || ui.with_mut(|s| s.history(undo)),
+                );
+            }
+            chip(
+                if e.connected || e.request_read {
+                    "Read"
+                } else {
+                    "Connect"
+                },
+                false,
+                move || transfer(ui, false),
+            );
+            button(
+                "Apply",
+                true,
+                e.connected && e.changed() && !e.busy,
+                move || transfer(ui, true),
+            );
+        });
+}
+fn nav(ui: Ui, wide: bool) {
+    let active = ui.with(|s| s.page);
+    let items = move || {
+        for (page, name, asset) in [
+            (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
+            (Page::Behaviour, "Behaviours", round::TUNE_SVG),
+            (Page::Typing, "Typing", round::TEXT_FIELDS_SVG),
+            (Page::Lighting, "Lighting", round::PALETTE_SVG),
+            (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
+            (Page::Device, "Device", round::USB_SVG),
+            #[cfg(not(target_family = "wasm"))]
+            (Page::Ide, "Firmware IDE", round::CODE_SVG),
+        ] {
+            let selected = active == page;
+            if wide {
+                surface()
+                    .modifier(size(93., 61.))
+                    .shape(rounded(18.))
+                    .style(fill(BG))
+                    .accessibility_label(name)
+                    .content_alignment(Alignment::Center)
+                    .on_click(move || ui.with_mut(|s| s.navigate(page)))
+                    .child(move || {
+                        column()
+                            .item_spacing(Dp(4.))
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children(move || {
+                                surface()
+                                    .modifier(size(58., 32.))
+                                    .shape(rounded(16.))
+                                    .style(fill(if selected { ACCENT_BG } else { BG }))
+                                    .content_alignment(Alignment::Center)
+                                    .child(move || {
+                                        symbol(asset, if selected { ACCENT } else { MUTED }, 22.)
+                                    });
+                                title(name, 12., if selected { INK } else { MUTED });
+                            });
+                    });
+            } else {
+                chip(name, selected, move || ui.with_mut(|s| s.navigate(page)))
+            }
+        }
+    };
+    if wide {
+        column().item_spacing(Dp(7.)).children(items);
+    } else {
+        flow_row()
+            .item_spacing(Dp(4.))
+            .line_spacing(Dp(5.))
+            .children(items);
+    }
+}
+fn body(ui: Ui, width: f64) {
+    let e = ui.get();
+    let page = e.page;
+    column()
+        .modifier(Modifier::new().width(Dp(width)))
+        .item_spacing(Dp(14.))
+        .children(move || {
+            if !e.status.is_empty() {
+                note(e.status.clone(), if e.busy { TEAL } else { WARN });
+            }
+            if matches!(page, Page::Keymap | Page::Lighting | Page::Game) {
+                keymap::stage(ui, width);
+            }
+            compost_ui::key(page as usize, || match page {
+                Page::Keymap => keymap::panel(ui, width),
+                _ => panels::show(ui, page, width),
+            });
+            spacer().modifier(size(1., 16.));
+        });
 }
 #[compost]
-fn app(){
- let ui=remember(Editor::default);
- let scroll=remember(ScrollableController::new);
- material_theme().theme(||{
- let mut scheme=MaterialColorScheme::dark();
- scheme.primary=color(ACCENT);scheme.on_primary=color(DARK);scheme.primary_container=color(ACCENT_BG);
- scheme.surface=color(PANEL);scheme.on_surface=color(INK);scheme.tertiary=color(TEAL);
- MaterialTheme::from_color_scheme(scheme)
- }).child(move||{
-  surface().style(fill(BG)).modifier(Modifier::new().fill_max_size()).content_alignment(Alignment::TopCenter).child(move||{
-    box_with_constraints(move |c:compost_ui::Constraint|{
-      let width=c.width.max.map(|x|Dp::from(x).0).unwrap_or(1100.).min(1560.);
-      let margin=if width>=760.{18.}else{8.};
-      let area=width-2.*margin;
-      let wide=area>=965.;
-      column().modifier(Modifier::new().width(Dp(width)).fill_max_height().padding_all(Dp(margin))).item_spacing(Dp(14.)).children(move||{
-       header(ui,area);
-       row().modifier(Modifier::new().weight(1.).fill_max_width()).item_spacing(Dp(10.)).children(move||{
-        if wide{nav(ui,true)}
-        let space=area-if wide{103.}else{0.}-12.;
-        boxed().modifier(Modifier::new().weight(1.).fill_max_height().vertical_scroll(scroll)).children(move||{
-          column().item_spacing(Dp(12.)).children(move||{
-           if !wide{nav(ui,false)}
-           body(ui,space)
-          });
+fn app() {
+    let ui = remember(Editor::default);
+    let scroll = remember(ScrollableController::new);
+    material_theme()
+        .theme(|| {
+            let mut scheme = MaterialColorScheme::dark();
+            scheme.primary = color(ACCENT);
+            scheme.on_primary = color(DARK);
+            scheme.primary_container = color(ACCENT_BG);
+            scheme.surface = color(PANEL);
+            scheme.on_surface = color(INK);
+            scheme.tertiary = color(TEAL);
+            MaterialTheme::from_color_scheme(scheme)
+        })
+        .child(move || {
+            surface()
+                .style(fill(BG))
+                .modifier(Modifier::new().fill_max_size())
+                .content_alignment(Alignment::TopCenter)
+                .child(move || {
+                    box_with_constraints(move |c: compost_ui::Constraint| {
+                        let width = c
+                            .width
+                            .max
+                            .map(|x| Dp::from(x).0)
+                            .unwrap_or(1100.)
+                            .min(1560.);
+                        let margin = if width >= 760. { 18. } else { 8. };
+                        let area = width - 2. * margin;
+                        let wide = area >= 965.;
+                        column()
+                            .modifier(
+                                Modifier::new()
+                                    .width(Dp(width))
+                                    .fill_max_height()
+                                    .padding_all(Dp(margin)),
+                            )
+                            .item_spacing(Dp(14.))
+                            .children(move || {
+                                header(ui, area);
+                                row()
+                                    .modifier(Modifier::new().weight(1.).fill_max_width())
+                                    .item_spacing(Dp(10.))
+                                    .children(move || {
+                                        if wide {
+                                            nav(ui, true)
+                                        }
+                                        let space = area - if wide { 103. } else { 0. } - 12.;
+                                        boxed()
+                                            .modifier(
+                                                Modifier::new()
+                                                    .weight(1.)
+                                                    .fill_max_height()
+                                                    .vertical_scroll(scroll),
+                                            )
+                                            .children(move || {
+                                                column().item_spacing(Dp(12.)).children(
+                                                    move || {
+                                                        if !wide {
+                                                            nav(ui, false)
+                                                        }
+                                                        body(ui, space)
+                                                    },
+                                                );
+                                            });
+                                    });
+                            });
+                    })
+                    .modifier(Modifier::new().fill_max_size())
+                    .alignment(Alignment::TopCenter);
+                });
         });
-       });
-      });
-    }).modifier(Modifier::new().fill_max_size()).alignment(Alignment::TopCenter);
-  });
- });
 }
-fn entry()->EntryPoint{
- let mut config=CompostConfig{window_title:"dittoKEYS".into(),..Default::default()};
- config.window.initial_inner_size=Some([Dp(1280.),Dp(900.)]);
- config.window.minimum_outer_size=Some([Dp(660.),Dp(550.)]);
- config.web=config.web.with_canvas_id("configurator");
- EntryPoint::new(app).config(config).package(ComponentsPackage)
+fn entry() -> EntryPoint {
+    let mut config = CompostConfig {
+        window_title: "dittoKEYS".into(),
+        ..Default::default()
+    };
+    config.window.initial_inner_size = Some([Dp(1280.), Dp(900.)]);
+    config.window.minimum_outer_size = Some([Dp(660.), Dp(550.)]);
+    config.web = config.web.with_canvas_id("configurator");
+    EntryPoint::new(app)
+        .config(config)
+        .package(ComponentsPackage)
 }
-#[cfg(not(target_family="wasm"))]
-fn main(){entry().run_desktop().expect("open configurator");}
-#[cfg(target_family="wasm")]
-fn main(){}
-#[cfg(target_family="wasm")]
+#[cfg(not(target_family = "wasm"))]
+fn main() {
+    entry().run_desktop().expect("open configurator");
+}
+#[cfg(target_family = "wasm")]
+fn main() {}
+#[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn start()->Result<(),wasm_bindgen::JsValue>{entry().run_web().map_err(|e|wasm_bindgen::JsValue::from_str(&e.to_string()))}
+pub fn start() -> Result<(), wasm_bindgen::JsValue> {
+    entry()
+        .run_web()
+        .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))
+}
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+#[ignore = "Requires a graphics adapter"]
+fn preview_snapshot() {
+    use compost_ui::headless::{HeadlessConfig, write_png_file};
+    let (width, height) = (1280, 900);
+    let mut renderer = entry()
+        .into_headless(HeadlessConfig {
+            width,
+            height,
+            ..Default::default()
+        })
+        .unwrap();
+    use compost_ui::{MOUSE_POINTER_ID, PressKeyEventType, PxPosition};
+    renderer.render_frames(3);
+    for (page, y) in [
+        ("dittoKEYS", 0.),
+        ("behaviour", 166.),
+        ("typing", 235.),
+        ("lighting", 304.),
+        ("game", 373.),
+        ("device", 442.),
+    ] {
+        if y > 0. {
+            let p = PxPosition::from_f32_xy(57., y);
+            renderer.pointer_move(MOUSE_POINTER_ID, p);
+            renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+            renderer.step_frame();
+            renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+            renderer.render_frames(3);
+        }
+        let pixels = renderer.read_pixels().unwrap();
+        assert!(pixels.chunks_exact(4).any(|p| p[0] > 160));
+        write_png_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target")
+                .join(format!("{page}.png")),
+            width,
+            height,
+            &pixels,
+        )
+        .unwrap();
+    }
+}
