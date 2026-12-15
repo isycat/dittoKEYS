@@ -1,6 +1,63 @@
 use crate::{Cpu, Reg, TEXT, TRACE, WARMUP_SCANS, usb, word};
 
 #[derive(Default)]
+pub(super) struct Shift {
+    data: bool,
+    value: u16,
+    bits: usize,
+    words: Vec<u16>,
+}
+impl Shift {
+    pub(super) fn verify(&self, port_two: bool) {
+        let (route, final_state) = if port_two {
+            (0xe560u16, 0xe350)
+        } else {
+            (0xcea0, 0xcb90)
+        };
+        let mut states = self.words.clone();
+        states.dedup();
+        assert_eq!(self.bits, 0, "partial shift transaction");
+        // v12 changes the downstream port and LED shutdown in two latches.
+        // Rust may apply both bits in a single transaction.
+        assert!(
+            states.starts_with(&[
+                0x1ce0,
+                0xdce0,
+                route | 0x1000,
+                route,
+                route & !0x4000,
+                route,
+                route & !0x20
+            ]),
+            "incorrect port route {states:04x?}"
+        );
+        assert!(
+            states[7..] == [final_state] || states[7..] == [final_state & !16, final_state],
+            "unexpected downstream power states {states:04x?}"
+        );
+        println!("Shift register {:04x?}", self.words);
+    }
+    fn write(&mut self, address: u64, v: u32) {
+        match address {
+            0x41008014 | 0x41008018 if v & 0x1000 != 0 => self.data = address == 0x41008018,
+            0x41008018 if v & 0x2000 != 0 => {
+                self.value = (self.value >> 1) | (u16::from(self.data) << 15);
+                self.bits += 1;
+            }
+            0x41012028 => {
+                self.value = (self.value >> 8) | ((v as u16) << 8);
+                self.bits += 8;
+            }
+            0x41008098 if v & 0x4000 != 0 && self.bits != 0 => {
+                assert_eq!(self.bits, 16);
+                self.words.push(self.value);
+                self.bits = 0;
+            }
+            _ => {}
+        }
+    }
+}
+#[derive(Default)]
 pub(super) struct Dma {
     pub(super) due: u64,
     pub(super) pwm: [usize; 2],
@@ -56,7 +113,8 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
             0x43001c40 => {
                 let v: u16 = match word(cpu, 0x43001c04) & 31 {
                     12 => 2600,
-                    14 => 1200,
+                    14 if !cpu.get_data().port_two => 1200,
+                    13 if cpu.get_data().port_two => 1200,
                     _ => 0,
                 };
                 cpu.mem_write(address, &v.to_le_bytes()).unwrap();
@@ -64,6 +122,7 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
             _ => {}
         }
     } else {
+        cpu.get_data_mut().shift.write(address, value);
         if address == 0x40003424 && value & 0x2000 != 0 {
             start_dma(cpu, value)
         }
@@ -96,6 +155,9 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             if m.warmup == WARMUP_SCANS {
                 m.epoch = m.count;
                 m.stop_at = m.deadline(if m.extended { 1_020_000 } else { 345_000 });
+                if m.bench {
+                    m.stop_at = m.deadline(crate::bench::END_US);
+                }
                 if let Some(t) = &m.usb.transfer {
                     m.stop_at = m.deadline(t.end_us);
                 }
@@ -112,6 +174,10 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
     let mut pins = 255u8;
     if let Some(t) = &m.usb.transfer {
         if row == 3 && (t.press_ms..t.press_ms + 20).contains(&ms) {
+            pins &= !2;
+        }
+    } else if m.bench {
+        if row == 3 && crate::bench::down(m.elapsed_us()) {
             pins &= !2;
         }
     } else {
