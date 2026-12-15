@@ -112,7 +112,8 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 
 ### Lighting
 - Effects (mock: solid, breathing, cycle all, cycle left→right, cycle up↓down, rainbow chevron, spiral, raindrops, reactive, splash), brightness, speed, HSV colour.
-- **Zones with a real off**: presets All / Keys / Underglow / Off, cycled by a key, saved. "Off" hides LEDs without stopping the engine, so indicators still show.
+- **Zones** cycle through All, Keys, Underglow and Off. Off hides the underlying effect while the engine keeps running. On the CTRL, painted keys remain visible over Off and Underglow when paint is shown or the brush is active. Indicators can override the zone.
+- The CTRL uses the v12 perceptual lightness curve, speed 127 by default, and perimeter order for underglow rainbow. A stored brightness of 128 maps to PWM 48.
 - **Lock indicators** (board-level, off by default): Caps Lock, Scroll Lock; each enabled, colour, brightness; option to draw over zone Off.
 - Underglow modes: same as keys, own colour, own colour breathing, rainbow, off; own colour + brightness.
 - Per-key paint: palette (mock 15 colours, each with own brightness; black = dark), paint from the app or by picking a brush and pressing keys on the keyboard (timeout 60 s); toggle to show painted colours over the effect.

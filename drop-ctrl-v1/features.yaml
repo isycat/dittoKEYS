@@ -7,7 +7,7 @@ settings:
 
 lighting:
   effects: all
-  defaults: { effect: cycle_left_right, brightness: 255, speed: 128, color: { h: 0, s: 255, v: 255 } }
+  defaults: { effect: cycle_left_right, brightness: 255, speed: 127, color: { h: 0, s: 255, v: 255 } }
   never_stop_engine: true          # "Off" hides LEDs instead of stopping the engine, so a
                                    # real off works and indicators still show. VIA's effect 0
                                    # and the RGB toggle key map to it.

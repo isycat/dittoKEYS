@@ -541,7 +541,7 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
                 .fold(f32::NEG_INFINITY, f32::max);
             ((coord(led, axis) - min) * extent as f32 / (max - min).max(0.001)).round() as u8
         };
-        for &led in &group {
+        for (i, &led) in group.iter().enumerate() {
             let addr = &led["led"];
             let chip = chips
                 .keys()
@@ -559,8 +559,13 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
             let key = led["m"]
                 .as_vec()
                 .map(|m| index(&m[0]) * cols + index(&m[1]));
+            let perimeter = if key.is_none() {
+                i * 256 / group.len()
+            } else {
+                0
+            };
             out += &format!(
-                "keyboard_core::lighting::Led{{key:{key:?},chip:{chip},cs:{cs},sw:{sw:?},x:{},y:{}}},",
+                "keyboard_core::lighting::Led{{key:{key:?},chip:{chip},cs:{cs},sw:{sw:?},x:{},y:{},perimeter:{perimeter}}},",
                 pixel(led, 0),
                 pixel(led, 1)
             );

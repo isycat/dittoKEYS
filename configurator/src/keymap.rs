@@ -104,7 +104,8 @@ pub fn rgb([r, g, b]: [u8; 3]) -> u32 {
 }
 fn preview(e: &Editor, led: Led, now: u32) -> u32 {
     let c = &*e.config;
-    let light = c.light;
+    let mut light = c.light;
+    light.show_paint |= c.paint_mode;
     let d = &e.info().defaults;
     let game = if !e.connected && c.game.follow {
         e.locks & 1 != 0

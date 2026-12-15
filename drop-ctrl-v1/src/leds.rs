@@ -89,6 +89,11 @@ impl Lighting {
     pub fn request_current(&mut self, value: u8) {
         self.requested = value.min(CURRENT_LIMIT);
     }
+    /// Once the second PWM page is queued, DMA can finish the frame even
+    /// while the processor is busy committing settings.
+    pub fn between_frames(&self) -> bool {
+        self.phase == 0 && self.rendered == 0
+    }
     pub fn tick(&mut self, now: u32, light: Light, locks: u8, game: bool) {
         let channel = self.dma.channel(0);
         if channel.chctrla().read().enable().bit_is_set() {

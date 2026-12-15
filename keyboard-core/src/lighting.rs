@@ -6,6 +6,8 @@ pub struct Led {
     /// X spans 0..=224 and Y spans 0..=64.
     pub x: u8,
     pub y: u8,
+    /// Hue offset around the strip in wiring order. Zero for key LEDs.
+    pub perimeter: u8,
     pub chip: usize,
     pub cs: u8,
     pub sw: [u8; 3],
@@ -42,7 +44,7 @@ impl Default for Light {
         Self {
             effect: 3,
             zone: 0,
-            speed: 128,
+            speed: 127,
             hsv: [0, 255, 255],
             under: 0,
             under_hsv: [170, 255, 128],
@@ -57,14 +59,36 @@ impl Default for Light {
 fn mul(a: u8, b: u8) -> u8 {
     ((a as u16 * b as u16 + 127) / 255) as u8
 }
+// Convert CIE L* to linear PWM. Build the table at compile time so the
+// scanner never pays for a floating point cube or a 64-bit division.
+const LIGHTNESS: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0u64;
+    while i <= 255 {
+        table[i as usize] = if 100 * i <= 8 * 255 {
+            (1000 * i).div_ceil(9033)
+        } else {
+            (255 * (100 * i + 16 * 255).pow(3)).div_ceil((116u64 * 255).pow(3))
+        } as u8;
+        i += 1;
+    }
+    table
+};
+fn scale(a: u8, b: u8) -> u8 {
+    ((u16::from(a) * u16::from(b)) >> 8) as u8
+}
 pub fn rgb([h, s, v]: Rgb) -> Rgb {
+    let v = LIGHTNESS[usize::from(v)];
+    if s == 0 {
+        return [v; 3];
+    }
     // The full hue range includes red at both endpoints. Dividing by 256
     // instead leaves residual red in the green F1 indicator at hue 85.
     let h = h as u16 * 6;
     let f = (h % 255) as u8;
-    let p = mul(v, 255 - s);
-    let q = mul(v, 255 - mul(s, f));
-    let t = mul(v, 255 - mul(s, 255 - f));
+    let p = scale(v, 255 - s);
+    let q = scale(v, 255 - scale(s, f));
+    let t = scale(v, 255 - scale(s, 255 - f));
     match h / 255 {
         0 | 6 => [v, t, p],
         1 => [q, v, p],
@@ -76,6 +100,24 @@ pub fn rgb([h, s, v]: Rgb) -> Rgb {
 }
 fn pulse(t: u8) -> u8 {
     t.abs_diff(128).saturating_mul(2)
+}
+// A quarter sine sampled every 16 phase steps, mirrored for the other
+// quadrants. Integer interpolation reproduces the CTRL's breathing strip.
+fn sine(phase: u8) -> u8 {
+    let quarter = [0u8, 49, 90, 117, 127];
+    let x = if phase & 64 == 0 {
+        phase & 63
+    } else {
+        64 - (phase & 63)
+    };
+    let i = usize::from(x / 16).min(3);
+    let fraction = usize::from(x) - 16 * i;
+    let value = quarter[i] + (usize::from(quarter[i + 1] - quarter[i]) * fraction / 16) as u8;
+    if phase & 128 == 0 {
+        128 + value
+    } else {
+        128 - value
+    }
 }
 #[derive(Clone, Copy, Default)]
 pub struct Hit {
@@ -115,6 +157,12 @@ impl Light {
             return rgb(hsv);
         }
         let under = led.key.is_none();
+        if !under
+            && self.show_paint
+            && let Some(hsv) = paint
+        {
+            return rgb(hsv);
+        }
         if self.zone == 3
             || (self.zone == 1 && under)
             || (self.zone == 2 && !under)
@@ -122,17 +170,12 @@ impl Light {
         {
             return [0; 3];
         }
-        if self.show_paint
-            && let Some(hsv) = paint
-        {
-            return rgb(hsv);
-        }
-        let t = (now.wrapping_mul(u32::from(self.speed)) >> 10) as u8;
+        let t = (now.wrapping_mul(u32::from(self.speed / 4 + 1)) >> 8) as u8;
         if under && self.under != 0 {
             let [h, s, v] = self.under_hsv;
             return rgb(match self.under {
-                2 => [h, s, mul(v, pulse(t))],
-                3 => [t.wrapping_add(led.x), 255, v],
+                2 => [h, s, scale(v, sine(t))],
+                3 => [t.wrapping_add(led.perimeter), 255, v],
                 _ => [h, s, v],
             });
         }
@@ -189,6 +232,7 @@ fn v12_horizontal_cycle_and_game_indicator() {
     let light = Light::default();
     let mut led = Led {
         key: Some(0),
+        perimeter: 0,
         x: 7,
         y: 5,
         chip: 1,
@@ -205,20 +249,29 @@ fn v12_horizontal_cycle_and_game_indicator() {
     assert_eq!(rgb([255, 255, 255]), [255, 0, 0]);
 }
 #[test]
-fn off_preserves_indicators() {
+fn v12_perceptual_brightness_and_breathing() {
+    assert_eq!(rgb([170, 255, 128]), [0, 0, 48]);
+    assert_eq!(rgb([21, 96, 128]), [48, 38, 29]);
+    assert_eq!(rgb([207, 255, 128]), [41, 0, 48]);
+    assert_eq!(rgb([170, 255, scale(255, sine(31))]), [0, 0, 163]);
+}
+#[test]
+fn off_preserves_indicators_and_paint() {
     let mut light = Light {
         zone: 3,
         ..Light::default()
     };
     let key = Led {
         key: Some(0),
+        perimeter: 0,
         x: 0,
         y: 0,
         chip: 0,
         cs: 1,
         sw: [1, 2, 3],
     };
-    assert_eq!(light.pixel(key, 0, None, Some([0, 0, 255]), None), [0; 3]);
+    assert_eq!(light.pixel(key, 0, None, None, None), [0; 3]);
+    assert_eq!(light.pixel(key, 0, None, Some([0, 0, 255]), None), [255; 3]);
     assert_eq!(
         light.pixel(key, 0, None, None, Some([0, 255, 255])),
         [255, 0, 0]
