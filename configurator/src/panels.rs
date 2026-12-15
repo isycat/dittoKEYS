@@ -232,14 +232,10 @@ fn texts(ui: Ui, w: f64) {
         wrap(move || {
             let e = ui.get();
             for (i, t) in e.config.texts.iter().enumerate() {
-                let s = if t.plain().is_empty() {
+                let s = if t == &isycat::Text::EMPTY {
                     format!("+ {}", i + 1)
                 } else {
-                    format!(
-                        "{}   {}",
-                        i + 1,
-                        t.plain().chars().take(10).collect::<String>()
-                    )
+                    format!("{}   {}", i + 1, keymap::text_label(t, false))
                 };
                 chip(s, i == e.text_slot, move || ui.with_mut(|s| s.load_text(i)));
             }
@@ -743,15 +739,25 @@ fn effects(ui: Ui, w: f64) {
         range("Speed", light.speed.into(), 0, 255, 1, "", move |v, id| {
             ui.with_mut(|s| s.adjust(id, |c| c.light.speed = v as u8))
         });
+        range(
+            "LED refresh",
+            ui.with(|s| s.config.fps.into()),
+            10,
+            90,
+            1,
+            " fps",
+            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.fps = v as u8)),
+        );
         colour_sliders(ui, 0, light.hsv);
         chip("Reset effect", false, move || {
             ui.with_mut(|s| {
                 let d = &s.info().defaults;
-                let (effect, hsv, speed) = (d.effect, d.hsv, d.speed);
+                let (effect, hsv, speed, fps) = (d.effect, d.hsv, d.speed, d.fps);
                 s.edit(|c| {
                     c.light.effect = effect;
                     c.light.hsv = hsv;
                     c.light.speed = speed;
+                    c.fps = fps;
                 });
             })
         });

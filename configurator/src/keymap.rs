@@ -147,11 +147,11 @@ pub fn name(c: &Config, id: u16) -> String {
         }
         0x7e10..=0x7e1f => {
             let i = (id - 0x7e10) as usize;
-            let s = c.texts[i].plain();
-            if s.is_empty() {
+            let t = &c.texts[i];
+            if t == &isycat::Text::EMPTY {
                 format!("Text {}", i + 1)
             } else {
-                s.chars().take(16).collect()
+                text_label(t, false)
             }
         }
         0x7e0a..=0x7e0d => format!("Tap/hold {}", id - 0x7e09),
@@ -339,25 +339,31 @@ pub fn stage(ui: Ui, width: f64) {
         let reactive = matches!(light.effect, 8 | 9);
         let stop_after_hit = reactive && !matches!(light.under, 2 | 3);
         let trigger = if reactive { e.hit } else { 0 };
-        compost_ui::launch((running, trigger, light.effect, light.under), async move {
-            if !running {
-                return;
-            }
-            let start = compost_ui::with_frame_time(|t| t).await;
-            let mut last = 0;
-            loop {
-                let elapsed =
-                    compost_ui::with_frame_time(|t| t.saturating_duration_since(start).as_millis())
-                        .await;
-                if elapsed - last >= 40 {
-                    frame.set(elapsed as u32);
-                    last = elapsed;
+        let rate = u128::from(e.config.fps.min(25));
+        compost_ui::launch(
+            (running, trigger, light.effect, light.under, rate),
+            async move {
+                if !running {
+                    return;
                 }
-                if stop_after_hit && elapsed >= 1050 {
-                    break;
+                let start = compost_ui::with_frame_time(|t| t).await;
+                let mut last = 0;
+                loop {
+                    let elapsed = compost_ui::with_frame_time(|t| {
+                        t.saturating_duration_since(start).as_millis()
+                    })
+                    .await;
+                    let tick = elapsed * rate / 1000;
+                    if tick != last {
+                        frame.set(elapsed as u32);
+                        last = tick;
+                    }
+                    if stop_after_hit && elapsed >= 1050 {
+                        break;
+                    }
                 }
-            }
-        });
+            },
+        );
         wrap(move || {
             let e = ui.get();
             for (i, info) in e.config.map.layers.iter().enumerate() {
@@ -533,13 +539,101 @@ const GROUPS: &[(&str, &[(u16, u16)])] = &[
         ],
     ),
 ];
+pub fn text_label(t: &isycat::Text, both: bool) -> String {
+    let preview = |v: &str| {
+        let mut label: String = v
+            .chars()
+            .take(16)
+            .map(|c| match c {
+                '\t' => '⇥',
+                '\n' => '↵',
+                '\r' => '␍',
+                ' ' if v.trim().is_empty() => '␣',
+                _ => c,
+            })
+            .collect();
+        if v.chars().nth(16).is_some() {
+            label.push('…');
+        }
+        label
+    };
+    let plain = preview(t.plain());
+    if !t.shift().is_empty() && (both || plain.is_empty()) {
+        format!("{plain}  ⇧ {}", preview(t.shift()))
+            .trim_start()
+            .to_owned()
+    } else {
+        plain
+    }
+}
+fn matches_query(c: &Config, id: u16, cat: &str, label: &str, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let alias = match id {
+        1 => "transparent fall through",
+        40 => "return",
+        41 => "escape",
+        42 => "backspace",
+        44 => "spacebar",
+        57 => "caps lock",
+        70 => "print screen",
+        71 => "scroll lock",
+        73 => "insert",
+        75 => "page up",
+        76 => "delete",
+        78 => "page down",
+        79 => "arrow right",
+        80 => "arrow left",
+        81 => "arrow down",
+        82 => "arrow up",
+        83 => "num lock",
+        88 => "numpad enter",
+        169 => "volume up",
+        170 => "volume down",
+        171 => "next track",
+        172 => "previous track",
+        174 => "play pause",
+        224 => "left control",
+        225 => "left shift",
+        226 => "left alt",
+        227 => "left windows command gui",
+        228 => "right control",
+        229 => "right shift",
+        230 => "altgr",
+        231 => "right windows command gui",
+        0x7821..=0x7822 => "effect",
+        0x7825..=0x7826 => "saturation",
+        0x7827..=0x7828 => "brightness",
+        0x7829..=0x782a => "speed",
+        0x7e10..=0x7e1f => {
+            let t = &c.texts[(id - 0x7e10) as usize];
+            if t.plain().to_lowercase().contains(q) || t.shift().to_lowercase().contains(q) {
+                return true;
+            }
+            "type text"
+        }
+        _ => "",
+    };
+    format!("{cat} {label} 0x{id:04x} {alias}")
+        .to_lowercase()
+        .contains(q)
+}
+#[test]
+fn picker_finds_full_shift_text_and_aliases() {
+    let mut c = Config::default();
+    c.texts[5] = isycat::Text::new("", "This is a very long text ÅÄÖ").unwrap();
+    assert!(matches_query(&c, 0x7e15, "Text", "", "åäö"));
+    assert!(matches_query(&c, 80, "Navigation", "←", "left"));
+    assert!(name(&c, 0x7e15).starts_with('⇧'));
+}
 fn picker(ui: Ui, width: f64) {
     card(width, PANEL, move || {
         let e = ui.get();
         heading("Key picker", false);
         compost_ui::key(e.epoch, || {
             field(
-                "Search by name or hexadecimal code",
+                "Search names, text or hexadecimal codes",
                 e.query.clone(),
                 move |s| ui.with_mut(|e| e.query = s),
             )
@@ -556,7 +650,12 @@ fn picker(ui: Ui, width: f64) {
                 });
             }
         });
-        if e.target != Target::Mask {
+        if e.target == Target::Key && GROUPS[e.category].0 == "Text" && e.query.trim().is_empty() {
+            note(
+                "Select a text to assign it. ⇧ shows what the key types with Shift.",
+                MUTED,
+            );
+        } else if e.target != Target::Mask {
             wrap(move || {
                 title("Combine with", 13., MUTED);
                 for (i, m) in ["Ctrl", "Shift", "Alt", "Win", "Right side"]
@@ -582,18 +681,27 @@ fn picker(ui: Ui, width: f64) {
                         let label = match id {
                             0x5221..=0x5224 => format!("Hold {}", name(&e.config, id)),
                             0xe6 => "Right Alt".into(),
-                            0x7e10..=0x7e1f
-                                if e.config.texts[(id - 0x7e10) as usize].plain().is_empty() =>
-                            {
-                                format!("+ Text {}", id - 0x7e0f)
+                            0x7e10..=0x7e1f => {
+                                let index = (id - 0x7e10) as usize;
+                                let t = &e.config.texts[index];
+                                if t == &isycat::Text::EMPTY {
+                                    if q.is_empty()
+                                        && e.config.texts[..index].contains(&isycat::Text::EMPTY)
+                                    {
+                                        continue;
+                                    }
+                                    if q.is_empty() {
+                                        "+ New text".into()
+                                    } else {
+                                        format!("+ Text {}", index + 1)
+                                    }
+                                } else {
+                                    text_label(t, true)
+                                }
                             }
                             _ => name(&e.config, id),
                         };
-                        if !q.is_empty()
-                            && !format!("{cat} {label} 0x{id:04x}")
-                                .to_lowercase()
-                                .contains(&q)
-                        {
+                        if !matches_query(&e.config, id, cat, &label, &q) {
                             continue;
                         }
                         let code = if (1..=255).contains(&id) && e.mods & 15 != 0 {
@@ -712,7 +820,11 @@ fn detail(ui: Ui, width: f64) {
                     s.navigate(Page::Typing);
                     if (0x7e10..=0x7e1f).contains(&code) {
                         s.load_text(usize::from(code - 0x7e10))
-                    } else if let Some(i) = s.config.texts.iter().position(|t| t.plain().is_empty())
+                    } else if let Some(i) = s
+                        .config
+                        .texts
+                        .iter()
+                        .position(|t| t == &isycat::Text::EMPTY)
                     {
                         s.load_text(i)
                     }
