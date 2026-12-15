@@ -1,0 +1,274 @@
+//! Offline Drop SAM-BA transcript checker. No port, applet, jump, erase,
+//! program or arbitrary-address interface. A transcript cannot prove that
+//! a physical keyboard can enter recovery, even when every check passes.
+//!
+//! Protocol references: Massdrop/mdloader mdloader_common.{c,h} (device
+//! table and commands), mdloader_win32.c (normal-mode response, version,
+//! little-endian reads and 500-byte limit), SAM D5x/E5x data sheet §25.8.
+use crate::{
+    Image,
+    drop_ctrl_v1::{APPLICATION, SRAM, check_binary, check_reservation},
+};
+use alloc::{format, string::String, vec::Vec};
+
+const PAGE: usize = 512;
+const BLOCK: usize = 8192;
+const MAX_REPLY: usize = 500;
+const DEVICE: u32 = 0x6006_0006;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loader {
+    June2018,
+    September2018,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Image,
+    Recovery,
+    Protocol,
+    Timeout,
+    Chip,
+    Version,
+    Geometry,
+    Protection,
+    Busy,
+    Locked,
+    Mismatch(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub device_id: u32,
+    pub loader: Loader,
+    pub see_blocks_per_sector: u8,
+    pub backup_bytes: usize,
+    pub erase_blocks: usize,
+    pub program_pages: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Normal,
+    Chip,
+    Version,
+    Parameters,
+    Status,
+    Eeprom,
+    Locks,
+    Compare(usize),
+    Done,
+    Failed(Error),
+}
+
+/// One fixed transcript. Both the proposed application and the original
+/// recovery file remain borrowed and immutable throughout the comparison.
+pub struct Probe<'a> {
+    step: Step,
+    candidate: &'a [u8],
+    recovery: &'a [u8],
+    reply: Vec<u8>,
+    device_id: u32,
+    loader: Option<Loader>,
+    sblk: u8,
+}
+
+impl<'a> Probe<'a> {
+    pub fn new(candidate: &'a Image, recovery: &'a [u8]) -> Result<Self, Error> {
+        let vectors = check_binary(&candidate.bytes).map_err(|_| Error::Image)?;
+        if candidate.address != APPLICATION.start
+            || candidate.vectors != vectors
+            || vectors.stack != SRAM.end - 8
+        {
+            return Err(Error::Image);
+        }
+        check_binary(recovery).map_err(|_| Error::Recovery)?;
+        Ok(Self {
+            step: Step::Normal,
+            candidate: &candidate.bytes,
+            recovery,
+            reply: Vec::new(),
+            device_id: 0,
+            loader: None,
+            sblk: 0,
+        })
+    }
+
+    fn erase_len(&self) -> usize {
+        self.candidate.len().next_multiple_of(BLOCK)
+    }
+    fn compare_len(&self) -> usize {
+        self.recovery.len().max(self.erase_len())
+    }
+    fn chunk(&self, offset: usize) -> usize {
+        MAX_REPLY.min(self.compare_len() - offset)
+    }
+
+    /// Expected request in a captured transcript. Only fixed register reads
+    /// and application-range comparisons are expressible after negotiation.
+    pub fn request(&self) -> Option<String> {
+        Some(match self.step {
+            Step::Normal => "N#".into(),
+            Step::Chip => "w41002018,#".into(),
+            Step::Version => "V#".into(),
+            Step::Parameters => "w41004008,#".into(),
+            Step::Status => "h41004012,#".into(),
+            Step::Eeprom => "w4100402c,#".into(),
+            Step::Locks => "w41004018,#".into(),
+            Step::Compare(offset) => format!(
+                "R{:08x},{:08x}#",
+                APPLICATION.start + offset as u32,
+                self.chunk(offset)
+            ),
+            Step::Done | Step::Failed(_) => return None,
+        })
+    }
+
+    /// Append a response fragment. Set end on the last fragment for this
+    /// command. Any short, surplus, or unexpected reply ends the transcript.
+    pub fn receive(&mut self, bytes: &[u8], end: bool) -> Result<(), Error> {
+        let limit = match self.step {
+            Step::Normal | Step::Status => 2,
+            Step::Version => 127,
+            Step::Compare(offset) => self.chunk(offset),
+            Step::Done => return self.fail(Error::Protocol),
+            Step::Failed(e) => return Err(e),
+            _ => 4,
+        };
+        if bytes.len() > limit - self.reply.len() {
+            return self.fail(Error::Protocol);
+        }
+        self.reply.extend_from_slice(bytes);
+        if !end {
+            return Ok(());
+        }
+        if self.step != Step::Version && self.reply.len() != limit {
+            return self.fail(Error::Protocol);
+        }
+        match self.advance() {
+            Ok(step) => {
+                self.step = step;
+                self.reply.clear();
+                Ok(())
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn fail(&mut self, e: Error) -> Result<(), Error> {
+        self.step = Step::Failed(e);
+        self.reply.clear();
+        Err(e)
+    }
+
+    pub fn timeout(&mut self) -> Result<(), Error> {
+        match self.step {
+            Step::Done => Ok(()),
+            Step::Failed(e) => Err(e),
+            _ => self.fail(Error::Timeout),
+        }
+    }
+
+    fn advance(&mut self) -> Result<Step, Error> {
+        let bytes = self.reply.as_slice();
+        let word = || u32::from_le_bytes(bytes.try_into().unwrap());
+        Ok(match self.step {
+            Step::Normal => {
+                // mdloader reads 0x0d0a into a little-endian integer.
+                if bytes != b"\n\r" {
+                    return Err(Error::Protocol);
+                }
+                Step::Chip
+            }
+            Step::Chip => {
+                self.device_id = word();
+                if self.device_id & 0xffff_f0ff != DEVICE {
+                    return Err(Error::Chip);
+                }
+                Step::Version
+            }
+            Step::Version => {
+                let version = bytes
+                    .strip_suffix(b"\n\r")
+                    .or_else(|| bytes.strip_suffix(b"\r\n"))
+                    .unwrap_or(bytes);
+                self.loader = Some(match version {
+                    b"v2.18Jun 22 2018 17:28:08" => Loader::June2018,
+                    b"v2.18Sep  4 2018 16:48:28" => Loader::September2018,
+                    _ => return Err(Error::Version),
+                });
+                Step::Parameters
+            }
+            Step::Parameters => {
+                // PARAM.SEE, PSZ=6 (512 B), NVMP=512 (256 KiB).
+                if word() != 0x8006_0200 {
+                    return Err(Error::Geometry);
+                }
+                Step::Status
+            }
+            Step::Status => {
+                let status = u16::from_le_bytes(bytes.try_into().unwrap());
+                // BOOTPROT=13 (16 KiB), protection active, BANKA first.
+                if status & 0x0f30 != 0x0d10 {
+                    return Err(Error::Protection);
+                }
+                if status & 0x0f != 1 {
+                    return Err(Error::Busy);
+                }
+                Step::Eeprom
+            }
+            Step::Eeprom => {
+                let status = word();
+                if status & 6 != 0 {
+                    return Err(Error::Busy);
+                }
+                self.sblk = ((status >> 8) & 15) as u8;
+                let psz = (status >> 16) & 7;
+                if self.sblk > 1 && psz < 4 {
+                    return Err(Error::Geometry);
+                }
+                check_reservation(self.compare_len(), self.sblk).map_err(|_| Error::Geometry)?;
+                Step::Locks
+            }
+            Step::Locks => {
+                // One RUNLOCK bit per 8 KiB region on the J18A.
+                let first = APPLICATION.start as usize / BLOCK;
+                let mask = ((1u32 << (self.erase_len() / BLOCK)) - 1) << first;
+                if word() & mask != mask {
+                    return Err(Error::Locked);
+                }
+                Step::Compare(0)
+            }
+            Step::Compare(offset) => {
+                // Unbacked bytes touched by the final erase block must be blank.
+                for (i, &byte) in bytes.iter().enumerate() {
+                    if byte != self.recovery.get(offset + i).copied().unwrap_or(0xff) {
+                        return Err(Error::Mismatch(APPLICATION.start + (offset + i) as u32));
+                    }
+                }
+                let next = offset + bytes.len();
+                if next == self.compare_len() {
+                    Step::Done
+                } else {
+                    Step::Compare(next)
+                }
+            }
+            Step::Done | Step::Failed(_) => return Err(Error::Protocol),
+        })
+    }
+
+    /// Offline estimate only. No command to change flash exists in this crate.
+    pub fn preview(&self) -> Option<Preview> {
+        if self.step != Step::Done {
+            return None;
+        }
+        Some(Preview {
+            device_id: self.device_id,
+            loader: self.loader?,
+            see_blocks_per_sector: self.sblk,
+            backup_bytes: self.recovery.len(),
+            erase_blocks: self.erase_len() / BLOCK,
+            program_pages: self.candidate.len().div_ceil(PAGE),
+        })
+    }
+}

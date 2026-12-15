@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 pub mod drop_ctrl_v1;
+pub mod samba;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Image {
