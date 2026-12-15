@@ -15,6 +15,20 @@ use samd51j18a::{
 };
 include!(concat!(env!("OUT_DIR"), "/hardware.rs"));
 
+/// The HAL leaves suspend handling to the application. Observe the same
+/// live bus state as the CTRL firmware without clearing pending interrupts.
+pub fn usb_active() -> bool {
+    // SAFETY: called after USB initialization, read-only status register.
+    unsafe {
+        (*pac::Usb::ptr())
+            .device()
+            .fsmstatus()
+            .read()
+            .fsmstate()
+            .is_on()
+    }
+}
+
 pub struct Delay;
 impl DelayNs for Delay {
     fn delay_ns(&mut self, ns: u32) {

@@ -128,6 +128,13 @@ pub struct Engine<const N: usize> {
     last: Report,
 }
 impl<const N: usize> Engine<N> {
+    /// Keep tracking held switches while the host sleeps, but never finish
+    /// a delayed tap against a host that did not see its beginning.
+    pub fn discard_taps(&mut self) {
+        self.dance = None;
+        self.altgr_tap = None;
+    }
+
     pub fn new(settings: Settings) -> Self {
         Self {
             held: [Held::default(); N],

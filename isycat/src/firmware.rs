@@ -59,6 +59,7 @@ fn main() -> ! {
     let mut now = 0u32;
     let mut use_nkro = config.nkro;
     let mut configured = false;
+    let mut online = false;
     let mut power = isycat::board::power::Power::new();
     let mut last_cc = 0u32;
     let mut debug = false;
@@ -73,75 +74,85 @@ fn main() -> ! {
         now = now.wrapping_add(elapsed);
         cycles = cycles.wrapping_add(elapsed * 120000);
         device.poll(&mut [&mut keyboard, &mut raw, &mut consumer, &mut nkro]);
-        if device.state() == UsbDeviceState::Configured {
+        let active = device.state() == UsbDeviceState::Configured && hardware::usb_active();
+        if active {
             if !configured {
                 configured = true;
                 last = Report::default();
+                use_nkro = config.nkro && !keyboard.boot_protocol();
+            }
+            if !online {
                 // Do not replay old keystrokes to a newly configured host.
                 queue[0] = Event::Hid(engine.report());
                 head = 0;
                 len = 1;
-                use_nkro = config.nkro && !keyboard.boot_protocol();
             }
         } else if configured && device.state() != UsbDeviceState::Suspend {
-            configured = false;
+            if device.state() != UsbDeviceState::Configured {
+                configured = false;
+                locks = 0;
+            }
+        }
+        if online && !active {
             session = Session::default();
-            locks = 0;
             typing = isycat::typing::Typing::new(config.timing);
             player = Default::default();
             resume = None;
             toggle_num = false;
         }
-        raw.service(|p| {
-            let status = Status {
-                uptime: now,
-                matrix: previous,
-                locks,
-                millivolts: power.millivolts(config.vbus_at_5v),
-                adc: power.adc().unwrap_or(0),
-                flags: power.extra() as u8
-                    | (u8::from(power.current() < isycat::board::CURRENT_LIMIT) << 1)
-                    | (u8::from(!power.enabled()) << 2)
-                    | (u8::from(debug) << 3)
-                    | (u8::from(!writable) << 4)
-                    | (u8::from(save_failed) << 5)
-                    | (u8::from(dirty.is_some()) << 6),
-                game: game.active,
-            };
-            if session.request(&mut config, p, status, |data| {
-                save_failed =
-                    !writable || !isycat::persistence::save(data, |b| hw.storage.save(b).is_ok());
-                !save_failed
-            }) {
-                match p[..3] {
-                    [0xd5, ..] => {
-                        game.active = config.game.active;
-                        dirty = None;
-                    }
-                    [7, 0, 16] => paint_at = now,
-                    [7, 0, 60] => {
-                        if config.game.active != game.active {
-                            toggle_num = game.toggle(&mut typing);
+        online = active;
+        if online {
+            raw.service(|p| {
+                let status = Status {
+                    uptime: now,
+                    matrix: previous,
+                    locks,
+                    millivolts: power.millivolts(config.vbus_at_5v),
+                    adc: power.adc().unwrap_or(0),
+                    flags: power.extra() as u8
+                        | (u8::from(power.current() < isycat::board::CURRENT_LIMIT) << 1)
+                        | (u8::from(!power.enabled()) << 2)
+                        | (u8::from(debug) << 3)
+                        | (u8::from(!writable) << 4)
+                        | (u8::from(save_failed) << 5)
+                        | (u8::from(dirty.is_some()) << 6),
+                    game: game.active,
+                };
+                if session.request(&mut config, p, status, |data| {
+                    save_failed = !writable
+                        || !isycat::persistence::save(data, |b| hw.storage.save(b).is_ok());
+                    !save_failed
+                }) {
+                    match p[..3] {
+                        [0xd5, ..] => {
+                            game.active = config.game.active;
+                            dirty = None;
                         }
+                        [7, 0, 16] => paint_at = now,
+                        [7, 0, 60] => {
+                            if config.game.active != game.active {
+                                toggle_num = game.toggle(&mut typing);
+                            }
+                        }
+                        [7, 0, 20] => dirty = Some(now),
+                        [7, ..] => {}
+                        _ => dirty = Some(now),
                     }
-                    [7, 0, 20] => dirty = Some(now),
-                    [7, ..] => {}
-                    _ => dirty = Some(now),
+                    engine.settings = config.settings;
+                    typing.timing = config.timing;
+                    let active = game.active;
+                    game = config.game;
+                    game.active = active;
+                    hw.leds.paint = config.paint;
+                    hw.leds.fps = config.fps;
                 }
-                engine.settings = config.settings;
-                typing.timing = config.timing;
-                let active = game.active;
-                game = config.game;
-                game.active = active;
-                hw.leds.paint = config.paint;
-                hw.leds.fps = config.fps;
+            });
+            if last == Report::default() && len == 0 && !typing.busy() && resume.is_none() {
+                use_nkro = config.nkro && !keyboard.boot_protocol()
             }
-        });
-        if last == Report::default() && len == 0 && !typing.busy() && resume.is_none() {
-            use_nkro = config.nkro && !keyboard.boot_protocol()
-        }
-        if let Some(bits) = keyboard.lights.take().or(nkro.lights.take()) {
-            locks = bits
+            if let Some(bits) = keyboard.lights.take().or(nkro.lights.take()) {
+                locks = bits
+            }
         }
         game.sync(&mut engine, &typing, locks, now);
         {
@@ -169,7 +180,7 @@ fn main() -> ! {
                 for led in &isycat::LEDS[..87] {
                     let k = led.key.unwrap();
                     if (rows[k / 8] & !previous[k / 8]) & (1 << (k % 8)) != 0 {
-                        if config.paint_mode {
+                        if online && config.paint_mode {
                             painted[k / 8] |= 1 << (k % 8);
                             config.paint_slots[k] = config.brush;
                             config.paint[k] = config
@@ -195,6 +206,7 @@ fn main() -> ! {
             }
             let mods = engine.report().mods;
             engine.scan_micros(&config.map, &rows, COLS, now, micros, |event| match event {
+                _ if !online => {}
                 event @ (Event::Hid(_)
                 | Event::Text(..)
                 | Event::TapDelay
@@ -231,111 +243,116 @@ fn main() -> ! {
                 _ => {}
             });
         }
-        if use_nkro && keyboard.boot_protocol() {
-            // BIOS and pre-boot hosts read only the boot keyboard interface.
-            if nkro.report(now, &[0; 29]) {
-                use_nkro = false;
-                last.keys.fill(0);
-                last.mods = 0;
-                if len == 0 && !typing.busy() {
-                    queue[head] = Event::Hid(engine.report());
-                    len = 1;
-                }
-            }
-        }
-        let before = last;
-        let mut send = |r: Report| {
-            if r.consumer != last.consumer && consumer.report(now, &r.consumer.to_le_bytes()) {
-                last.consumer = r.consumer
-            }
-            if last.keys != r.keys || last.mods != r.mods {
-                let sent = if use_nkro {
-                    let mut bytes = [0; 29];
-                    bytes[0] = r.mods;
-                    bytes[1..].copy_from_slice(&r.keys);
-                    nkro.report(now, &bytes)
-                } else {
-                    keyboard.report(now, &r.boot())
-                };
-                if sent {
-                    last.mods = r.mods;
-                    last.keys = r.keys
-                }
-            }
-            last == r
-        };
-        if player.busy() {
-            player.poll(now, config.timing.key_ms, &mut send);
-        } else if let Some(report) = resume {
-            if send(report) {
-                resume = None;
-            }
-        } else if typing.busy() || len == 0 {
-            typing.poll(now, locks, engine.report(), &mut send);
-        }
-        if !typing.busy() && resume.is_none() && len > 0 {
-            let done = match queue[head] {
-                Event::Action(code @ 0x7700..=0x7707) => {
-                    if send(Report::default()) {
-                        resume = Some(before);
-                        player.start(&config.macros, usize::from(code - 0x7700));
-                        true
-                    } else {
-                        false
+        if !online {
+            engine.discard_taps();
+            len = 0;
+        } else {
+            if use_nkro && keyboard.boot_protocol() {
+                // BIOS and pre-boot hosts read only the boot keyboard interface.
+                if nkro.report(now, &[0; 29]) {
+                    use_nkro = false;
+                    last.keys.fill(0);
+                    last.mods = 0;
+                    if len == 0 && !typing.busy() {
+                        queue[head] = Event::Hid(engine.report());
+                        len = 1;
                     }
                 }
-                Event::Text(slot, shift) => {
-                    let t = &config.texts[slot];
-                    let text = if shift && !t.shift().is_empty() {
-                        t.shift()
+            }
+            let before = last;
+            let mut send = |r: Report| {
+                if r.consumer != last.consumer && consumer.report(now, &r.consumer.to_le_bytes()) {
+                    last.consumer = r.consumer
+                }
+                if last.keys != r.keys || last.mods != r.mods {
+                    let sent = if use_nkro {
+                        let mut bytes = [0; 29];
+                        bytes[0] = r.mods;
+                        bytes[1..].copy_from_slice(&r.keys);
+                        nkro.report(now, &bytes)
                     } else {
-                        t.plain()
+                        keyboard.report(now, &r.boot())
                     };
-                    if text.is_empty() {
-                        true
-                    } else if send(Report::default()) {
-                        typing.start_after_release(text);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Event::Hid(r) => {
-                    let sent = send(r);
                     if sent {
-                        last_write = now;
+                        last.mods = r.mods;
+                        last.keys = r.keys
                     }
-                    sent
                 }
-                Event::TapDelay => now.wrapping_sub(last_write) >= config.timing.key_ms,
-                _ => true,
+                last == r
             };
-            if done {
-                head = (head + 1) % queue.len();
-                len -= 1
+            if player.busy() {
+                player.poll(now, config.timing.key_ms, &mut send);
+            } else if let Some(report) = resume {
+                if send(report) {
+                    resume = None;
+                }
+            } else if typing.busy() || len == 0 {
+                typing.poll(now, locks, engine.report(), &mut send);
             }
-        }
-        if configured {
-            if use_nkro {
-                nkro.repeat_if_due(now);
-            } else {
-                keyboard.repeat_if_due(now);
+            if !typing.busy() && resume.is_none() && len > 0 {
+                let done = match queue[head] {
+                    Event::Action(code @ 0x7700..=0x7707) => {
+                        if send(Report::default()) {
+                            resume = Some(before);
+                            player.start(&config.macros, usize::from(code - 0x7700));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Event::Text(slot, shift) => {
+                        let t = &config.texts[slot];
+                        let text = if shift && !t.shift().is_empty() {
+                            t.shift()
+                        } else {
+                            t.plain()
+                        };
+                        if text.is_empty() {
+                            true
+                        } else if send(Report::default()) {
+                            typing.start_after_release(text);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Event::Hid(r) => {
+                        let sent = send(r);
+                        if sent {
+                            last_write = now;
+                        }
+                        sent
+                    }
+                    Event::TapDelay => now.wrapping_sub(last_write) >= config.timing.key_ms,
+                    _ => true,
+                };
+                if done {
+                    head = (head + 1) % queue.len();
+                    len -= 1
+                }
             }
-            consumer.repeat_if_due(now);
-        }
-        if toggle_num
-            && len == 0
-            && !typing.busy()
-            && resume.is_none()
-            && engine.report() == Report::default()
-        {
-            let mut r = Report::default();
-            r.add(0x53);
-            queue[head] = Event::Hid(r);
-            queue[(head + 1) % queue.len()] = Event::TapDelay;
-            queue[(head + 2) % queue.len()] = Event::Hid(Report::default());
-            len = 3;
-            toggle_num = false;
+            if configured {
+                if use_nkro {
+                    nkro.repeat_if_due(now);
+                } else {
+                    keyboard.repeat_if_due(now);
+                }
+                consumer.repeat_if_due(now);
+            }
+            if toggle_num
+                && len == 0
+                && !typing.busy()
+                && resume.is_none()
+                && engine.report() == Report::default()
+            {
+                let mut r = Report::default();
+                r.add(0x53);
+                queue[head] = Event::Hid(r);
+                queue[(head + 1) % queue.len()] = Event::TapDelay;
+                queue[(head + 2) % queue.len()] = Event::Hid(Report::default());
+                len = 3;
+                toggle_num = false;
+            }
         }
         if now.wrapping_sub(last_power) > 5 {
             last_power = now;
@@ -348,7 +365,7 @@ fn main() -> ! {
             let sample = hardware::sample(&hw.adc, if hw.port_one { 13 } else { 14 });
             power.port(sample, config.extra_port);
         }
-        if device.state() != UsbDeviceState::Configured {
+        if !online {
             active_since = None;
             awake = false;
         } else if !awake {
