@@ -1,6 +1,8 @@
 //! Offline Cortex-M image comparison. No device I/O.
 mod elf;
 mod peripherals;
+mod storage;
+mod transfer;
 mod usb;
 use std::{env, ffi::OsStr, fs};
 use unicorn_engine::{
@@ -50,6 +52,7 @@ struct Machine {
     hub: Vec<u8>,
     dma: peripherals::Dma,
     usb: usb::Host,
+    nvm: storage::Nvm,
 }
 impl Machine {
     fn new(qmk: bool) -> Self {
@@ -92,9 +95,22 @@ fn main() {
     let path = env::args_os()
         .nth(1)
         .expect("path to an ARM ELF or v12 .bin");
-    let first = run(&path);
+    if env::var_os("CTRL_STORAGE").is_some() {
+        assert!(
+            env::args_os().nth(2).is_none(),
+            "settings mode takes one ARM ELF"
+        );
+        let mut bytes = vec![];
+        run(&path, &mut bytes);
+        let saved = bytes.clone();
+        run(&path, &mut bytes);
+        assert_eq!(saved, bytes);
+        println!("A → B verified before and after cold reboot");
+        return;
+    }
+    let first = run(&path, &mut vec![]);
     if let Some(other) = env::args_os().nth(2) {
-        let second = run(&other);
+        let second = run(&other, &mut vec![]);
         let mut same = true;
         for i in 0..first.len().max(second.len()) {
             if first.get(i).map(|p| p.1) != second.get(i).map(|p| p.1) {
@@ -106,7 +122,7 @@ fn main() {
         println!("{} identical keyboard reports", first.len());
     }
 }
-fn run(path: &OsStr) -> Vec<(u64, Packet)> {
+fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     let file = fs::read(path).unwrap();
     let elf = file.starts_with(b"\x7fELF");
     let (image, ram_end) = if elf {
@@ -146,6 +162,18 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
         cpu.mem_map(base, len, rw).unwrap();
     }
     peripherals::reset(&mut cpu);
+    if !qmk {
+        let layout = env::var("CTRL_STORAGE");
+        storage::configure(&mut cpu, layout.as_deref().unwrap_or("shared"), persisted);
+        if layout.is_ok() {
+            cpu.get_data_mut().usb.transfer = Some(transfer::Transfer::new(
+                env::var_os("CTRL_VIA_SAVE").is_some(),
+                !persisted.is_empty(),
+            ));
+        }
+    } else {
+        assert!(env::var_os("CTRL_STORAGE").is_none());
+    }
     cpu.reg_write(Reg::SP, word(0)).unwrap();
     if qmk {
         // send_keyboard copies these eight bytes immediately before submission.
@@ -264,6 +292,22 @@ fn run(path: &OsStr) -> Vec<(u64, Packet)> {
         scans[scans.len() / 2],
         scans[scans.len() * 99 / 100]
     );
+    if m.usb.transfer.is_some() {
+        *persisted = storage::snapshot(&cpu, persisted.is_empty());
+        assert_eq!(
+            m.reports.len(),
+            2,
+            "unexpected keyboard reports {:?}",
+            m.reports
+        );
+        assert_eq!(
+            m.reports[0].1,
+            [0, 0, 5, 0, 0, 0, 0, 0],
+            "A should be remapped to B"
+        );
+        assert_eq!(m.reports[1].1, [0; 8]);
+        return m.reports.clone();
+    }
     let expected = if m.extended { 60 } else { 36 };
     if m.reports.len() != expected || env::var_os("CTRL_TRACE").is_some() {
         for (at, p) in &m.reports {
@@ -319,7 +363,7 @@ fn verify_text(m: &Machine) {
         .enumerate()
     {
         let seq = &reports[2 + 10 * i..12 + 10 * i];
-        for (pair, digit) in seq.chunks_exact(2).zip(digits) {
+        for (pair, digit) in seq.as_chunks::<2>().0.iter().zip(digits) {
             assert_eq!(pair[0].1, key(4, 0));
             assert_eq!(pair[1].1, key(4, digit));
         }
