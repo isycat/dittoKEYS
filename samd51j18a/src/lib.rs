@@ -1,6 +1,8 @@
 #![no_std]
 
 pub mod bootloader;
+#[cfg(any(test, target_os = "none"))]
+pub mod storage;
 
 pub const FLASH_BYTES: u32 = 256 * 1024;
 pub const RAM_START: u32 = 0x2000_0000;
