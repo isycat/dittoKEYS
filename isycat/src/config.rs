@@ -177,7 +177,7 @@ impl Config {
     }
     /// Persisted format and native snapshot share the same schema. The live game flag is separate.
     pub fn encode(&self) -> Option<[u8; SIZE]> {
-        if !(10..=90).contains(&self.fps)
+        if !(10..=100).contains(&self.fps)
             || self.text_bytes() > 480
             || self.macros.bytes().len() > self.macro_capacity()
         {
@@ -397,7 +397,7 @@ impl Config {
                         }
                         match r.byte()? {
                             0 => {}
-                            fps @ 10..=90 => c.fps = fps,
+                            fps @ 10..=100 => c.fps = fps,
                             _ => return None,
                         }
                         use keyboard_core::typing::Host;

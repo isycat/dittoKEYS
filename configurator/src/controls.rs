@@ -202,7 +202,7 @@ pub fn toggle(label: impl Into<String>, value: bool, set: impl Fn(bool) + Send +
         });
 }
 pub fn range(
-    label: &'static str,
+    label: impl Into<String>,
     value: u32,
     min: u32,
     max: u32,
@@ -211,20 +211,32 @@ pub fn range(
     set: impl Fn(u32, std::sync::Arc<()>) + Send + Sync + 'static,
 ) {
     let set = std::sync::Arc::new(set);
+    let label = label.into();
+    let above = label.chars().count() > 18;
+    if above {
+        note(label.clone(), INK);
+    }
     row()
         .modifier(Modifier::new().fill_max_width())
         .item_spacing(Dp(12.))
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .children(move || {
-            title(label, 14., INK);
+            if !above {
+                title(label.clone(), 14., INK);
+            }
             let set = set.clone();
             let gesture = remember(|| std::sync::Arc::new(()));
-            slider(value as f32)
+            slider(value.clamp(min, max) as f32)
                 .modifier(Modifier::new().weight(1.))
                 .value_range(min as f32..=max as f32)
                 .on_change(move |v: f32| {
                     set(
-                        ((v / step as f32).round() as u32 * step).clamp(min, max),
+                        if v >= max as f32 {
+                            max
+                        } else {
+                            (min + ((v - min as f32) / step as f32).round() as u32 * step)
+                                .clamp(min, max)
+                        },
                         gesture.get(),
                     )
                 })

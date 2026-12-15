@@ -236,8 +236,8 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
         // Version 1 profiles saved before the refresh slider used the board rate.
         if !d.source.is_some_and(|s| s["fps"].is_badvalue()) {
             d.value("fps", &mut c.fps)?;
-            if !(10..=90).contains(&c.fps) {
-                return Err("LED refresh must be 10 to 90 fps.".into());
+            if !(10..=100).contains(&c.fps) {
+                return Err("LED refresh must be 10 to 100 fps.".into());
             }
         }
         d.value("zone", &mut l.zone)?;
@@ -361,7 +361,7 @@ mod tests {
         assert!(import(&s.replace("host: windows", "host: unknown")).is_err());
         assert!(s.contains(&field));
         assert_eq!(import(&s.replace(&field, "")).unwrap().fps, c.fps);
-        for invalid in [0, 9, 91] {
+        for invalid in [0, 9, 101] {
             assert!(import(&s.replace(&field, &format!("fps: {invalid}"))).is_err());
         }
     }

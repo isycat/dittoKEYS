@@ -428,7 +428,7 @@ fn preview_snapshot() {
         ("dittoKEYS", 0., 0., "a: A"),
         ("altgr", 225., 116., "a: å"),
         ("fn", 288., 116., "u: USB port"),
-        ("behaviour", 57., 166., "Tap 1    Alt+F23"),
+        ("behaviour", 57., 166., "Tap/Hold 1: tap    Alt+F23"),
         ("typing", 57., 235., "Save text"),
         ("lighting", 57., 304., "Breathing"),
         ("game", 57., 373., "F1 replacement    Alt+F23"),
@@ -436,6 +436,9 @@ fn preview_snapshot() {
         ("macros", 57., 508., "Add delay"),
         ("ide", 57., 576., "Custom Rust"),
         ("narrow", 57., 100., "a: FX −"),
+        ("narrow-behaviour", 130., 129., "Navigation remaps"),
+        ("narrow-game", 385., 129., "Game mode"),
+        ("narrow-device", 475., 129., "Load YAML"),
     ] {
         if y > 0. {
             let p = PxPosition::from_f32_xy(x, y);
@@ -489,7 +492,7 @@ fn preview_snapshot() {
                 );
             }
         }
-        let (width, height) = if page == "narrow" {
+        let (width, height) = if page.starts_with("narrow") {
             (530, 840)
         } else {
             (width, height)

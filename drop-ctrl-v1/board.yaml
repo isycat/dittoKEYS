@@ -30,7 +30,7 @@ leds:
   chips: { a: 0x50, b: 0x5F }  # 7-bit addresses (0xA0 / 0xBE in 8-bit form)
   map: hardware_layout.yaml    # per-key + underglow LED wiring lives with the keys
   max_current: 165             # global current cap (0..255); power.rs lowers it on weak USB ports
-  fps: 90
+  fps: 100
 
 # Hardware the core doesn't drive itself. board!() builds these and hands
 # them to our Rust code (src/power.rs) as `Extras`.
