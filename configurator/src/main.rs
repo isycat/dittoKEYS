@@ -3,6 +3,7 @@ mod bundle;
 mod connection;
 mod controls;
 mod descriptor;
+mod device;
 mod editor;
 mod files;
 mod keymap;
@@ -124,205 +125,19 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
     }
 }
 
-fn header(ui: Ui, width: f64) {
-    let e = ui.get();
-    if e.page == Page::Layout {
-        return files::layout::header(ui);
-    }
-    let known = e.device.is_some();
-    let wide = width >= 900.;
-    flow_row()
-        .modifier(Modifier::new().fill_max_width())
-        .item_spacing(Dp(10.))
-        .line_spacing(Dp(5.))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || {
-            surface()
-                .shape(rounded(15.))
-                .style(fill(ACCENT_BG))
-                .modifier(size(46., 46.))
-                .content_alignment(Alignment::Center)
-                .child(|| symbol(round::KEYBOARD_SVG, ACCENT, 26.));
-            column()
-                .modifier(Modifier::new().width(Dp(if wide { 176. } else { 148. })))
-                .children(move || {
-                    title(
-                        ui.with(|s| {
-                            s.device
-                                .as_ref()
-                                .map_or_else(|| isycat::NAME.to_string(), |d| d.name.clone())
-                        }),
-                        20.,
-                        INK,
-                    );
-                    title(
-                        if e.connected {
-                            "isycat  ·  Native HID"
-                        } else if known {
-                            "isycat  ·  Disconnected"
-                        } else {
-                            "isycat  ·  Offline preview"
-                        },
-                        12.,
-                        TEAL,
-                    );
-                });
-            let names = [
-                "Num",
-                "Caps",
-                if e.locks & 4 != 0 {
-                    "Mic muted"
-                } else {
-                    "Scroll"
-                },
-            ];
-            for (index, label) in names.into_iter().enumerate() {
-                let active = e.locks & (1 << index) != 0;
-                badge(
-                    label,
-                    if active {
-                        if index == 2 { 0x5c1a24 } else { ACCENT_BG }
-                    } else {
-                        PANEL
-                    },
-                    if active { INK } else { MUTED },
-                );
-            }
-            let storage = if !e.connected {
-                None
-            } else if e.telemetry.save_failed {
-                Some("Save failed")
-            } else if e.telemetry.read_only {
-                Some("Read-only")
-            } else if e.telemetry.pending {
-                Some("Saving…")
-            } else {
-                None
-            };
-            if wide {
-                spacer().modifier(Modifier::new().width(Dp((width - 895.).max(0.))));
-                title(
-                    if e.busy {
-                        "Working…"
-                    } else if let Some(message) = storage {
-                        message
-                    } else if e.changed() {
-                        "Unsent edits"
-                    } else if e.connected {
-                        "In sync"
-                    } else {
-                        "Offline"
-                    },
-                    13.,
-                    if e.changed() || storage.is_some() {
-                        WARN
-                    } else {
-                        MUTED
-                    },
-                );
-            } else if let Some(message) = storage {
-                title(message, 13., WARN);
-            }
-            for undo in [true, false] {
-                let enabled = e.has(undo) && !e.busy;
-                icon_button(
-                    if undo {
-                        round::UNDO_SVG
-                    } else {
-                        round::REDO_SVG
-                    },
-                    if undo { "Undo" } else { "Redo" },
-                    enabled,
-                    move || ui.with_mut(|s| s.history(undo)),
-                );
-            }
-            button(
-                if e.connected || e.request_read {
-                    "Read"
-                } else {
-                    "Connect"
-                },
-                false,
-                !e.request_read && !e.busy,
-                move || transfer(ui, false, false),
-            );
-            button(
-                "Apply",
-                true,
-                e.connected && e.changed() && !e.busy && !e.request_read && !e.telemetry.read_only,
-                move || transfer(ui, true, false),
-            );
-            chip("Firmware", e.page == Page::Device, move || {
-                ui.with_mut(|s| s.navigate(Page::Device))
-            });
-        });
-}
-fn nav(ui: Ui, wide: bool) {
-    let active = ui.with(|s| s.page);
-    let items = move || {
-        for (page, name, asset) in [
-            (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
-            (Page::Behaviour, "Behaviours", round::TUNE_SVG),
-            (Page::Typing, "Typing", round::TEXT_FIELDS_SVG),
-            (Page::Lighting, "Lighting", round::PALETTE_SVG),
-            (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
-            (Page::Device, "Device", round::USB_SVG),
-            (Page::Macros, "Macros", round::REPEAT_SVG),
-            #[cfg(not(target_family = "wasm"))]
-            (Page::Ide, "Firmware IDE", round::CODE_SVG),
-            (Page::Layout, "Layout", round::GRID_VIEW_SVG),
-        ] {
-            let selected = active == page;
-            if wide {
-                surface()
-                    .modifier(size(93., 61.))
-                    .shape(rounded(18.))
-                    .style(fill(BG))
-                    .accessibility_label(name)
-                    .content_alignment(Alignment::Center)
-                    .on_click(move || ui.with_mut(|s| s.navigate(page)))
-                    .child(move || {
-                        column()
-                            .item_spacing(Dp(4.))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(move || {
-                                surface()
-                                    .modifier(size(58., 32.))
-                                    .shape(rounded(16.))
-                                    .style(fill(if selected { ACCENT_BG } else { BG }))
-                                    .content_alignment(Alignment::Center)
-                                    .child(move || {
-                                        symbol(asset, if selected { ACCENT } else { MUTED }, 22.)
-                                    });
-                                title(name, 12., if selected { INK } else { MUTED });
-                            });
-                    });
-            } else {
-                chip(name, selected, move || ui.with_mut(|s| s.navigate(page)))
-            }
-        }
-    };
-    if wide {
-        let nav_scroll = remember(ScrollableController::new);
-        column()
-            .modifier(Modifier::new().vertical_scroll(nav_scroll))
-            .item_spacing(Dp(7.))
-            .children(items);
-    } else {
-        flow_row()
-            .item_spacing(Dp(4.))
-            .line_spacing(Dp(5.))
-            .children(items);
-    }
-}
+mod shell;
+use shell::{header, nav};
 fn body(ui: Ui, width: f64) {
     let e = ui.get();
     let page = e.page;
     column()
         .modifier(Modifier::new().width(Dp(width)))
-        .item_spacing(Dp(14.))
+        .item_spacing(Dp(16.))
         .children(move || {
-            if matches!(page, Page::Keymap | Page::Lighting | Page::Game) {
+            if matches!(
+                page,
+                Page::Keymap | Page::Lighting | Page::Game | Page::Behaviour | Page::Typing
+            ) {
                 keymap::stage(ui, width);
             }
             compost_ui::key(page as usize, || match page {
@@ -359,19 +174,12 @@ fn app() {
                             .map(|x| Dp::from(x).0)
                             .unwrap_or(1100.)
                             .min(1560.);
-                        let margin = if width >= 760. { 18. } else { 8. };
-                        let area = width - 2. * margin;
-                        let wide = area >= 965.;
+                        let margin = (width * 0.015).max(16.);
+                        let wide = width >= 900.;
                         column()
-                            .modifier(
-                                Modifier::new()
-                                    .width(Dp(width))
-                                    .fill_max_height()
-                                    .padding_all(Dp(margin)),
-                            )
-                            .item_spacing(Dp(14.))
+                            .modifier(Modifier::new().width(Dp(width)).fill_max_height())
                             .children(move || {
-                                header(ui, area);
+                                header(ui, width);
                                 let e = ui.get();
                                 if e.page != Page::Layout && !e.status.is_empty() {
                                     note(e.status.clone(), if e.busy { TEAL } else { WARN });
@@ -394,12 +202,14 @@ fn app() {
                                 }
                                 row()
                                     .modifier(Modifier::new().weight(1.).fill_max_width())
-                                    .item_spacing(Dp(10.))
                                     .children(move || {
                                         if wide {
                                             nav(ui, true)
+                                        } else {
+                                            spacer().modifier(size(margin, 1.));
                                         }
-                                        let space = area - if wide { 103. } else { 0. } - 12.;
+                                        let space =
+                                            width - margin - if wide { 96. } else { margin };
                                         let scroll =
                                             compost_ui::key(ui.with(|s| s.page as usize), || {
                                                 remember(ScrollableController::new)
@@ -421,6 +231,7 @@ fn app() {
                                                     },
                                                 );
                                             });
+                                        spacer().modifier(size(margin, 1.));
                                     });
                             });
                     })
@@ -528,28 +339,58 @@ fn preview_snapshot() {
         .unwrap();
     use compost_ui::{MOUSE_POINTER_ID, PressKeyEventType, PxPosition};
     renderer.render_frames(3);
-    for (page, x, y, expected) in [
-        ("dittoKEYS", 0., 0., "a: A"),
-        ("altgr", 225., 116., "a: å"),
-        ("fn", 288., 116., "u: USB port"),
-        ("custom-usb", 602., 304., "USB Port"),
-        ("custom-game", 492., 362., "Toggle game mode"),
-        ("behaviour", 57., 166., "Tap/Hold 1: tap    Alt+F23"),
-        ("typing", 57., 235., "Save text"),
-        ("lighting", 57., 304., "Breathing"),
-        ("game", 57., 373., "F1 replacement    Alt+F23"),
-        ("device", 57., 442., "Load YAML"),
-        ("macros", 57., 508., "Add delay"),
-        ("ide", 57., 576., "Custom Rust"),
-        ("layout", 57., 644., "Open hardware layout"),
-        ("narrow", 57., 100., "a: FX −"),
-        ("narrow-behaviour", 130., 129., "Navigation remaps"),
-        ("narrow-game", 385., 129., "Game mode"),
-        ("narrow-device", 475., 129., "Load YAML"),
-        ("narrow-layout", 225., 166., "Open hardware layout"),
+    macro_rules! center {
+        ($name:expr) => {{
+            let name = $name;
+            let mut point = None;
+            for _ in 0..5 {
+                let b = renderer
+                    .inspect_components()
+                    .matching_label(name)
+                    .filter_map(|n| n.bounds())
+                    .min_by(|a, b| a.y.total_cmp(&b.y))
+                    .unwrap_or_else(|| panic!("missing control {name}"));
+                let x = b.x + b.width / 2.;
+                let y = b.y + b.height / 2.;
+                if (0.0..width as f32).contains(&x) && (0.0..height as f32).contains(&y) {
+                    point = Some(PxPosition::from_f32_xy(x, y));
+                    break;
+                }
+                let pos = PxPosition::from_f32_xy(112., 520.);
+                renderer.pointer_move(MOUSE_POINTER_ID, pos);
+                renderer.pointer_scroll(
+                    MOUSE_POINTER_ID,
+                    pos,
+                    0.,
+                    if y < 0. { 235. } else { -235. },
+                );
+                renderer.render_frames(25);
+            }
+            point.unwrap_or_else(|| panic!("control outside viewport: {name}"))
+        }};
+    }
+    for (page, clicks, expected) in [
+        ("dittoKEYS", "", "a: A"),
+        ("altgr", "AltGr", "a: å"),
+        ("fn", "Fn", "u: USB port"),
+        ("custom-usb", "u: USB port", "USB Port"),
+        ("custom-game", "g: Game", "Toggle game mode"),
+        ("behaviour", "Behaviours", "Navigation remaps"),
+        ("typing", "Typing", "Save text"),
+        ("lighting", "Lighting", "Breathing"),
+        ("game", "Game mode", "F1 replacement    Alt+F23"),
+        ("device", "Device", "Load YAML"),
+        ("macros", "Macros", "Add delay"),
+        ("ide", "Firmware IDE", "Custom Rust"),
+        ("update", "Update firmware", "Firmware check"),
+        ("layout", "Device|Hardware layout", "Open hardware layout"),
+        ("narrow", "Keymap", "a: FX −"),
+        ("narrow-behaviour", "Behaviours", "Navigation remaps"),
+        ("narrow-typing", "Typing", "Save text"),
+        ("narrow-lighting", "Lighting", "Breathing"),
     ] {
-        if y > 0. {
-            let p = PxPosition::from_f32_xy(x, y);
+        for name in clicks.split('|').filter(|v| !v.is_empty()) {
+            let p = center!(name);
             renderer.pointer_move(MOUSE_POINTER_ID, p);
             renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
             renderer.step_frame();
@@ -582,19 +423,14 @@ fn preview_snapshot() {
                 ]
             } else {
                 &[
+                    ("Pause tap dance", 1, 1, "Tap once or twice"),
                     ("Tap once or twice", 2, 1, "Double tap"),
+                    ("Tap/Hold keys", 1, 1, "Press and hold"),
                     ("Press and hold", 1, 16, "Hold   ·"),
                 ]
             };
             for &(name, times, frames, expected) in cases {
-                let area = renderer
-                    .inspect_components()
-                    .matching_label(name)
-                    .filter_map(|n| n.bounds())
-                    .min_by(|a, b| a.y.total_cmp(&b.y))
-                    .unwrap();
-                let p =
-                    PxPosition::from_f32_xy(area.x + area.width / 2., area.y + area.height / 2.);
+                let p = center!(name);
                 for _ in 0..times {
                     renderer.pointer_move(MOUSE_POINTER_ID, p);
                     renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
@@ -637,19 +473,10 @@ fn preview_snapshot() {
             &pixels,
         )
         .unwrap();
-        if y == 0. {
-            for (from, to, expected) in [("a: A", "s: S", "s: A"), ("B", "a: S", "a: B")] {
-                let center = |name: &str| {
-                    let r = renderer
-                        .inspect_components()
-                        .matching_label(name)
-                        .filter_map(|n| n.bounds())
-                        .max_by(|a, b| a.y.total_cmp(&b.y))
-                        .unwrap();
-                    PxPosition::from_f32_xy(r.x + r.width / 2., r.y + r.height / 2.)
-                };
-                let src = center(from);
-                let dst = center(to);
+        if page == "dittoKEYS" {
+            for (from, to, expected) in [("a: A", "s: S", "s: A"), ("Assign B", "a: S", "a: B")] {
+                let src = center!(from);
+                let dst = center!(to);
                 renderer.pointer_move(MOUSE_POINTER_ID, src);
                 renderer.pointer_press(MOUSE_POINTER_ID, src, PressKeyEventType::Left);
                 renderer.step_frame();
@@ -658,6 +485,11 @@ fn preview_snapshot() {
                 renderer.pointer_release(MOUSE_POINTER_ID, dst, PressKeyEventType::Left);
                 renderer.render_frames(2);
                 renderer.inspect_components().labeled(expected);
+                if from == "Assign B" {
+                    let pos = PxPosition::from_f32_xy(112., 520.);
+                    renderer.pointer_scroll(MOUSE_POINTER_ID, pos, 0., 1600.);
+                    renderer.render_frames(25);
+                }
             }
         }
     }

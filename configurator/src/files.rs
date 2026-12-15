@@ -174,6 +174,10 @@ impl Protocol {
         }
     }
 }
+pub fn protocol_picker(ui: Ui) {
+    sync_bundle(ui);
+    select_protocol(ui, ui.with(|s| s.files.protocol));
+}
 fn select_protocol(ui: Ui, protocol: Protocol) {
     wrap(move || {
         for value in [Protocol::Native, Protocol::Both, Protocol::Via] {
