@@ -38,14 +38,17 @@ fn menus() {
         };
         let range = |id, label, low| options(item(id, "range", label), json!([low, 255]));
         let toggle = |id, label| item(id, "toggle", label);
-        for (name, group) in features["remaps"]["groups"].as_hash().unwrap() {
+        let groups = features["remaps"]["groups"].as_hash().unwrap();
+        let mut names: Vec<_> = groups.keys().map(|n| n.as_str().unwrap()).collect();
+        names.sort_unstable();
+        for (name, group) in groups {
             let id = match name.as_str().unwrap() {
                 "ctrl_pgup_pgdn" => 5,
                 "home_end" => 68,
                 "ctrl_arrows" => 8,
                 "alt_arrows" => 9,
                 "tab_arrows" => 10,
-                _ => panic!("Missing VIA ID for {name:?}"),
+                other => 128 + names.binary_search(&other).unwrap() as u8,
             };
             group_ids.push(id);
             navigation.push(toggle(id, group["setting"]["label"].as_str().unwrap()));
@@ -151,6 +154,16 @@ fn menus() {
                 ]}
             ]},
             {"label":"Tweaks","content":[
+                {"label":"Typing","content":[
+                    options(item(69,"dropdown","Host input method"),json!(["Windows","Linux","macOS"])),
+                    toggle(70,"Tap AltGr alone for Right Alt")
+                ]},
+                {"label":"Device","content":[
+                    options(item(71,"range","LED refresh (fps)"),json!([10,100])),
+                    toggle(72,"Always power the extra USB port"),
+                    toggle(73,"Reduce LED current on weak USB power"),
+                    toggle(74,"N-key rollover")
+                ]},
                 {"label":"AltGr","content":[toggle(6,"Enable AltGr layer"),toggle(11,"Also on a plain Right Alt key"),toggle(12,"Use extra letter keys")]},
                 {"label":"Navigation","content":navigation},
                 {"label":"Tap/Hold keys","content":keys},

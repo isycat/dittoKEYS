@@ -123,6 +123,8 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 - `native` reports board, layout, LEDs, layers, features, settings schema and custom keys. The app builds the UI from this description.
 - Both may be compiled in together.
 
+The generated CTRL VIA definition preserves v12 channel 0 IDs 1–68. IDs 69–74 set the host input method, AltGr tap action, LED refresh (10–100 fps), extra port, power limiting and NKRO. Additional remap groups use IDs from 128 in sorted name order. Export a matching definition after changing the remap set.
+
 #### Native HID v1
 
 The CTRL uses 32-byte reports on usage page `0xff60`, usage `0x61`. Each command gets one reply. Byte 0 echoes the command on success. A rejected request returns `ff`. Storage failure returns `fe` and leaves the running configuration intact. Offsets below count from byte 0.
