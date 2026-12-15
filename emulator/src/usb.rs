@@ -36,6 +36,8 @@ pub(super) struct Host {
     raw_out: u8,
     raw_in: u8,
     consumer_in: u8,
+    nkro_in: u8,
+    pub(super) nkro: Vec<(u64, [u8; 29])>,
     raw_count: usize,
     raw_sent: usize,
     raw_limit: usize,
@@ -155,6 +157,7 @@ fn config(h: &mut Host) {
                 }
             }
             5 if d[4] == 2 && d[2] & 0x80 != 0 => h.consumer_in = d[2] & 0x7f,
+            5 if d[4] == 29 && d[2] & 0x80 != 0 => h.nkro_in = d[2] & 0x7f,
             5 if d[4] == 32 => {
                 if d[2] & 0x80 != 0 {
                     h.raw_in = d[2] & 0x7f
@@ -167,7 +170,7 @@ fn config(h: &mut Host) {
         i += len;
     }
     assert_eq!(next_interface, bytes[4]);
-    assert!(h.raw_out != 0 && h.raw_in != 0 && h.consumer_in != 0);
+    assert!(h.raw_out != 0 && h.raw_in != 0 && h.consumer_in != 0 && h.nkro_in != 0);
 }
 fn input(cpu: &mut Cpu, ep: usize) {
     let b = bank(cpu, ep, true);
@@ -214,6 +217,8 @@ fn input(cpu: &mut Cpu, ep: usize) {
         }
     } else if ep == 1 {
         m.report(bytes.try_into().unwrap());
+    } else if ep == usize::from(h.nkro_in) {
+        h.nkro.push((now - m.epoch, bytes.try_into().unwrap()));
     } else if ep == usize::from(h.consumer_in) {
         assert_eq!(bytes.len(), 2);
         m.consumer(u16::from_le_bytes([bytes[0], bytes[1]]));

@@ -37,7 +37,7 @@ $env:CTRL_SYMBOLS = "1"
 & $emu $elf $qmk
 Remove-Item Env:CTRL_SYMBOLS
 
-# Rust HID control requests, idle repeats and USB bus reset
+# Rust HID control requests, idle repeats, USB bus reset and eight-key rollover
 $env:CTRL_HID = "1"
 & $emu $elf
 Remove-Item Env:CTRL_HID
@@ -59,13 +59,20 @@ foreach ($layout in "flash", "shared", "see") {
 $env:CTRL_STORAGE = "shared"
 $env:CTRL_VIA_SAVE = "1"
 & $emu $elf
-Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_SAVE
+Remove-Item Env:CTRL_VIA_SAVE
+
+# Upload slot 0, bind it to A and verify its reports on both boots
+$env:CTRL_VIA_MACRO = "1"
+& $emu $elf
+Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
 ```
 
 - The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
 - The behavior trace checks keyboard reports and 14 consumer usages. It decodes the v12 extra-key report ID 4 and the Rust dedicated consumer interface separately. The timestamps reflect firmware submission to each class.
+- The HID trace switches to NKRO with Fn+N, holds Shift and eight letter keys, and checks the bitmap through both the interrupt endpoint and GET_REPORT. It requests boot protocol while A is down and verifies that the NKRO report clears before A is sent on the boot interface. It then returns to report protocol and checks another press and release.
 - `CTRL_PORT_TWO` exchanges the ADC readings for CC1 and CC2. The test decodes the GPIO or SPI shift register, checks the port selection, hub reset, final power state and all 272 hub writes.
 - Native and VIA settings tests require the corresponding firmware feature. The simulated flash layouts use zero or one reserved SmartEEPROM block per sector. The `see` layout maps an 8 KiB virtual window and guards the first 1 KiB. Writes are checked for destination, sequence and command but complete immediately. The reboot reuses only the resulting storage bytes.
+- The native replay checks rejection of a stale settings digest before resending against the original snapshot. The VIA macro replay checks that guarded multi-packet writes stay hidden until committed, reads back both slots, then verifies Ctrl+C, a 17 ms delay and the text `Ab` from the physical A switch.
 - The Rust USB model exercises endpoint banks, enumeration, host lock output, raw HID and per-frame IN completion. The v12 path supplies the same polling delay via its class busy flag and updates the class lock bytes. Its USB stack itself is outside the comparison. The traffic run sends 644 raw HID requests to the Rust image. The firmware in v12 has no equivalent configurator traffic.
 
 ### Interpreting timing

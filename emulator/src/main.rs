@@ -9,6 +9,7 @@ mod storage;
 mod symbols;
 mod transfer;
 mod usb;
+mod via_macro;
 use std::{env, ffi::OsStr, fs};
 use unicorn_engine::{
     RegisterARM as Reg, Unicorn,
@@ -181,7 +182,10 @@ fn main() {
     let path = env::args_os()
         .nth(1)
         .expect("path to an ARM ELF or v12 .bin");
-    if env::var_os("CTRL_STORAGE").is_some() {
+    let macros = env::var_os("CTRL_VIA_MACRO").is_some();
+    let storage = env::var_os("CTRL_STORAGE").is_some();
+    assert!(storage || !macros, "use CTRL_VIA_MACRO with CTRL_STORAGE");
+    if storage {
         assert!(
             env::args_os().nth(2).is_none(),
             "settings mode takes one ARM ELF"
@@ -191,7 +195,12 @@ fn main() {
         let saved = bytes.clone();
         run(&path, &mut bytes);
         assert_eq!(saved, bytes);
-        println!("A → B verified before and after cold reboot");
+        let binding = if macros {
+            "A → VIA macro 0"
+        } else {
+            "A → B"
+        };
+        println!("{binding} verified before and after cold reboot");
         return;
     }
     let first = run(&path, &mut vec![]);
@@ -251,9 +260,11 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     if !qmk {
         let layout = env::var("CTRL_STORAGE");
         storage::configure(&mut cpu, layout.as_deref().unwrap_or("shared"), persisted);
+        let macros = env::var_os("CTRL_VIA_MACRO").is_some();
         if layout.is_ok() {
             cpu.get_data_mut().usb.transfer = Some(transfer::Transfer::new(
                 env::var_os("CTRL_VIA_SAVE").is_some(),
+                macros,
                 !persisted.is_empty(),
             ));
         }
@@ -422,6 +433,10 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     );
     if m.usb.transfer.is_some() {
         *persisted = storage::snapshot(&cpu, persisted.is_empty());
+        if env::var_os("CTRL_VIA_MACRO").is_some() {
+            via_macro::verify(m);
+            return m.reports.clone();
+        }
         assert_eq!(
             m.reports.len(),
             2,
