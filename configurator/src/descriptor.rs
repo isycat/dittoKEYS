@@ -436,7 +436,55 @@ impl Defaults {
     }
 }
 #[derive(Debug)]
+pub struct CustomKey {
+    pub code: u16,
+    pub board: bool,
+    pub title: String,
+    pub help: String,
+}
+fn custom_keys(map: &Yaml, features: &Yaml, personal: &Yaml) -> Result<Vec<CustomKey>> {
+    let mut keys = Vec::new();
+    for (slot, entry) in map["custom_keycodes"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .take(16)
+        .enumerate()
+    {
+        let Some(name) = entry.as_str() else { continue };
+        let (source, board) = if let Some(id) = name
+            .strip_prefix("Custom(")
+            .and_then(|v| v.strip_suffix(')'))
+        {
+            let custom = &personal["custom"]["keys"][id];
+            if custom.is_badvalue() {
+                (&features["custom"]["keys"][id], true)
+            } else {
+                (custom, false)
+            }
+        } else if let Some(id) = name
+            .strip_prefix("TapDance(")
+            .and_then(|v| v.strip_suffix(')'))
+        {
+            (&personal["tap_dance"][id], false)
+        } else {
+            continue;
+        };
+        if source.is_badvalue() {
+            continue;
+        }
+        keys.push(CustomKey {
+            code: 0x7e00 + slot as u16,
+            board,
+            title: label(&source["label"], "custom key label")?,
+            help: optional(&source["help"], "custom key help")?,
+        });
+    }
+    Ok(keys)
+}
+#[derive(Debug)]
 pub struct Device {
+    pub custom_keys: Vec<CustomKey>,
     pub behaviour: Behaviour,
     pub defaults: Defaults,
     pub id: String,
@@ -460,6 +508,9 @@ pub struct Device {
     pub remaps: Vec<String>,
 }
 impl Device {
+    pub fn custom_key(&self, code: u16) -> Option<&CustomKey> {
+        self.custom_keys.iter().find(|k| k.code == code)
+    }
     pub fn offline() -> &'static Self {
         static BUILT_IN: std::sync::OnceLock<Device> = std::sync::OnceLock::new();
         BUILT_IN.get_or_init(|| {
@@ -506,6 +557,7 @@ impl Device {
         }
         let usb = &board["usb"];
         Ok(Self {
+            custom_keys: custom_keys(&map, &features, &personal)?,
             behaviour: Behaviour::parse(&personal)?,
             defaults: Defaults::parse(&features, &personal, &board["leds"]),
             id: label(&board["id"], "board ID")?,
@@ -582,6 +634,11 @@ mod tests {
         let device = Device::parse(&d).unwrap();
         assert_eq!(device.name, "Test keyboard");
         assert_eq!(device.led_count, 119);
+        assert!(device.custom_key(0x7e00).unwrap().board);
+        assert!(device.custom_key(0x7e01).unwrap().help.contains("weak USB"));
+        assert!(device.custom_key(0x7e09).is_none());
+        assert!(!device.custom_key(0x7e0e).unwrap().board);
+        assert_eq!(device.custom_key(0x7e07).unwrap().title, "Play / Next");
         assert_eq!((device.vid, device.pid), (0x04d8, 0xeed2));
         assert_eq!(device.usb.items[0].options, ["auto", "always_on"]);
         assert!(
