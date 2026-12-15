@@ -16,6 +16,8 @@ Get-FileHash $qmk
 
 The v12 reference has SHA-256 `114113B7976BADF759CDF2B97841AA05DC3FF5CCA75CA3179FF0FF7263CC78E3`. The timer, lock output and keyboard submission hooks depend on that binary. The Rust argument is the **linked ARM ELF**, which supplies the static RAM extent. An image alone runs the checks without the differential comparison.
 
+If MSVC reports C1902 during the initial Unicorn build, set `$env:_CL_ = "/Z7"` in the build shell and retry. This embeds C debug information in each object and avoids the compiler's program database service.
+
 ### Replay modes
 
 Use a fresh shell for each scenario or clear the flags between runs. Any defined flag enables that option. All comparisons require identical ordered keyboard packet bytes. Timing is printed separately.
@@ -36,6 +38,16 @@ Remove-Item Env:CTRL_BEHAVIOR
 $env:CTRL_SYMBOLS = "1"
 & $emu $elf $qmk
 Remove-Item Env:CTRL_SYMBOLS
+
+# Test every populated matrix cell in isolation
+$env:CTRL_MATRIX = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_MATRIX
+
+# Hold AltGr across multiple keys, then repeat with Ctrl or Shift
+$env:CTRL_ALTGR = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_ALTGR
 
 # Rust HID control requests, idle repeats, USB bus reset and eight-key rollover
 $env:CTRL_HID = "1"

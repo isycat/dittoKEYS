@@ -189,6 +189,7 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             }
         }
     }
+    m.seen[row as usize] |= !pins;
     cpu.mem_write(0x41008020, &[pins]).unwrap();
 }
 
@@ -227,16 +228,18 @@ pub(super) fn complete_dma(cpu: &mut Cpu, vector: u64) {
         // Invoke the firmware's channel-zero handler. Preserve register state,
         // including the interrupted PC, but retain memory and peripheral writes.
         let context = cpu.context_init().unwrap();
-        cpu.get_data_mut().irq = true;
+        // Use the existing instruction hook to bound the ISR. A per-call
+        // count hook forces Unicorn to retranslate hot code at every IRQ.
+        cpu.get_data_mut().irq_deadline = cpu.get_data().count + 20_000;
         cpu.reg_write(Reg::LR, 0x1001).unwrap();
-        cpu.emu_start(vector, 0x1000, 0, 20_000).unwrap();
+        cpu.emu_start(vector, 0x1000, 0, 0).unwrap();
         assert_eq!(
             cpu.reg_read(Reg::PC).unwrap(),
             0x1000,
             "DMA handler did not return"
         );
         cpu.context_restore(&context).unwrap();
-        cpu.get_data_mut().irq = false;
+        cpu.get_data_mut().irq_deadline = 0;
     }
 }
 pub(super) fn check_hub(bytes: &[u8]) {

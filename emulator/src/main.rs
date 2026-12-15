@@ -1,9 +1,11 @@
 //! Offline Cortex-M image comparison. No device I/O.
+mod altgr;
 mod behavior;
 mod bench;
 mod elf;
 mod hid;
 mod led;
+mod matrix;
 mod peripherals;
 mod storage;
 mod symbols;
@@ -49,6 +51,8 @@ enum Scenario {
     Behavior,
     Bench,
     Symbols,
+    Matrix,
+    AltGr,
     Hid,
 }
 impl Scenario {
@@ -59,6 +63,8 @@ impl Scenario {
             ("CTRL_BEHAVIOR", Self::Behavior),
             ("CTRL_BENCH", Self::Bench),
             ("CTRL_SYMBOLS", Self::Symbols),
+            ("CTRL_MATRIX", Self::Matrix),
+            ("CTRL_ALTGR", Self::AltGr),
             ("CTRL_HID", Self::Hid),
         ] {
             if env::var_os(flag).is_some() {
@@ -78,6 +84,8 @@ impl Scenario {
             Self::Behavior => behavior::END_US,
             Self::Bench => bench::END_US,
             Self::Symbols => symbols::END_US,
+            Self::Matrix => matrix::END_US,
+            Self::AltGr => altgr::END_US,
             Self::Hid => hid::END_US,
         }
     }
@@ -85,6 +93,8 @@ impl Scenario {
         let trace = match self {
             Self::Behavior => behavior::TRACE,
             Self::Symbols => symbols::TRACE,
+            Self::Matrix => matrix::TRACE,
+            Self::AltGr => altgr::TRACE,
             Self::Hid => hid::TRACE,
             Self::Basic | Self::Extended => TRACE,
             Self::Bench => &[],
@@ -100,6 +110,7 @@ struct Machine {
     qmk: bool,
     scenario: Scenario,
     consumer: Vec<(u64, u16)>,
+    seen: [u8; 11],
     port_two: bool,
     shift: peripherals::Shift,
     count: u64, // emulated instructions
@@ -108,7 +119,7 @@ struct Machine {
     warmup: usize,
     stop_at: u64,
     low_sp: u64,
-    irq: bool,
+    irq_deadline: u64,
     scans: Vec<u64>,
     reports: Vec<(u64, Packet)>,
     hub: Vec<u8>,
@@ -360,7 +371,12 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         cpu.get_data_mut().low_sp = cpu.get_data().low_sp.min(sp);
         let m = cpu.get_data_mut();
         m.count += 1;
-        if !m.irq && (m.count >= m.stop_at || m.dma.due != 0 && m.count >= m.dma.due) {
+        let stop = if m.irq_deadline != 0 {
+            m.count >= m.irq_deadline
+        } else {
+            m.count >= m.stop_at || m.dma.due != 0 && m.count >= m.dma.due
+        };
+        if stop {
             cpu.emu_stop().unwrap();
         }
     })
@@ -455,6 +471,8 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         Scenario::Bench => bench::verify(m),
         Scenario::Behavior => behavior::verify(m),
         Scenario::Symbols => symbols::verify(m),
+        Scenario::Matrix => matrix::verify(m),
+        Scenario::AltGr => altgr::verify(m),
         Scenario::Hid => hid::verify(m),
         Scenario::Basic | Scenario::Extended => verify_basic(m),
     }
