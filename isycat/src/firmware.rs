@@ -53,6 +53,7 @@ fn main() -> ! {
     let mut cycles = DWT::cycle_count();
     let mut now = 0u32;
     let mut use_nkro = config.nkro;
+    let mut configured = false;
     let mut cc = None;
     let mut unplug = false;
     let mut debug = false;
@@ -65,6 +66,23 @@ fn main() -> ! {
         now = now.wrapping_add(elapsed);
         cycles = cycles.wrapping_add(elapsed * 120000);
         device.poll(&mut [&mut keyboard, &mut raw, &mut consumer, &mut nkro]);
+        if device.state() == UsbDeviceState::Configured {
+            if !configured {
+                configured = true;
+                last = Report::default();
+                // Do not replay old keystrokes to a newly configured host.
+                queue[0] = Event::Hid(engine.report());
+                head = 0;
+                len = 1;
+                use_nkro = config.nkro && !keyboard.boot_protocol();
+            }
+        } else if configured && device.state() != UsbDeviceState::Suspend {
+            configured = false;
+            session = Session::default();
+            locks = 0;
+            typing = isycat::typing::Typing::new(config.timing);
+            toggle_num = false;
+        }
         raw.service(|p| {
             let status = Status {
                 uptime: now,
@@ -101,7 +119,7 @@ fn main() -> ! {
             }
         });
         if last == Report::default() && len == 0 && !typing.busy() {
-            use_nkro = config.nkro
+            use_nkro = config.nkro && !keyboard.boot_protocol()
         }
         if let Some(bits) = keyboard.lights.take().or(nkro.lights.take()) {
             locks = bits
@@ -187,8 +205,20 @@ fn main() -> ! {
                 _ => {}
             });
         }
+        if use_nkro && keyboard.boot_protocol() {
+            // BIOS and pre-boot hosts read only the boot keyboard interface.
+            if nkro.report(now, &[0; 29]) {
+                use_nkro = false;
+                last.keys.fill(0);
+                last.mods = 0;
+                if len == 0 && !typing.busy() {
+                    queue[head] = Event::Hid(engine.report());
+                    len = 1;
+                }
+            }
+        }
         let mut send = |r: Report| {
-            if r.consumer != last.consumer && consumer.send(&r.consumer.to_le_bytes()) {
+            if r.consumer != last.consumer && consumer.report(now, &r.consumer.to_le_bytes()) {
                 last.consumer = r.consumer
             }
             if last.keys != r.keys || last.mods != r.mods {
@@ -196,9 +226,9 @@ fn main() -> ! {
                     let mut bytes = [0; 29];
                     bytes[0] = r.mods;
                     bytes[1..].copy_from_slice(&r.keys);
-                    nkro.send(&bytes)
+                    nkro.report(now, &bytes)
                 } else {
-                    keyboard.send(&r.boot())
+                    keyboard.report(now, &r.boot())
                 };
                 if sent {
                     last.mods = r.mods;
@@ -235,6 +265,14 @@ fn main() -> ! {
                 head = (head + 1) % queue.len();
                 len -= 1
             }
+        }
+        if configured {
+            if use_nkro {
+                nkro.repeat_if_due(now);
+            } else {
+                keyboard.repeat_if_due(now);
+            }
+            consumer.repeat_if_due(now);
         }
         if toggle_num && len == 0 && !typing.busy() && engine.report() == Report::default() {
             let mut r = Report::default();
