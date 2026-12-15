@@ -47,6 +47,7 @@ impl Shift {
 pub type LedBus =
     i2c::I2c<i2c::Config<i2c::PadsFromIds<Sercom1, hal::gpio::PA16, hal::gpio::PA17>>>;
 pub struct Hardware {
+    pub storage: samd51j18a::storage::Storage,
     pub matrix: Matrix<DynPin, ROWS, COLS>,
     pub bus: UsbBusAllocator<UsbBus>,
     pub shift: Shift,
@@ -180,6 +181,7 @@ pub fn init() -> Hardware {
     }
     let leds = crate::leds::Lighting::new(p.dmac, leds);
     Hardware {
+        storage: samd51j18a::storage::Storage::new(p.nvmctrl),
         matrix,
         bus,
         shift,

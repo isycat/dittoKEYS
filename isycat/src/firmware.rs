@@ -8,6 +8,17 @@ use isycat::{
 };
 use keyboard_core::engine::{Engine, Event, Report};
 
+#[inline(never)]
+fn restore(storage: &isycat::board::mcu::storage::Storage) -> (Config, bool) {
+    let mut bytes = [0; isycat::SIZE];
+    match storage.load(&mut bytes) {
+        Ok(None) => (Config::default(), true),
+        Ok(Some(isycat::SIZE)) if let Some(config) = Config::decode(&bytes) => (config, true),
+        // Never replace a snapshot from a different schema on a key press.
+        _ => (Config::default(), false),
+    }
+}
+
 #[cortex_m_rt::entry]
 fn main() -> ! {
     let mut hw = hardware::init();
@@ -26,7 +37,10 @@ fn main() -> ! {
         .max_packet_size_0(64)
         .unwrap()
         .build();
-    let mut config = Config::default();
+    let (mut config, writable) = restore(&hw.storage);
+    hw.leds.paint = config.paint;
+    hw.leds.limit = config.power_limit;
+    let mut dirty = None;
     let mut session = Session::default();
     let mut engine = Engine::new(config.settings);
     let mut queue = [Event::Hid(Report::default()); 64];
@@ -38,7 +52,7 @@ fn main() -> ! {
     let mut last = Report::default();
     let mut cycles = DWT::cycle_count();
     let mut now = 0u32;
-    let mut use_nkro = false;
+    let mut use_nkro = config.nkro;
     let mut cc = None;
     let mut unplug = false;
     let mut debug = false;
@@ -55,7 +69,10 @@ fn main() -> ! {
                 millivolts: 0,
                 game: game.active,
             };
-            if session.request(&mut config, p, status, |_| false) {
+            if session.request(&mut config, p, status, |data| {
+                writable && hw.storage.save(data).is_ok()
+            }) {
+                dirty = (p[0] != 0xd5).then_some(now);
                 engine.settings = config.settings;
                 typing.timing = config.timing;
                 let active = game.active;
@@ -104,7 +121,9 @@ fn main() -> ! {
                     } else {
                         t.plain()
                     };
-                    if send(Report::default()) {
+                    if text.is_empty() {
+                        true
+                    } else if send(Report::default()) {
                         typing.start(text);
                         true
                     } else {
@@ -155,6 +174,18 @@ fn main() -> ! {
             .tick(now, config.light, locks, game.active && game.led);
         {
             let rows = hardware::scan(&mut hw.matrix);
+            if writable
+                && dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000)
+                && rows == [0; 11]
+                && last == Report::default()
+                && len == 0
+                && !typing.busy()
+            {
+                dirty = None;
+                if let Some(bytes) = config.encode() {
+                    let _ = hw.storage.save(&bytes);
+                }
+            }
             if rows != previous {
                 for led in &isycat::LEDS[..87] {
                     let k = led.key.unwrap();
@@ -175,13 +206,18 @@ fn main() -> ! {
                     queue[i] = event;
                     len = (len + 1).min(queue.len());
                 }
-                Event::Action(c @ 0x7820..=0x782a) => config.light.action(c),
+                Event::Action(c @ 0x7820..=0x782a) => {
+                    dirty = Some(now);
+                    config.light.action(c)
+                }
                 Event::Action(0x7c00) => isycat::board::mcu::bootloader::jump(),
                 Event::Action(0x7e02) => debug = !debug,
                 Event::Action(0x7e00) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
+                    dirty = Some(now);
                     config.extra_port = !config.extra_port
                 }
                 Event::Action(0x7e01) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
+                    dirty = Some(now);
                     config.power_limit = !config.power_limit;
                     hw.leds.limit = config.power_limit
                 }
@@ -189,6 +225,7 @@ fn main() -> ! {
                 Event::Action(0x7013)
                     if last == Report::default() && len == 0 && !typing.busy() =>
                 {
+                    dirty = Some(now);
                     config.nkro = !config.nkro
                 }
                 _ => {}
