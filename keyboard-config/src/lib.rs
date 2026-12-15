@@ -445,13 +445,15 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
     let Some(chips) = b["leds"]["chips"].as_hash() else {
         return String::new();
     };
+    let fps = index(&b["leds"]["fps"]);
+    assert!((1..=255).contains(&fps), "leds.fps must fit in 1..=255");
     let keys = layout["keys"].as_hash().unwrap();
     let lower = layout["underglow"]
         .as_vec()
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut out = format!(
-        "pub const ADDRESSES:[u8;{}]={:?};pub const CURRENT_LIMIT:u8={};pub const LEDS:[keyboard_core::lighting::Led;{}]=[",
+        "pub const ADDRESSES:[u8;{}]={:?};pub const CURRENT_LIMIT:u8={};pub const LED_FPS:u8={fps};pub const LEDS:[keyboard_core::lighting::Led;{}]=[",
         chips.len(),
         chips.values().map(index).collect::<Vec<_>>(),
         index(&b["leds"]["max_current"]),

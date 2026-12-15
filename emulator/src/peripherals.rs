@@ -61,6 +61,7 @@ impl Shift {
 pub(super) struct Dma {
     pub(super) due: u64,
     pub(super) pwm: [usize; 2],
+    pub(super) measured: [usize; 2],
 }
 pub(super) fn reset(cpu: &mut Cpu) {
     // External oscillator and both DPLLs locked, shift SPI ready, hub active,
@@ -214,6 +215,9 @@ fn start_dma(cpu: &mut Cpu, value: u32) {
             _ => panic!("invalid LED address"),
         };
         m.dma.pwm[chip] += 1;
+        if m.epoch != 0 {
+            m.dma.measured[chip] += 1;
+        }
     }
     // 580 kHz SCL, including address, ACK clocks and START/STOP allowance.
     m.dma.due = m.deadline((((u64::from(len) + 1) * 9 + 2) * 1000).div_ceil(580));

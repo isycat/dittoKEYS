@@ -1,4 +1,4 @@
-use crate::{ADDRESSES, CURRENT_LIMIT, LEDS, hardware::LedBus};
+use crate::{ADDRESSES, CURRENT_LIMIT, LED_FPS, LEDS, frame_timer::FrameTimer, hardware::LedBus};
 use is31fl3733::{Channels, Frame};
 use keyboard_core::lighting::{Hit, Light, Rgb};
 use samd51j18a::{cortex_m, hal::pac};
@@ -44,7 +44,8 @@ pub struct Lighting {
     frames: [Frame; 2],
     phase: u8,
     rendered: usize,
-    last: u32,
+    timer: FrameTimer,
+    pub fps: u8,
     current: u8,
     requested: u8,
     average: u16,
@@ -79,7 +80,8 @@ impl Lighting {
             frames: [Frame::OFF; 2],
             phase: 0,
             rendered: 0,
-            last: 0,
+            timer: FrameTimer::default(),
+            fps: LED_FPS,
             current: 0,
             requested: 0,
             average: 0,
@@ -119,11 +121,8 @@ impl Lighting {
             return;
         }
         if self.phase == 0 {
-            if self.rendered == 0 && now.wrapping_sub(self.last) < 17 {
+            if self.rendered == 0 && !self.timer.due(now, self.fps) {
                 return;
-            }
-            if self.rendered == 0 {
-                self.last = now;
             }
             let end = (self.rendered + 6).min(LEDS.len());
             for led in &LEDS[self.rendered..end] {
@@ -134,7 +133,7 @@ impl Lighting {
                     _ => None,
                 };
                 let paint = led.key.and_then(|k| self.paint[k]);
-                let rgb = light.pixel(*led, self.last, self.hit, paint, indicator);
+                let rgb = light.pixel(*led, self.timer.last, self.hit, paint, indicator);
                 self.frames[led.chip].set(led.cs, led.sw, rgb);
             }
             self.rendered = end;

@@ -11,6 +11,11 @@ pub(super) fn down(us: u64) -> bool {
     us >= START && (us - START) % PERIOD < HOLD
 }
 pub(super) fn verify(m: &Machine) {
+    let frames = m.dma.measured;
+    println!(
+        "Post-warmup PWM pages {frames:?} in {END_US} µs ({:.1} frames/s averaged over the two drivers)",
+        (frames[0] + frames[1]) as f64 * 500_000.0 / END_US as f64
+    );
     assert_eq!(
         m.reports.len() as u64,
         COUNT * 2,
