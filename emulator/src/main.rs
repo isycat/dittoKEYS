@@ -7,6 +7,7 @@ mod hid;
 mod led;
 mod matrix;
 mod peripherals;
+mod power;
 mod storage;
 mod symbols;
 mod transfer;
@@ -53,6 +54,7 @@ enum Scenario {
     Symbols,
     Matrix,
     AltGr,
+    Power,
     Hid,
 }
 impl Scenario {
@@ -65,6 +67,7 @@ impl Scenario {
             ("CTRL_SYMBOLS", Self::Symbols),
             ("CTRL_MATRIX", Self::Matrix),
             ("CTRL_ALTGR", Self::AltGr),
+            ("CTRL_POWER", Self::Power),
             ("CTRL_HID", Self::Hid),
         ] {
             if env::var_os(flag).is_some() {
@@ -86,6 +89,7 @@ impl Scenario {
             Self::Symbols => symbols::END_US,
             Self::Matrix => matrix::END_US,
             Self::AltGr => altgr::END_US,
+            Self::Power => power::END_US,
             Self::Hid => hid::END_US,
         }
     }
@@ -97,7 +101,7 @@ impl Scenario {
             Self::AltGr => altgr::TRACE,
             Self::Hid => hid::TRACE,
             Self::Basic | Self::Extended => TRACE,
-            Self::Bench => &[],
+            Self::Bench | Self::Power => &[],
         };
         trace
             .iter()
@@ -113,6 +117,7 @@ struct Machine {
     seen: [u8; 11],
     port_two: bool,
     shift: peripherals::Shift,
+    power: power::Samples,
     count: u64, // emulated instructions
     rate: u64,  // post-warmup instructions per microsecond
     epoch: u64,
@@ -429,7 +434,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     }
     peripherals::check_hub(&m.hub);
     m.led.verify();
-    m.shift.verify(m.port_two);
+    m.shift.verify(m.port_two, m.scenario == Scenario::Power);
     if !qmk {
         m.usb.verify();
     }
@@ -473,6 +478,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         Scenario::Symbols => symbols::verify(m),
         Scenario::Matrix => matrix::verify(m),
         Scenario::AltGr => altgr::verify(m),
+        Scenario::Power => power::verify(m),
         Scenario::Hid => hid::verify(m),
         Scenario::Basic | Scenario::Extended => verify_basic(m),
     }

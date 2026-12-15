@@ -272,6 +272,15 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
     )?;
     play("both", "behavior", true, &[("CTRL_BEHAVIOR", "1")])?;
     play("both", "symbols", true, &[("CTRL_SYMBOLS", "1")])?;
+    play("both", "matrix", true, &[("CTRL_MATRIX", "1")])?;
+    play("both", "AltGr", true, &[("CTRL_ALTGR", "1")])?;
+    play("both", "power", true, &[("CTRL_POWER", "1")])?;
+    play(
+        "both",
+        "power on port two",
+        true,
+        &[("CTRL_POWER", "1"), ("CTRL_PORT_TWO", "1")],
+    )?;
     play("both", "HID", false, &[("CTRL_HID", "1")])?;
     play(
         "both",
