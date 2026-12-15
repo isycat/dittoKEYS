@@ -3,6 +3,7 @@ mod behavior;
 mod bench;
 mod elf;
 mod hid;
+mod led;
 mod peripherals;
 mod storage;
 mod symbols;
@@ -110,6 +111,7 @@ struct Machine {
     scans: Vec<u64>,
     reports: Vec<(u64, Packet)>,
     hub: Vec<u8>,
+    led: led::Bus,
     dma: peripherals::Dma,
     usb: usb::Host,
     nvm: storage::Nvm,
@@ -399,6 +401,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         );
     }
     peripherals::check_hub(&m.hub);
+    m.led.verify();
     m.shift.verify(m.port_two);
     if !qmk {
         m.usb.verify();

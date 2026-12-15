@@ -1,5 +1,27 @@
 #![no_std]
 use embedded_hal::i2c::I2c;
+
+/// Page 0 LED control registers, preceded by the starting register address.
+#[derive(Clone, Copy)]
+pub struct Channels([u8; 25]);
+impl Channels {
+    pub const NONE: Self = Self([0; 25]);
+
+    /// The chip numbers CS and SW from one. Return false for an invalid
+    /// channel or an output that was already assigned.
+    pub const fn enable(&mut self, cs: u8, sw: u8) -> bool {
+        if cs == 0 || cs > 16 || sw == 0 || sw > 12 {
+            return false;
+        }
+        let bit = (sw - 1) * 16 + (cs - 1);
+        let byte = &mut self.0[1 + (bit / 8) as usize];
+        let mask = 1 << (bit % 8);
+        let available = *byte & mask == 0;
+        *byte |= mask;
+        available
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Frame(pub [u8; 193]);
 impl Frame {
@@ -28,19 +50,32 @@ impl Driver {
         b.write(self.address, &[1, value.min(self.current_limit)])?;
         self.page(b, 1)
     }
-    pub fn init<B: I2c>(&self, b: &mut B) -> Result<(), B::Error> {
+    pub fn init<B: I2c>(&self, b: &mut B, channels: &Channels) -> Result<(), B::Error> {
         self.page(b, 3)?;
         b.write(self.address, &[0, 0, 0])?;
         self.page(b, 1)?;
         b.write(self.address, &Frame::OFF.0)?;
         self.page(b, 0)?;
-        let mut enabled = [255; 25];
-        enabled[0] = 0;
-        b.write(self.address, &enabled)?;
+        b.write(self.address, &channels.0)?;
         self.page(b, 3)?;
         b.write(self.address, &[0, 1])?;
         self.page(b, 1)
     }
+}
+#[test]
+fn channel_masks() {
+    let mut c = Channels::NONE;
+    for pair in [(0, 1), (1, 0), (17, 1), (1, 13)] {
+        assert!(!c.enable(pair.0, pair.1));
+    }
+    assert!(c.enable(1, 1));
+    assert!(c.enable(8, 1));
+    assert!(c.enable(9, 1));
+    assert!(c.enable(16, 12));
+    assert!(!c.enable(8, 1));
+    assert_eq!(&c.0[..3], &[0, 0x81, 1]);
+    assert!(c.0[3..24].iter().all(|&b| b == 0));
+    assert_eq!(c.0[24], 0x80);
 }
 #[test]
 fn wiring() {

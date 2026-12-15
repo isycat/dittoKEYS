@@ -123,8 +123,11 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
         }
     } else {
         cpu.get_data_mut().shift.write(address, value);
-        if address == 0x40003424 && value & 0x2000 != 0 {
-            start_dma(cpu, value)
+        if address == 0x40003424 {
+            cpu.get_data_mut().led.select(value as u8);
+            if value & 0x2000 != 0 {
+                start_dma(cpu, value)
+            }
         }
         match address {
             0x40003024 | 0x40003424 => cpu.mem_write(address - 12, &[1]).unwrap(),
@@ -132,6 +135,7 @@ pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
                 cpu.mem_write(address + 20, &[0]).unwrap()
             }
             0x40003028 => cpu.get_data_mut().hub.push(value as u8),
+            0x40003428 => cpu.get_data_mut().led.write(value as u8),
             0x41008014 | 0x41008094 if value.count_ones() == 1 => matrix(cpu, address, value),
             _ => {}
         }
@@ -198,6 +202,9 @@ fn start_dma(cpu: &mut Cpu, value: u32) {
         .unwrap();
     let m = cpu.get_data_mut();
     assert_eq!(m.dma.due, 0, "overlapping LED transfers");
+    for &byte in &payload {
+        m.led.write(byte);
+    }
     if len == 193 {
         assert_eq!(payload[0], 0);
         let chip = match value & 255 {

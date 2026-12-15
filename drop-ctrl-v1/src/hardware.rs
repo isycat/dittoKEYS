@@ -172,12 +172,12 @@ pub fn init() -> Hardware {
     .enable();
     shift.write(route & !0x20);
     delay.delay_ms(1);
-    for address in crate::ADDRESSES {
+    for (chip, address) in crate::ADDRESSES.into_iter().enumerate() {
         let driver = is31fl3733::Driver {
             address,
             current_limit: crate::CURRENT_LIMIT,
         };
-        let _ = driver.init(&mut leds);
+        let _ = driver.init(&mut leds, &crate::leds::CHANNELS[chip]);
     }
     let leds = crate::leds::Lighting::new(p.dmac, leds);
     Hardware {
