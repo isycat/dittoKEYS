@@ -1,0 +1,130 @@
+# My behaviour and settings, layered on top of drop-ctrl-v1's features.yaml.
+#
+# Every `setting:` here shows up in the configurator automatically (label,
+# type, range, default), is saved on the keyboard, and with the `via` feature
+# also becomes a VIA custom-menu item. Nothing is laid out by hand: no value
+# ids, no byte offsets, no generator scripts.
+---
+settings:
+  schema: 1          # for my settings only; bump only if an existing setting changes meaning; then add a migration
+  migrations: {}     # e.g. 2: { rename: { old.path: new.path } }. New settings need none:
+                     # they get their default on boards that saved settings before them.
+
+# --- Typing text --------------------------------------------------------------
+# `type:` in the keymap can be any text: one letter, a word, ¯\_(ツ)_/¯.
+# Core picks the fastest method that works on this host for each character,
+# with no OS layout or helper app. The app shows a warning for any character
+# that has no method on the chosen host.
+type_text:
+  host: windows
+  windows:
+    methods: [alt_code_cp1252, alt_x]  # in order of preference
+    # alt_code_cp1252: Alt + 0nnn on the numpad, works everywhere (å ä ö — – ¿ ¡ ...)
+    # alt_x: hex code then Alt+X, for characters outside cp1252 (Word, WordPad, RichEdit only)
+    key_delay: 5ms                     # Windows needs time to see each digit
+    num_lock:                          # Alt codes need Num Lock on
+      confirm_with_host: 250ms         # wait for the host's LED report before typing digits
+      restore_after: 400ms             # one Num Lock round trip for a burst like "åäö"
+      restore_needs_no_mods: true      # Ctrl + Num Lock would be Pause
+
+# --- Navigation remaps (replaces the AutoHotkey script) --------------------
+remaps:
+  alt_mask_key: F22               # tapped before Alt is hidden, so Windows never sees a lone
+                                  # Alt (menu bar / access keys / Alt+Shift language switch)
+  hide_until_released: true       # removed modifiers stay hidden until let go
+  add_before_remove: true         # add Ctrl before Alt is removed
+  groups:
+    ctrl_pgup_pgdn:
+      setting: { label: "Ctrl + PgUp / PgDn = Ctrl + Home / End", default: true }
+      rules:
+        - { on: PgUp, need: Ctrl, send: Home }
+        - { on: PgDn, need: Ctrl, send: End }
+    home_end:
+      setting: { label: "Home / End = Ctrl + Home / End", default: true }
+      rules:
+        - { on: Home, forbid: Ctrl, send: Ctrl+Home }
+        - { on: End,  forbid: Ctrl, send: Ctrl+End }
+    ctrl_arrows:
+      setting: { label: "Ctrl + [Shift] + Left / Right = [Shift] + Home / End", default: true }
+      rules:
+        - { on: Left,  need: Ctrl, forbid: [Alt, Gui], remove: Ctrl, send: Home }
+        - { on: Right, need: Ctrl, forbid: [Alt, Gui], remove: Ctrl, send: End }
+    alt_arrows:
+      setting: { label: "Alt + [Shift] + Left / Right = word jump", default: true }
+      rules:
+        - { on: Left,  need: Alt, forbid: [Ctrl, Gui], remove: Alt, send: Ctrl+Left }
+        - { on: Right, need: Alt, forbid: [Ctrl, Gui], remove: Alt, send: Ctrl+Right }
+    tab_arrows:
+      setting: { label: "Ctrl + Alt + Left / Right = previous / next tab", default: true }
+      rules:
+        - { on: Left,  need: [Ctrl, Alt], forbid: [Shift, Gui], remove: Alt, send: Shift+Tab }
+        - { on: Right, need: [Ctrl, Alt], forbid: [Shift, Gui], remove: Alt, send: Tab }
+
+# --- Pause key ---------------------------------------------------------------
+tap_dance:
+  pause:
+    label: Play / Next
+    taps: [Consumer.PlayPause, Consumer.NextTrack]   # 1 tap, 2 taps
+    fire_at_last: true                               # no 3rd action, so 2 taps fire at once
+    term:
+      setting: { label: Play / Next double-tap window, default: 300ms, min: 100ms, max: 2550ms, step: 10ms }
+
+# --- Tap/Hold keys: any keycode on tap and on hold -------------------------
+tap_hold:
+  slots: 4                                           # TapHold(1)..TapHold(4)
+  hold_when_other_key_pressed: true
+  term:
+    setting: { label: Hold after, default: 200ms, min: 50ms, max: 2550ms, step: 10ms }
+  slot:
+    tap:  { setting: { type: keycode, label: "Tap/Hold {n}: tap" } }
+    hold: { setting: { type: keycode, label: "Tap/Hold {n}: hold" } }
+  defaults:
+    1: { tap: Alt+F23, hold: LGui }                  # Win on hold, PowerToys Command Palette on tap
+
+# --- Lighting: my choices on top of the board's zones and indicators -------
+lighting:
+  underglow:
+    setting:
+      label: Underglow
+      type: choice
+      options: [same_as_keys, own_colour, own_colour_breathing, rainbow, off]
+      default: same_as_keys
+    colour:     { setting: { type: colour, default: { h: 170, s: 255 }, show_if: "underglow in [own_colour, own_colour_breathing]" } }
+    brightness: { setting: { type: range, default: 128, show_if: "underglow not in [same_as_keys, off]" } }
+  paint:                           # per-key colours on top of the effect
+    palette:
+      size: 15                     # each colour has its own brightness; 0 = dark
+      defaults: [[0,255,255], [21,255,255], [43,255,255], [64,255,255], [85,255,255],
+                 [106,255,255], [128,255,255], [149,255,255], [170,255,255], [191,255,255],
+                 [213,255,255], [234,255,255], [0,0,255], [28,96,255], [0,0,0]]
+    on_keyboard: { timeout: 60s }  # pick a brush in the app, then press keys to paint them
+    show: { setting: { label: Show painted key colours, default: true } }
+  indicators:
+    scroll_lock:                   # mic mute state, set by the PC
+      draw_over_zone_off: true
+      defaults: { enabled: true, colour: { h: 0, s: 255 } }   # on, red
+
+# --- Custom behaviour in Rust (src/) ------------------------------------------
+# Declared here so the app and VIA know about them; implemented in src/game_mode.rs.
+custom:
+  keys:
+    game_toggle:    { label: Game, help: Toggle game mode }
+  settings:
+    game:
+      label: Game mode
+      items:
+        active:          { type: toggle, live: true, label: Game mode on }   # not saved
+        follow_num_lock: { type: toggle, default: true, label: Follow the PC's Num Lock }
+        f1_swap:         { type: toggle, default: true, label: F1 sends another key outside game mode }
+        f1_target:       { type: keycode, default: Alt+F23, label: F1 key outside game mode, show_if: f1_swap }
+        bypass:          { type: toggle, default: false, label: Game mode turns off remaps and the AltGr layer }
+        led:             { type: toggle, default: true, label: Light F1 in game mode }
+        led_colour:      { type: colour, default: { h: 85, s: 255 }, show_if: led }
+        led_brightness:  { type: range, default: 255, show_if: led }
+
+# Added to the board's menus (Lighting, USB).
+menus:
+  Lighting: [lighting.underglow, lighting.paint]
+  Tweaks:   [remaps, type_text, tap_dance.pause, tap_hold]
+  Game mode: [custom.game]
+...

@@ -1,0 +1,43 @@
+# What every CTRL gets: lighting capabilities and the board's own hardware
+# settings. Personal behaviour (remaps, tap dances, typed characters ...)
+# belongs in the crate that builds your firmware, not here.
+---
+settings:
+  schema: 1
+
+lighting:
+  effects: all
+  defaults: { effect: cycle_left_right, brightness: 255, speed: 128, color: { h: 0, s: 255, v: 255 } }
+  never_stop_engine: true          # "Off" hides LEDs instead of stopping the engine, so a
+                                   # real off works and indicators still show. VIA's effect 0
+                                   # and the RGB toggle key map to it.
+  zones:
+    groups:
+      keys:      { leds: keys }
+      underglow: { leds: underglow }
+    presets: [all, keys, underglow, off]   # cycled by Lighting.NextZone / Rgb.Toggle; saved
+  indicators:                      # available on every CTRL, off by default
+    caps_lock:
+      when: host.caps_lock
+      led: caps
+      setting: { label: Caps Lock indicator, items: { enabled: { type: toggle, default: false }, colour: { type: colour, default: { h: 0, s: 0 } }, brightness: { type: range, default: 255 } } }
+    scroll_lock:
+      when: host.scroll_lock
+      led: scrl
+      setting: { label: Scroll Lock indicator, items: { enabled: { type: toggle, default: false }, colour: { type: colour, default: { h: 0, s: 0 } }, brightness: { type: range, default: 255 } } }
+
+custom:
+  keys:
+    usb_extra_port:  { label: USB Port, help: "Ctrl+Shift+this: extra USB-C port auto / always on" }
+    usb_power_limit: { label: USB Power, help: "Ctrl+Shift+this: dim LEDs on weak USB ports on / off" }
+  settings:
+    usb:
+      label: USB
+      items:
+        extra_port:  { type: choice, options: [auto, always_on], default: auto, label: Extra USB-C port }
+        power_limit: { type: toggle, default: true, label: Dim LEDs on weak USB ports }
+
+menus:
+  Lighting: [lighting, lighting.indicators]
+  USB: [custom.usb]
+...

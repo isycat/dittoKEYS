@@ -1,0 +1,44 @@
+# Stock default keymap, same as Drop's factory keymap.
+# Every layer names its parent: transparent keys fall through to it.
+# `keys:` is rows (physical rows in hardware_layout.yaml) or a map of key ids.
+# Unlisted keys are transparent.
+---
+layers:
+  base:
+    keys:
+      - [Esc, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, PrintScreen, ScrollLock, Pause]
+      - [Grave, "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", Minus, Equal, Backspace, Insert, Home, PgUp]
+      - [Tab, Q, W, E, R, T, Y, U, I, O, P, LBracket, RBracket, Backslash, Delete, End, PgDn]
+      - [CapsLock, A, S, D, F, G, H, J, K, L, Semicolon, Quote, Enter]
+      - [LShift, Z, X, C, V, B, N, M, Comma, Dot, Slash, RShift, Up]
+      - [LCtrl, LGui, LAlt, Space, RAlt, Layer(fn), App, RCtrl, Left, Down, Right]
+
+  fn:
+    parent: base
+    keys:
+      pscr: Consumer.Mute
+      ins:  Consumer.PlayPause
+      home: Consumer.Stop
+      pgup: Consumer.VolumeUp
+      del:  Consumer.PreviousTrack
+      end:  Consumer.NextTrack
+      pgdn: Consumer.VolumeDown
+      q:    Rgb.SpeedDown
+      w:    Rgb.BrightnessUp
+      e:    Rgb.SpeedUp
+      r:    Rgb.HueUp
+      t:    Rgb.SaturationUp
+      u:    Custom(usb_extra_port)
+      i:    Custom(usb_power_limit)
+      a:    Rgb.Previous
+      s:    Rgb.BrightnessDown
+      d:    Rgb.Next
+      f:    Rgb.HueDown
+      g:    Rgb.SaturationDown
+      z:    Lighting.NextZone
+      b:    Hold(500ms, Bootloader)
+      n:    NkroToggle
+
+  layer2: { parent: base, keys: {} }
+  layer3: { parent: base, keys: {} }
+...
