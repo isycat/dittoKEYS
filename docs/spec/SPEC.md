@@ -5,7 +5,7 @@ For the agent building this. Terse on purpose; every line is a requirement unles
 - **DECIDED**: agreed with the owner. Do not change without asking.
 - **OPEN**: not decided. Pick what fits, say why, and keep it swappable. Do not treat examples as choices.
 
-Use the owner's running Drop CTRL v1 firmware as the authority for the existing layout. Section 6 records the verified firmware defaults. Live VIA overrides take precedence where known. Use `ctrl-diff/drop-ctrl-v1.diff` and the QMK fork `isycat/qmk_firmware` to interpret behaviour. The Rust and configurator mockups illustrate crate structure and UI only.
+Use the owner's running Drop CTRL v1 firmware as the authority for the existing layout. Section 6 records the verified firmware defaults. Live VIA overrides take precedence where known. Use `ctrl-diff/drop-ctrl-v1.diff` and the QMK fork `isycat/qmk_firmware` to interpret behaviour. The Rust mockup sketches crate structure. The [configurator design](../configurator-mockup/index.html) defines the desktop and web UI. Match its layout, typography, spacing, visual states, responsive behavior and interactions. Use actual device data for the key positions, assignments, counts and host state.
 
 Work on `dev` until the owner changes branches. Use Conventional Commits.
 
@@ -190,7 +190,7 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 - No visible horizontal scrollbars anywhere.
 - A proper visual product, not a UI-ified YAML editor.
 
-### Screens and interactions (mock shows all; match its behaviour)
+### Screens and interactions
 - **Top bar**: device (name, connection, firmware crate, protocol); **Num / Caps / Scroll as matching pills** showing host lock state (Scroll pill shows "Mic muted" when on); saved-on-keyboard status; undo/redo; Update firmware.
 - **Board stage**: clickable board drawn from `hardware_layout.yaml` incl. underglow; live LED preview; layer tabs with parent setting per layer; legend.
 - **Keymap**: select key → detail card; key picker with categories and search; modifiers combine with keys; drag and drop from picker onto keys and between keys; per-layer view showing fall-through.
@@ -212,6 +212,8 @@ Keep the architecture open for an **optional** per-board custom UI component for
 - Do not force WASM on all platforms from day 1. Just avoid choices that block this later (e.g. keep the app ↔ keyboard API a clean boundary).
 
 ## 10. Builds
+
+Build and test locally in the development environment. Reserve GitHub Actions for publishing. Do not dispatch, re-run or wait for Actions during development. Leave triggers and Linux jobs unchanged. Keep Windows and macOS matrix entries commented out while minutes are unavailable and gate standalone jobs for those systems on `vars.ACTIONS_MINUTES == 'true'`.
 
 - **Prebuilt firmware path (DECIDED)**: per-chip prebuilt firmware + a config blob generated from YAML, so boards defined purely as data need **no compile at all**. Compile only when custom Rust is involved.
 - **Browser** builds use a **CheerpX** VM. Load the provider-hosted runtime on demand and credit Leaning Technologies. The [community licence](https://cheerpx.io/docs/licensing) covers personal projects, one-person companies, FOSS and technical evaluations. Self-hosting or redistributing the runtime requires a commercial licence. Recheck terms before shipping. Follow the [cross-origin isolation requirements](https://cheerpx.io/docs/getting-started).
