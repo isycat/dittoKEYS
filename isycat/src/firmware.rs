@@ -1,7 +1,7 @@
 use isycat::{
     COLS, DEFAULT, SETTINGS,
     board::{
-        hardware::{self, Delay},
+        hardware::{self},
         mcu::{cortex_m::peripheral::DWT, hid::*, usb_device::prelude::*},
     },
 };
@@ -36,6 +36,13 @@ fn main() -> ! {
     let mut cycles = DWT::cycle_count();
     let mut now = 0u32;
     let mut use_nkro = false;
+    let mut light = isycat::lighting::Light {
+        scroll: Some([0, 255, 255]),
+        game: Some([85, 255, 255]),
+        ..Default::default()
+    };
+    let mut last_power = 0u32;
+    let mut previous = [0u32; 11];
     loop {
         let elapsed = DWT::cycle_count().wrapping_sub(cycles) / 120000;
         now = now.wrapping_add(elapsed);
@@ -95,13 +102,39 @@ fn main() -> ! {
             len = 2;
             toggle_num = false;
         }
-        if let Ok(rows) = hw.matrix.scan(&mut Delay) {
+        if now.wrapping_sub(last_power) >= 5 {
+            last_power = now;
+            let raw = hardware::sample(&hw.adc, 12);
+            hw.leds.power(raw);
+            let bits = hw.shift.bits;
+            let next = if raw < 2200 { bits & !16 } else { bits | 16 };
+            if next != bits {
+                hw.shift.write(next)
+            }
+        }
+        hw.leds.tick(now, light, locks, game.active && game.led);
+        {
+            let rows = hardware::scan(&mut hw.matrix);
+            if rows != previous {
+                for led in &isycat::LEDS[..87] {
+                    let k = led.key.unwrap();
+                    if (rows[k / 8] & !previous[k / 8]) & (1 << (k % 8)) != 0 {
+                        hw.leds.hit = Some(isycat::lighting::Hit {
+                            at: now,
+                            x: led.x,
+                            y: led.y,
+                        })
+                    }
+                }
+                previous = rows;
+            }
             engine.scan(&map, &rows, COLS, now, |event| match event {
                 event @ (Event::Hid(_) | Event::Text(_)) => {
                     let i = (head + len.min(queue.len() - 1)) % queue.len();
                     queue[i] = event;
                     len = (len + 1).min(queue.len());
                 }
+                Event::Action(c @ 0x7820..=0x782a) => light.action(c),
                 Event::Action(0x7e0e) => toggle_num = game.toggle(&mut typing),
                 Event::Action(0x7013)
                     if last == Report::default() && len == 0 && !typing.busy() =>

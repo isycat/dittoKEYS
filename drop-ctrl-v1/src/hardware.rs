@@ -51,7 +51,7 @@ pub struct Hardware {
     pub bus: UsbBusAllocator<UsbBus>,
     pub shift: Shift,
     pub adc: pac::Adc0,
-    pub leds: LedBus,
+    pub leds: crate::leds::Lighting,
     pub hub_active: DynPin,
     pub port_one: bool,
 }
@@ -111,7 +111,7 @@ pub fn init() -> Hardware {
         i2c::PadsFromIds::<Sercom0, hal::gpio::PA08, hal::gpio::PA09>::new(pins.pa08, pins.pa09),
         hub_clock.freq(),
     )
-    .baud(Hertz::Hz(100000))
+    .baud(Hertz::Hz(HUB_HZ))
     .enable();
     let usb_clock = clocks.usb(&clk).unwrap();
     let bus = UsbBusAllocator::new(UsbBus::new(
@@ -151,15 +151,15 @@ pub fn init() -> Hardware {
     delay.delay_us(2);
     shift.write(route);
     let cfg = usb2422::Config {
-        ids: [0x04d8, 0xeec5, 0x0101],
-        strings: ["Massdrop Inc.", "Massdrop Hub", "Unavailable"],
+        ids: HUB_IDS,
+        strings: HUB_NAMES,
         self_powered: true,
         full_speed_only: true,
         bus_power_ma: 40,
         controller_ma: 40,
         include_terminator: true,
     };
-    cfg.attach(&mut hub, 0x2c, &mut delay).unwrap();
+    cfg.attach(&mut hub, HUB_ADDRESS, &mut delay).unwrap();
     let led_clock = clocks.sercom1_core(&clk).unwrap();
     let mut leds = i2c::Config::new(
         &p.mclk,
@@ -167,17 +167,18 @@ pub fn init() -> Hardware {
         i2c::PadsFromIds::<Sercom1, hal::gpio::PA16, hal::gpio::PA17>::new(pins.pa16, pins.pa17),
         led_clock.freq(),
     )
-    .baud(Hertz::Hz(580000))
+    .baud(Hertz::Hz(LED_HZ))
     .enable();
     shift.write(route & !0x20);
     delay.delay_ms(1);
-    for address in [0x50, 0x5f] {
+    for address in crate::ADDRESSES {
         let driver = is31fl3733::Driver {
             address,
-            current_limit: 165,
+            current_limit: crate::CURRENT_LIMIT,
         };
         let _ = driver.init(&mut leds);
     }
+    let leds = crate::leds::Lighting::new(p.dmac, leds);
     Hardware {
         matrix,
         bus,
@@ -187,4 +188,25 @@ pub fn init() -> Hardware {
         hub_active,
         port_one,
     }
+}
+
+/// The CTRL columns occupy PA00..07, so sample them in one register read.
+pub fn scan(matrix: &mut Matrix<DynPin, ROWS, COLS>) -> [u32; ROWS] {
+    if !PACKED {
+        return matrix.scan(&mut Delay).unwrap();
+    }
+    let mut rows = [0; ROWS];
+    // Matrix owns these pins. Only atomic DIR-independent OUTCLR/OUTSET writes
+    // go to the selected line, leaving the other pins on each port untouched.
+    let port = unsafe { &*pac::Port::ptr() };
+    for (row, bits) in matrix.rows.iter().zip(&mut rows) {
+        let id = row.id();
+        let group = port.group(id.group as usize);
+        let mask = 1 << id.num;
+        group.outclr().write(|w| unsafe { w.bits(mask) });
+        Delay.delay_us(matrix.settle_us);
+        *bits = !port.group(0).in_().read().bits() & 255;
+        group.outset().write(|w| unsafe { w.bits(mask) });
+    }
+    rows
 }
