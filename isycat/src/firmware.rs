@@ -58,6 +58,8 @@ fn main() -> ! {
     let mut debug = false;
     let mut last_power = 0u32;
     let mut previous = [0u32; 11];
+    let mut painted = [0u32; 11];
+    let mut paint_at = 0u32;
     loop {
         let elapsed = DWT::cycle_count().wrapping_sub(cycles) / 120000;
         now = now.wrapping_add(elapsed);
@@ -72,7 +74,18 @@ fn main() -> ! {
             if session.request(&mut config, p, status, |data| {
                 writable && hw.storage.save(data).is_ok()
             }) {
-                dirty = (p[0] != 0xd5).then_some(now);
+                match p[..3] {
+                    [0xd5, ..] => dirty = None,
+                    [7, 0, 16] => paint_at = now,
+                    [7, 0, 60] => {
+                        if config.game.active != game.active {
+                            toggle_num = game.toggle(&mut typing);
+                        }
+                    }
+                    [7, 0, 20] => dirty = Some(now),
+                    [7, ..] => {}
+                    _ => dirty = Some(now),
+                }
                 engine.settings = config.settings;
                 typing.timing = config.timing;
                 let active = game.active;
@@ -89,6 +102,86 @@ fn main() -> ! {
             locks = bits
         }
         game.sync(&mut engine, &typing, locks, now);
+        {
+            let mut rows = hardware::scan(&mut hw.matrix);
+            let micros = now
+                .wrapping_mul(1000)
+                .wrapping_add(DWT::cycle_count().wrapping_sub(cycles) / 120);
+            if writable
+                && dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000)
+                && rows == [0; 11]
+                && last == Report::default()
+                && len == 0
+                && !typing.busy()
+            {
+                dirty = None;
+                if let Some(bytes) = config.encode() {
+                    let _ = hw.storage.save(&bytes);
+                }
+            }
+            if now.wrapping_sub(paint_at) > 60_000 {
+                config.paint_mode = false;
+            }
+            if rows != previous {
+                for led in &isycat::LEDS[..87] {
+                    let k = led.key.unwrap();
+                    if (rows[k / 8] & !previous[k / 8]) & (1 << (k % 8)) != 0 {
+                        if config.paint_mode {
+                            painted[k / 8] |= 1 << (k % 8);
+                            config.paint_slots[k] = config.brush;
+                            config.paint[k] = config
+                                .brush
+                                .checked_sub(1)
+                                .map(|i| config.palette[i as usize]);
+                            hw.leds.paint[k] = config.paint[k];
+                            paint_at = now;
+                            dirty = Some(now);
+                        }
+                        hw.leds.hit = Some(isycat::lighting::Hit {
+                            at: now,
+                            x: led.x,
+                            y: led.y,
+                        })
+                    }
+                }
+                previous = rows;
+            }
+            for (row, blocked) in rows.iter_mut().zip(&mut painted) {
+                *blocked &= *row;
+                *row &= !*blocked;
+            }
+            let mods = engine.report().mods;
+            engine.scan_micros(&config.map, &rows, COLS, now, micros, |event| match event {
+                event @ (Event::Hid(_) | Event::Text(..)) => {
+                    let i = (head + len.min(queue.len() - 1)) % queue.len();
+                    queue[i] = event;
+                    len = (len + 1).min(queue.len());
+                }
+                Event::Action(c @ 0x7820..=0x782a) => {
+                    dirty = Some(now);
+                    config.light.action(c)
+                }
+                Event::Action(0x7c00) => isycat::board::mcu::bootloader::jump(),
+                Event::Action(0x7e02) => debug = !debug,
+                Event::Action(0x7e00) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
+                    dirty = Some(now);
+                    config.extra_port = !config.extra_port
+                }
+                Event::Action(0x7e01) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
+                    dirty = Some(now);
+                    config.power_limit = !config.power_limit;
+                    hw.leds.limit = config.power_limit
+                }
+                Event::Action(0x7e0e) => toggle_num = game.toggle(&mut typing),
+                Event::Action(0x7013)
+                    if last == Report::default() && len == 0 && !typing.busy() =>
+                {
+                    dirty = Some(now);
+                    config.nkro = !config.nkro
+                }
+                _ => {}
+            });
+        }
         let mut send = |r: Report| {
             if r.consumer != last.consumer && consumer.send(&r.consumer.to_le_bytes()) {
                 last.consumer = r.consumer
@@ -172,67 +265,5 @@ fn main() -> ! {
         }
         hw.leds
             .tick(now, config.light, locks, game.active && game.led);
-        {
-            let rows = hardware::scan(&mut hw.matrix);
-            let micros = now
-                .wrapping_mul(1000)
-                .wrapping_add(DWT::cycle_count().wrapping_sub(cycles) / 120);
-            if writable
-                && dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000)
-                && rows == [0; 11]
-                && last == Report::default()
-                && len == 0
-                && !typing.busy()
-            {
-                dirty = None;
-                if let Some(bytes) = config.encode() {
-                    let _ = hw.storage.save(&bytes);
-                }
-            }
-            if rows != previous {
-                for led in &isycat::LEDS[..87] {
-                    let k = led.key.unwrap();
-                    if (rows[k / 8] & !previous[k / 8]) & (1 << (k % 8)) != 0 {
-                        hw.leds.hit = Some(isycat::lighting::Hit {
-                            at: now,
-                            x: led.x,
-                            y: led.y,
-                        })
-                    }
-                }
-                previous = rows;
-            }
-            let mods = engine.report().mods;
-            engine.scan_micros(&config.map, &rows, COLS, now, micros, |event| match event {
-                event @ (Event::Hid(_) | Event::Text(..)) => {
-                    let i = (head + len.min(queue.len() - 1)) % queue.len();
-                    queue[i] = event;
-                    len = (len + 1).min(queue.len());
-                }
-                Event::Action(c @ 0x7820..=0x782a) => {
-                    dirty = Some(now);
-                    config.light.action(c)
-                }
-                Event::Action(0x7c00) => isycat::board::mcu::bootloader::jump(),
-                Event::Action(0x7e02) => debug = !debug,
-                Event::Action(0x7e00) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
-                    dirty = Some(now);
-                    config.extra_port = !config.extra_port
-                }
-                Event::Action(0x7e01) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
-                    dirty = Some(now);
-                    config.power_limit = !config.power_limit;
-                    hw.leds.limit = config.power_limit
-                }
-                Event::Action(0x7e0e) => toggle_num = game.toggle(&mut typing),
-                Event::Action(0x7013)
-                    if last == Report::default() && len == 0 && !typing.busy() =>
-                {
-                    dirty = Some(now);
-                    config.nkro = !config.nkro
-                }
-                _ => {}
-            });
-        }
     }
 }

@@ -1,5 +1,14 @@
 use super::*;
-use serde_json::json;
+pub use serde_json::{Value, json};
+
+/// Extend the generated VIA v3 definition with the firmware's controls.
+/// Only the host build parses YAML or links the JSON serializer.
+pub fn menus(features: &str, build: impl FnOnce(&Yaml) -> Value) {
+    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("via.json");
+    let mut definition: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    definition["menus"] = build(&parse(features));
+    fs::write(path, serde_json::to_vec_pretty(&definition).unwrap()).unwrap();
+}
 
 pub(super) fn export(
     board: &Yaml,
