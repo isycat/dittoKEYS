@@ -3,6 +3,7 @@ pub const BOARD: &str = include_str!("../board.yaml");
 pub const LAYOUT: &str = include_str!("../hardware_layout.yaml");
 include!(concat!(env!("OUT_DIR"), "/map.rs"));
 pub const FEATURES: &str = include_str!("../features.yaml");
+pub mod power;
 #[cfg(any(test, target_os = "none"))]
 mod frame_timer;
 #[cfg(target_os = "none")]

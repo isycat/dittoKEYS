@@ -5,6 +5,17 @@ use isycat::{
 type Packet = [u8; 32];
 type Result<T> = std::result::Result<T, String>;
 type Snapshot = (Config, u8, u16);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Telemetry {
+    pub adc: u16,
+    pub extra: bool,
+    pub limited: bool,
+    pub recovering: bool,
+    pub debug: bool,
+    pub read_only: bool,
+    pub save_failed: bool,
+    pub pending: bool,
+}
 trait Transport {
     async fn exchange(&mut self, packet: Packet) -> Result<Packet>;
 }
@@ -51,7 +62,7 @@ async fn documents(link: &mut impl Transport) -> Result<[String; 5]> {
     }
     Ok(docs)
 }
-async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool, u8)> {
+async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool, u8, Telemetry)> {
     let mut request = [0; 32];
     request[0] = command;
     let hello = link.exchange(request).await?;
@@ -71,6 +82,16 @@ async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool
         u16::from_le_bytes([hello[15], hello[16]]),
         hello[17] != 0,
         hello[28],
+        Telemetry {
+            adc: u16::from_le_bytes([hello[29], hello[30]]),
+            extra: hello[31] & 1 != 0,
+            limited: hello[31] & 2 != 0,
+            recovering: hello[31] & 4 != 0,
+            debug: hello[31] & 8 != 0,
+            read_only: hello[31] & 16 != 0,
+            save_failed: hello[31] & 32 != 0,
+            pending: hello[31] & 64 != 0,
+        },
     ))
 }
 async fn transfer(
@@ -78,7 +99,10 @@ async fn transfer(
     apply: Option<Config>,
     expected: Option<u32>,
 ) -> Result<Snapshot> {
-    let (_, _, _, features) = status(link, 0xd0).await?;
+    let (_, _, _, features, info) = status(link, 0xd0).await?;
+    if apply.is_some() && info.read_only {
+        return Err("Settings storage is read-only. No changes were sent.".into());
+    }
     if apply.is_some() && (features & 3 != 3 || expected.is_none()) {
         return Err(
             "The keyboard cannot verify this edit against the last read. No changes were sent."
@@ -154,7 +178,7 @@ async fn transfer(
         return Err("The keyboard readback differs from the requested settings.".into());
     }
     let mut c = Config::decode(&payload).ok_or("Unsupported keyboard configuration.")?;
-    let (locks, voltage, game, _) = status(link, 0xd6).await?;
+    let (locks, voltage, game, _, _) = status(link, 0xd6).await?;
     c.game.active = game;
     Ok((c, locks, voltage))
 }
@@ -198,10 +222,7 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
                 done(result);
                 return;
             }
-            previous = result
-                .as_ref()
-                .ok()
-                .map(|(c, locks, mv)| (*locks, *mv, c.game.active));
+            previous = None;
             done(result);
         }
         #[cfg(not(target_family = "wasm"))]
@@ -227,12 +248,13 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
         }
         match status(&mut transport, 0xd6)
             .await
-            .map(|(locks, mv, game, _)| (locks, mv, game))
+            .map(|(locks, mv, game, _, info)| (locks, mv, game, info))
         {
             Ok(current) if previous != Some(current) => {
                 previous = Some(current);
-                let (locks, mv, active) = current;
+                let (locks, mv, active, info) = current;
                 ui.with_mut(|e| {
+                    e.telemetry = info;
                     e.locks = locks;
                     e.voltage = mv;
                     if e.config.game.active == e.saved.game.active {

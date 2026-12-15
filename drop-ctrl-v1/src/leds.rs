@@ -48,8 +48,6 @@ pub struct Lighting {
     pub fps: u8,
     current: u8,
     requested: u8,
-    average: u16,
-    pub limit: bool,
     pub paint: [Option<Rgb>; 88],
     pub hit: Option<Hit>,
 }
@@ -84,30 +82,12 @@ impl Lighting {
             fps: LED_FPS,
             current: 0,
             requested: 0,
-            average: 0,
-            limit: true,
             paint: [None; 88],
             hit: None,
         }
     }
-    pub fn voltage(&self) -> u16 {
-        self.average
-    }
-    pub fn power(&mut self, raw: u16) {
-        self.average = if self.average == 0 {
-            raw
-        } else {
-            (self.average * 9 + raw) / 10
-        };
-        self.requested = if raw < 2200 {
-            0
-        } else if self.limit && self.average < 2480 {
-            self.requested.saturating_sub(10)
-        } else if !self.limit || self.average > 2540 || self.requested == 0 {
-            self.requested.saturating_add(10).min(CURRENT_LIMIT)
-        } else {
-            self.requested
-        };
+    pub fn request_current(&mut self, value: u8) {
+        self.requested = value.min(CURRENT_LIMIT);
     }
     pub fn tick(&mut self, now: u32, light: Light, locks: u8, game: bool) {
         let channel = self.dma.channel(0);
@@ -119,6 +99,10 @@ impl Lighting {
         let i2c = unsafe { &*pac::Sercom1::ptr() }.i2cm();
         if i2c.status().read().busstate().bits() != 1 || i2c.syncbusy().read().bits() != 0 {
             return;
+        }
+        if self.phase == 0 && self.current > 0 && self.requested == 0 {
+            self.current = 0;
+            self.phase = 1;
         }
         if self.phase == 0 {
             if self.rendered == 0 && !self.timer.due(now, self.fps) {

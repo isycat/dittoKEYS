@@ -14,6 +14,28 @@ macro_rules! number {
     })* };
 }
 number!(u8, u16, u32);
+use isycat::typing::Host;
+impl Field for Host {
+    fn yaml(&self) -> Yaml {
+        Yaml::String(
+            match self {
+                Host::Windows => "windows",
+                Host::Linux => "linux",
+                Host::Mac => "macos",
+            }
+            .into(),
+        )
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        *self = match src.as_str()? {
+            "windows" => Host::Windows,
+            "linux" => Host::Linux,
+            "macos" => Host::Mac,
+            _ => return None,
+        };
+        Some(())
+    }
+}
 impl Field for keyboard_core::macros::Macros {
     fn yaml(&self) -> Yaml {
         crate::macro_editor::yaml(self)
@@ -165,6 +187,11 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
         })?;
     }
     doc.child("typing", |d| {
+        if d.source.is_some_and(|s| s["host"].is_badvalue()) {
+            c.timing.host = Host::Windows;
+        } else {
+            d.value("host", &mut c.timing.host)?;
+        }
         d.value("key_ms", &mut c.timing.key_ms)?;
         d.value("confirm_ms", &mut c.timing.confirm_ms)?;
         d.value("restore_ms", &mut c.timing.restore_ms)
@@ -191,6 +218,12 @@ fn profile(c: &mut Config, source: Option<&Yaml>) -> Result<Yaml> {
         d.value("led_hsv", &mut c.light.game)
     })?;
     doc.child("device", |d| {
+        if !d.source.is_some_and(|s| s["vbus_at_5v"].is_badvalue()) {
+            d.value("vbus_at_5v", &mut c.vbus_at_5v)?;
+            if !matches!(c.vbus_at_5v, 0 | 2200..=4095) {
+                return Err("Expected a VBUS reference of 2200 to 4095 or zero.".into());
+            }
+        }
         d.value("extra_port", &mut c.extra_port)?;
         d.value("power_limit", &mut c.power_limit)?;
         d.value("nkro", &mut c.nkro)?;
@@ -293,7 +326,9 @@ mod tests {
         c.paint_slots[26] = 2;
         c.paint[10] = Some([7, 9, 13]);
         c.timing.key_ms = 17;
+        c.timing.host = Host::Mac;
         c.fps = 52;
+        c.vbus_at_5v = 2871;
         c.settings.altgr_enabled = false;
         c.settings.plain_ralt = false;
         c.settings.altgr_extra = false;
@@ -307,6 +342,23 @@ mod tests {
         let c = Config::default();
         let s = export(&c);
         let field = format!("fps: {}", c.fps);
+        assert_eq!(
+            import(&s.replace("vbus_at_5v: 0", "")).unwrap().vbus_at_5v,
+            0
+        );
+        assert!(import(&s.replace("vbus_at_5v: 0", "vbus_at_5v: 2199")).is_err());
+        assert_eq!(
+            import(&s.replace("host: windows", "")).unwrap().timing.host,
+            Host::Windows
+        );
+        assert_eq!(
+            import(&s.replace("host: windows", "host: linux"))
+                .unwrap()
+                .timing
+                .host,
+            Host::Linux
+        );
+        assert!(import(&s.replace("host: windows", "host: unknown")).is_err());
         assert!(s.contains(&field));
         assert_eq!(import(&s.replace(&field, "")).unwrap().fps, c.fps);
         for invalid in [0, 9, 91] {

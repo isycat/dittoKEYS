@@ -334,7 +334,7 @@ fn texts(ui: Ui, w: f64) {
     });
 }
 fn typing(ui: Ui, w: f64) {
-    use isycat::typing::{Method, method};
+    use isycat::typing::{Host, Method};
     card(w, PANEL, move || {
         let e = ui.get();
         heading("Try any text", false);
@@ -342,24 +342,33 @@ fn typing(ui: Ui, w: f64) {
             ui.with_mut(|s| s.trial = v)
         });
         let mut warning = false;
-        let mut reports = 0u64;
+        let timing = e.config.timing;
+        let mut duration = 0u64;
         for ch in e.trial.chars() {
-            reports += match method(ch) {
-                Method::Key(_) => 2,
-                Method::AltCode(_) => 10,
-                Method::AltX(c) => {
-                    warning = true;
-                    2 + 2 * format!("{:04X}", c as u32).len() as u64
-                }
-            };
+            let how = timing.host.method(ch);
+            warning |= matches!(how, Method::AltX(_));
+            duration += how.estimate_ms(timing.key_ms);
         }
         wrap(move || {
             let e = ui.get();
             for ch in e.trial.chars().take(48) {
-                let (label, ink) = match method(ch) {
+                let (label, ink) = match timing.host.method(ch) {
                     Method::Key(code) => (name(&e.config, code), INK),
                     Method::AltCode(n) => (format!("{ch}   Alt + 0{n:03}"), TEAL),
                     Method::AltX(c) => (format!("{ch}   {:04X} Alt+X", c as u32), WARN),
+                    Method::LinuxUnicode(c) => (
+                        format!("{ch}   Ctrl+Shift+U  {:04X}  Enter", c as u32),
+                        TEAL,
+                    ),
+                    Method::MacUnicode(c) => {
+                        let hex = c
+                            .encode_utf16(&mut [0u16; 2])
+                            .iter()
+                            .map(|unit| format!("{unit:04X}"))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        (format!("{ch}   Hold Option  {hex}"), TEAL)
+                    }
                 };
                 badge(label, CHIP, ink);
             }
@@ -370,7 +379,7 @@ fn typing(ui: Ui, w: f64) {
         note(
             format!(
                 "About {} ms for {} characters, excluding lock changes",
-                reports * u64::from(e.config.timing.key_ms.max(1)),
+                duration,
                 e.trial.chars().count()
             ),
             MUTED,
@@ -390,17 +399,33 @@ fn typing(ui: Ui, w: f64) {
         let t = e.config.timing;
         let defaults = &e.info().defaults;
         let timing = defaults.timing;
-        heading(
-            if defaults.host == "windows" {
-                "Windows · US layout"
-            } else {
-                defaults.host.as_str()
-            },
-            false,
-        );
+        heading("Host system", false);
+        wrap(move || {
+            for (host, label) in [
+                (Host::Windows, "Windows"),
+                (Host::Linux, "Linux"),
+                (Host::Mac, "macOS"),
+            ] {
+                chip(label, t.host == host, move || {
+                    ui.with_mut(|s| s.edit(|c| c.timing.host = host))
+                });
+            }
+        });
         wrap(move || {
             let e = ui.get();
             badge("US keys", CHIP, INK);
+            if t.host != Host::Windows {
+                badge(
+                    if t.host == Host::Linux {
+                        "Ctrl+Shift+U"
+                    } else {
+                        "Option + UTF-16"
+                    },
+                    CHIP,
+                    TEAL,
+                );
+                return;
+            }
             for method in &e.info().defaults.methods {
                 badge(
                     match method.as_str() {
@@ -413,29 +438,41 @@ fn typing(ui: Ui, w: f64) {
                 );
             }
         });
-        note("Num Lock is restored after typing.", MUTED);
+        match t.host {
+            Host::Windows => note("Num Lock is restored after typing.", MUTED),
+            Host::Linux => note(
+                "Use a US layout and an input method that supports Ctrl+Shift+U, followed by hexadecimal digits and Enter.",
+                MUTED,
+            ),
+            Host::Mac => note(
+                "Select Unicode Hex Input as the macOS input source. Option stays held across both UTF-16 units for characters such as emoji.",
+                MUTED,
+            ),
+        }
         range("Key delay", t.key_ms, 1, 100, 1, " ms", move |v, id| {
             ui.with_mut(|s| s.adjust(id, |c| c.timing.key_ms = v))
         });
-        range(
-            "Num Lock wait",
-            t.confirm_ms,
-            10,
-            2500,
-            10,
-            " ms",
-            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.confirm_ms = v)),
-        );
-        range(
-            "Restore after",
-            t.restore_ms,
-            0,
-            5000,
-            10,
-            " ms",
-            move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.restore_ms = v)),
-        );
-        button("Reset timing", false, t != timing, move || {
+        if t.host == Host::Windows {
+            range(
+                "Num Lock wait",
+                t.confirm_ms,
+                10,
+                2500,
+                10,
+                " ms",
+                move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.confirm_ms = v)),
+            );
+            range(
+                "Restore after",
+                t.restore_ms,
+                0,
+                5000,
+                10,
+                " ms",
+                move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.restore_ms = v)),
+            );
+        }
+        button("Reset host and timing", false, t != timing, move || {
             ui.with_mut(|s| s.edit(|c| c.timing = timing))
         });
     });
@@ -668,8 +705,46 @@ fn device(ui: Ui, w: f64) {
         if !d.bootloader.is_empty() {
             note(format!("Bootloader   {}", d.bootloader), MUTED)
         }
-        if e.connected && e.voltage > 0 {
-            title(format!("VBUS   {} mV", e.voltage), 16., INK)
+        if e.connected {
+            let t = e.telemetry;
+            if e.voltage > 0 {
+                title(format!("VBUS   {} mV", e.voltage), 16., INK)
+            }
+            if t.adc > 0 {
+                note(format!("VBUS sensor   {} ADC counts", t.adc), TEAL)
+            } else if e.voltage == 0 {
+                note("VBUS reading unavailable", MUTED)
+            }
+            wrap(move || {
+                badge(
+                    if t.extra {
+                        "Extra port on"
+                    } else {
+                        "Extra port off"
+                    },
+                    CHIP,
+                    INK,
+                );
+                badge(if t.debug { "Debug on" } else { "Debug off" }, CHIP, MUTED);
+                if t.limited {
+                    badge("Current reduced", CHIP, WARN);
+                }
+                if t.recovering {
+                    badge("LEDs paused for power recovery", CHIP, WARN);
+                }
+            });
+            if t.read_only {
+                note(
+                    "Storage is read-only. Apply is unavailable. You can export your edits as a profile.",
+                    WARN,
+                );
+            }
+            if t.save_failed {
+                note("Saving to keyboard storage failed.", WARN);
+            }
+            if t.pending {
+                note("Waiting for the keyboard to save. Keep it connected.", WARN);
+            }
         }
         if !e.connected {
             note(
@@ -679,6 +754,58 @@ fn device(ui: Ui, w: f64) {
         }
     });
     files::profile(ui, w);
+    card(w, PANEL, move || {
+        let e = ui.get();
+        heading("VBUS calibration", true);
+        let reference = e.config.vbus_at_5v;
+        if reference == 0 {
+            note(
+                "No reference set. The keyboard can report raw ADC counts.",
+                MUTED,
+            );
+        } else {
+            note(
+                format!("Editor reference   {reference} counts at 5.000 V"),
+                TEAL,
+            );
+        }
+        note(
+            "Use the ADC count observed on this keyboard at a measured 5.000 V. Leave this blank without a measured reference. Profiles retain this value.",
+            MUTED,
+        );
+        field(
+            "Reference count (2200–4095)",
+            e.calibration.clone(),
+            move |v| ui.with_mut(|s| s.calibration = v),
+        );
+        let value = e
+            .calibration
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (2200..=4095).contains(n));
+        if value.is_none() && !e.calibration.trim().is_empty() {
+            note("Enter a whole number from 2200 to 4095.", WARN);
+        }
+        wrap(move || {
+            button(
+                "Set reference",
+                true,
+                value.is_some_and(|v| v != reference) && !e.busy,
+                move || {
+                    if let Some(v) = value {
+                        ui.with_mut(|s| s.edit(|c| c.vbus_at_5v = v));
+                    }
+                },
+            );
+            button(
+                "Clear reference",
+                false,
+                reference != 0 && !e.busy,
+                move || ui.with_mut(|s| s.edit(|c| c.vbus_at_5v = 0)),
+            );
+        });
+    });
     files::custom(ui, w, false);
 }
 

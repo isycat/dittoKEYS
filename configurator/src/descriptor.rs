@@ -112,7 +112,6 @@ impl Group {
 #[derive(Debug)]
 pub struct Defaults {
     pub timing: Timing,
-    pub host: String,
     pub methods: Vec<String>,
     pub hsv: Rgb,
     pub speed: u8,
@@ -176,7 +175,7 @@ impl Defaults {
     fn parse(board: &Yaml, personal: &Yaml, leds: &Yaml) -> Self {
         let text = &personal["type_text"];
         let host = title_or(&text["host"], "windows");
-        let params = &text[host.as_str()];
+        let params = &text["windows"];
         let methods = params["methods"]
             .as_vec()
             .into_iter()
@@ -185,6 +184,12 @@ impl Defaults {
             .take(8)
             .collect();
         let timing = Timing {
+            host: match host.as_str() {
+                "linux" => isycat::typing::Host::Linux,
+                "macos" => isycat::typing::Host::Mac,
+                "windows" => isycat::typing::Host::Windows,
+                _ => isycat::TIMING.host,
+            },
             key_ms: ms(&params["key_delay"], isycat::TIMING.key_ms),
             confirm_ms: ms(
                 &params["num_lock"]["confirm_with_host"],
@@ -238,7 +243,6 @@ impl Defaults {
         });
         let game = &personal["custom"]["settings"]["game"]["items"];
         Self {
-            host,
             methods,
             timing,
             effect,

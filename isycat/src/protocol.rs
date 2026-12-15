@@ -67,6 +67,8 @@ pub struct Status {
     pub matrix: [u32; 11],
     pub locks: u8,
     pub millivolts: u16,
+    pub adc: u16,
+    pub flags: u8,
     pub game: bool,
 }
 impl Session {
@@ -95,6 +97,8 @@ impl Session {
                 p[20..24].copy_from_slice(&LAYOUT_ID.to_le_bytes());
                 p[24..28].copy_from_slice(&status.uptime.to_le_bytes());
                 p[28] = 3; // Macro extension and optional compare-before-commit
+                p[29..31].copy_from_slice(&status.adc.to_le_bytes());
+                p[31] = status.flags;
                 if p[0] == 0xd0 {
                     self.next = 0;
                     self.snapshot = 0;

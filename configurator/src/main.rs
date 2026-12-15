@@ -146,11 +146,24 @@ fn header(ui: Ui, width: f64) {
                     if active { INK } else { MUTED },
                 );
             }
+            let storage = if !e.connected {
+                None
+            } else if e.telemetry.save_failed {
+                Some("Save failed")
+            } else if e.telemetry.read_only {
+                Some("Read-only")
+            } else if e.telemetry.pending {
+                Some("Saving…")
+            } else {
+                None
+            };
             if wide {
                 spacer().modifier(Modifier::new().width(Dp((width - 895.).max(0.))));
                 title(
                     if e.busy {
                         "Working…"
+                    } else if let Some(message) = storage {
+                        message
                     } else if e.changed() {
                         "Unsent edits"
                     } else if e.connected {
@@ -159,8 +172,14 @@ fn header(ui: Ui, width: f64) {
                         "Offline"
                     },
                     13.,
-                    if e.changed() { WARN } else { MUTED },
+                    if e.changed() || storage.is_some() {
+                        WARN
+                    } else {
+                        MUTED
+                    },
                 );
+            } else if let Some(message) = storage {
+                title(message, 13., WARN);
             }
             for undo in [true, false] {
                 let enabled = e.has(undo) && !e.busy;
@@ -188,7 +207,7 @@ fn header(ui: Ui, width: f64) {
             button(
                 "Apply",
                 true,
-                e.connected && e.changed() && !e.busy && !e.request_read,
+                e.connected && e.changed() && !e.busy && !e.request_read && !e.telemetry.read_only,
                 move || transfer(ui, true, false),
             );
             chip("Firmware", e.page == Page::Device, move || {
@@ -430,11 +449,20 @@ fn preview_snapshot() {
             renderer.resize(530, 840);
             renderer.render_frames(3);
         }
-        if page == "behaviour" {
-            for (name, times, frames, expected) in [
-                ("Tap once or twice", 2, 1, "Double tap"),
-                ("Press and hold", 1, 16, "Hold   ·"),
-            ] {
+        if matches!(page, "behaviour" | "typing") {
+            let cases: &[(&str, usize, u32, &str)] = if page == "typing" {
+                &[
+                    ("Linux", 1, 1, "Ctrl+Shift+U  00E5  Enter"),
+                    ("macOS", 1, 1, "Hold Option  00E5"),
+                    ("Windows", 1, 1, "Alt + 0229"),
+                ]
+            } else {
+                &[
+                    ("Tap once or twice", 2, 1, "Double tap"),
+                    ("Press and hold", 1, 16, "Hold   ·"),
+                ]
+            };
+            for &(name, times, frames, expected) in cases {
                 let area = renderer
                     .inspect_components()
                     .matching_label(name)

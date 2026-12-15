@@ -41,8 +41,8 @@ fn main() -> ! {
     let writable = restore(&hw.storage, &mut config);
     hw.leds.paint = config.paint;
     hw.leds.fps = config.fps;
-    hw.leds.limit = config.power_limit;
     let mut dirty = None;
+    let mut save_failed = false;
     let mut session = Session::default();
     let mut engine = Engine::new(config.settings);
     let mut queue = [Event::Hid(Report::default()); 64];
@@ -59,10 +59,12 @@ fn main() -> ! {
     let mut now = 0u32;
     let mut use_nkro = config.nkro;
     let mut configured = false;
-    let mut cc = None;
-    let mut unplug = false;
+    let mut power = isycat::board::power::Power::new();
+    let mut last_cc = 0u32;
     let mut debug = false;
     let mut last_power = 0u32;
+    let mut active_since = None;
+    let mut awake = false;
     let mut previous = [0u32; 11];
     let mut painted = [0u32; 11];
     let mut paint_at = 0u32;
@@ -95,11 +97,20 @@ fn main() -> ! {
                 uptime: now,
                 matrix: previous,
                 locks,
-                millivolts: 0,
+                millivolts: power.millivolts(config.vbus_at_5v),
+                adc: power.adc().unwrap_or(0),
+                flags: power.extra() as u8
+                    | (u8::from(power.current() < isycat::board::CURRENT_LIMIT) << 1)
+                    | (u8::from(!power.enabled()) << 2)
+                    | (u8::from(debug) << 3)
+                    | (u8::from(!writable) << 4)
+                    | (u8::from(save_failed) << 5)
+                    | (u8::from(dirty.is_some()) << 6),
                 game: game.active,
             };
             if session.request(&mut config, p, status, |data| {
-                writable && hw.storage.save(data).is_ok()
+                save_failed = !writable || hw.storage.save(data).is_err();
+                !save_failed
             }) {
                 match p[..3] {
                     [0xd5, ..] => {
@@ -123,7 +134,6 @@ fn main() -> ! {
                 game.active = active;
                 hw.leds.paint = config.paint;
                 hw.leds.fps = config.fps;
-                hw.leds.limit = config.power_limit;
             }
         });
         if last == Report::default() && len == 0 && !typing.busy() && resume.is_none() {
@@ -147,9 +157,9 @@ fn main() -> ! {
                 && resume.is_none()
             {
                 dirty = None;
-                if let Some(bytes) = config.encode() {
-                    let _ = hw.storage.save(&bytes);
-                }
+                save_failed = config
+                    .encode()
+                    .is_none_or(|bytes| hw.storage.save(&bytes).is_err());
             }
             if now.wrapping_sub(paint_at) > 60_000 {
                 config.paint_mode = false;
@@ -209,7 +219,6 @@ fn main() -> ! {
                 Event::Action(0x7e01) if mods & 0x11 != 0 && mods & 0x22 != 0 => {
                     dirty = Some(now);
                     config.power_limit = !config.power_limit;
-                    hw.leds.limit = config.power_limit
                 }
                 Event::Action(0x7e0e) => toggle_num = game.toggle(&mut typing),
                 Event::Action(0x7013)
@@ -327,22 +336,29 @@ fn main() -> ! {
             len = 3;
             toggle_num = false;
         }
-        if now.wrapping_sub(last_power) >= 5 {
+        if now.wrapping_sub(last_power) > 5 {
             last_power = now;
             let raw = hardware::sample(&hw.adc, 12);
-            hw.leds.power(raw);
-            let bits = hw.shift.bits;
+            power.sample(raw, &mut config.power_limit, &mut config.extra_port);
+            hw.leds.request_current(power.current());
+        }
+        if now.wrapping_sub(last_cc) > 10 {
+            last_cc = now;
             let sample = hardware::sample(&hw.adc, if hw.port_one { 13 } else { 14 });
-            let avg = cc.map_or(sample, |v: u16| (v * 9 + sample) / 10);
-            cc = Some(avg);
-            if raw < 2200 {
-                unplug = true
-            } else if avg > 900 {
-                unplug = false
-            }
+            power.port(sample, config.extra_port);
+        }
+        if device.state() != UsbDeviceState::Configured {
+            active_since = None;
+            awake = false;
+        } else if !awake {
+            awake = now.wrapping_sub(*active_since.get_or_insert(now)) > 250;
+        }
+        let led_on = awake && power.enabled();
+        {
+            let bits = hw.shift.bits;
             let extra = if hw.port_one { 0x100 } else { 0x200 };
-            let mut next = if raw < 2200 { bits & !16 } else { bits | 16 };
-            if !unplug && (config.extra_port || avg < 900) {
+            let mut next = if led_on { bits | 16 } else { bits & !16 };
+            if power.extra() {
                 next = (next | extra) & !0x400
             } else {
                 next = (next & !extra) | 0x400
@@ -351,7 +367,9 @@ fn main() -> ! {
                 hw.shift.write(next)
             }
         }
-        hw.leds
-            .tick(now, config.light, locks, game.active && game.led);
+        if led_on {
+            hw.leds
+                .tick(now, config.light, locks, game.active && game.led);
+        }
     }
 }

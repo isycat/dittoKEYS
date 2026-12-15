@@ -37,6 +37,8 @@ impl Text {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    /// Raw VBUS ADC reading at a measured 5 V. Zero means uncalibrated.
+    pub vbus_at_5v: u16,
     pub fps: u8,
     pub macros: keyboard_core::macros::Macros,
     pub map: Map,
@@ -67,6 +69,7 @@ impl Default for Config {
         Self {
             macros: Default::default(),
             fps: crate::board::LED_FPS,
+            vbus_at_5v: 0,
             map: DEFAULT,
             settings: SETTINGS,
             timing: TIMING,
@@ -267,6 +270,10 @@ impl Config {
         w.word(macros.len() as u16);
         w.put(macros);
         w.put(&[self.fps, self.timing.host as u8 + 1]);
+        if !matches!(self.vbus_at_5v, 0 | 2200..=4095) {
+            return None;
+        }
+        w.word(self.vbus_at_5v);
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -401,6 +408,10 @@ impl Config {
                             3 => Host::Mac,
                             _ => return None,
                         };
+                        c.vbus_at_5v = r.word()?;
+                        if !matches!(c.vbus_at_5v, 0 | 2200..=4095) {
+                            return None;
+                        }
                     }
                     _ => return None,
                 }
