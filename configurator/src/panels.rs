@@ -5,7 +5,7 @@ mod behaviour;
 mod lighting;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
-use lighting::{colour_sliders, set_colour};
+use lighting::{colour_selector, set_colour};
 
 fn segments<const N: usize>(
     labels: [&'static str; N],
@@ -610,10 +610,13 @@ fn game_light(ui: Ui, w: f64) {
                     ui.with_mut(|s| s.edit(|c| c.game.led = v))
                 }),
                 ("led_colour", "colour") => {
-                    note(label, MUTED);
-                    colour_sliders(ui, 5, hsv);
+                    colour_selector(ui, 5, hsv);
                 }
-                ("led_brightness", "range") => {
+                ("led_brightness", "range")
+                    if !game.items.iter().any(|f| {
+                        f.id == "led_colour" && f.kind == "colour" && f.visible(&e.config)
+                    }) =>
+                {
                     let b = field.bounds;
                     range(
                         label,

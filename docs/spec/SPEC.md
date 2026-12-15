@@ -9,6 +9,8 @@ Use the owner's running Drop CTRL v1 firmware as the authority for the existing 
 
 Work on `dev` until the owner changes branches. Use Conventional Commits.
 
+Keep requirements and design decisions in this specification.
+
 ---
 
 ## 1. Why
@@ -64,7 +66,7 @@ Mostly YAML; Rust only for hardware the core can't describe. See `rust-mockup/dr
 - **`keymap.yaml`**: layers; each has `parent`; `keys:` either rows (physical rows, left to right) or a map of key ids; unlisted keys transparent.
 - **`features.yaml`**: `settings.schema` + `migrations`; feature blocks (lighting, indicators, remaps, tap dance, tap/hold, type_text, custom keys, custom settings); `menus` grouping settings for the app/VIA. Any `setting:` (label, type, default, min/max/step, `show_if`, `live`) appears in the app automatically, is saved on the keyboard, and with `via` becomes a VIA custom-menu item. No value ids or byte offsets written by hand.
 - Personal crate's YAML layers on top of the board's (adds to menus, overrides defaults, replaces keymap).
-- Setting types used so far: toggle, range, choice, colour (HSV), keycode, duration (ms).
+- Setting types used so far: toggle, range, choice, colour (RGBA selector, HSV on device), keycode, duration (ms).
 
 OPEN: exact YAML schema names (mockup is a sketch), how macros parse YAML (proc macro vs build.rs), validation/error messages.
 
@@ -111,7 +113,8 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 - The CTRL storage record appends remap name keys and a matrix and layer fingerprint to the USB snapshot. Remap keys use the low 16 bits of FNV-1a over the UTF-8 group name. The generator rejects collisions within the declared names and rename history. Preserve historical names when renaming. Each migration in `settings.migrations` uses its destination schema number and a `rename` map from `remaps.groups.old` to `remaps.groups.new`. The loader accepts the original v1 order, starts new groups at their YAML defaults and leaves newer schemas or incompatible matrices read-only. General conversions and named storage for other settings remain open.
 
 ### Lighting
-- Effects (mock: solid, breathing, cycle all, cycle left→right, cycle up↓down, rainbow chevron, spiral, raindrops, reactive, splash), brightness, speed, HSV colour.
+- Effects (mock: solid, breathing, cycle all, cycle left→right, cycle up↓down, rainbow chevron, spiral, raindrops, reactive, splash), speed and colour.
+- Use one compact RGBA selector per colour for effects, underglow, paint, lock indicators and the F1 game indicator. A controls LED brightness from 0 to 255. Preview the actual LED output. Rainbow underglow only exposes brightness. The firmware and VIA keep HSV, so RGB intensity and A combine into V on save.
 - **Zones** cycle through All, Keys, Underglow and Off. Off hides the underlying effect while the engine keeps running. On the CTRL, painted keys remain visible over Off and Underglow when paint is shown or the brush is active. Indicators can override the zone.
 - The CTRL uses the v12 perceptual lightness curve, speed 127 by default, and perimeter order for underglow rainbow. A stored brightness of 128 maps to PWM 48.
 - **Lock indicators** (board-level, off by default): Caps Lock, Scroll Lock; each enabled, colour, brightness; option to draw over zone Off.
@@ -192,7 +195,7 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 
 ### Screens and interactions
 - The desktop window opens without a console. Match the dittoCODE host frame with a plain keyboard icon, dittoKEYS title, menu, undo and redo with history, and window controls. Omit document tabs. The browser uses its own frame.
-- On wide screens the navigation rail starts directly below the desktop title bar and spans the device header and editor. Keep the compact navigation row on narrow screens.
+- On wide screens the navigation rail starts directly below the desktop title bar and spans the device header and editor. Centre the 36 dp firmware button on the rail and device header with a 48 dp hit target. Keep the compact navigation row on narrow screens.
 - Present firmware source and protocol as separate single-choice groups. Keep recovery file selection secondary to the simulation action, and distinguish simulated results from hardware verification.
 - Keep all 87 keys at identical positions across the CTRL board views, layers and behaviour choices for a given viewport and scroll offset. Use one fixed-height control strip above the board. Put variable-height layer settings and their menus below it. Animate selection and presses with Material 3 Expressive springs within the control bounds. Respect reduced motion and keep the board stationary. Omit the permanent key interaction tutorial and Base explanation.
 - **Top bar**: device (name, connection, firmware crate, protocol); **Num / Caps / Scroll as matching pills** showing host lock state (Scroll pill shows "Mic muted" when on); saved-on-keyboard status, undo/redo on web and Update firmware.

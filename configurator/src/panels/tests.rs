@@ -23,8 +23,14 @@ fn preview() {
                         .item_spacing(Dp(12.))
                         .children(move || {
                             let page = ui.with(|s| s.page);
-                            chip("Lighting", page == Page::Lighting, move || {
-                                ui.with_mut(|s| s.navigate(Page::Lighting))
+                            row().children(move || {
+                                for (label, target) in
+                                    [("Lighting", Page::Lighting), ("Game mode", Page::Game)]
+                                {
+                                    chip(label, page == target, move || {
+                                        ui.with_mut(|s| s.navigate(target))
+                                    });
+                                }
                             });
                             compost_ui::key(page as usize, || {
                                 toolbar(ui, page, 1080.);
@@ -55,12 +61,24 @@ fn interactions() {
         ("hold", "Tap/Hold keys", "Press and hold", 1, 1),
         ("held", "Press and hold", "Hold   ·", 1, 16),
         ("effects", "Lighting", "Breathing", 1, 1),
-        ("hue", "Hue", "Preview with Scroll Lock on", 1, 1),
+        ("picker", "Effect colour", "Effect colour red", 1, 1),
+        (
+            "brightness",
+            "Effect colour LED brightness",
+            "Preview with Scroll Lock on",
+            1,
+            1,
+        ),
+        ("closed", "Effect colour", "A 128", 1, 1),
         ("reactive", "Reactive", "Click the keyboard", 1, 1),
         ("paint", "Paint keys", "Colour 1", 1, 1),
         ("brush", "Colour 3", "Colour 3  ·", 1, 1),
         ("erase", "Erase", "Clear all paint", 1, 1),
         ("end", "Done", "Breathing", 1, 1),
+        ("game", "Game mode", "F1 colour", 1, 1),
+        ("f1", "F1 colour", "F1 colour LED brightness", 1, 1),
+        ("f1-red", "F1 colour red", "#80FF00", 1, 1),
+        ("f1-dim", "F1 colour LED brightness", "A 128", 1, 1),
     ] {
         for _ in 0..clicks {
             let rect = renderer
@@ -85,7 +103,24 @@ fn interactions() {
             &pixels,
         )
         .unwrap();
-        if page == "hue" {
+        if page == "game" {
+            for label in [
+                "Brightness",
+                "Saturation",
+                "Hue",
+                "F1 colour LED brightness",
+            ] {
+                assert!(
+                    renderer
+                        .inspect_components()
+                        .matching_label(label)
+                        .next()
+                        .is_none(),
+                    "unexpected standalone {label}"
+                );
+            }
+        }
+        if page == "brightness" {
             assert!(
                 renderer
                     .inspect_components()
@@ -93,7 +128,7 @@ fn interactions() {
                     .iter()
                     .filter_map(|n| n.semantics()?.label.as_deref())
                     .any(|s| s == "128"),
-                "expected a half-scale hue after clicking the centre"
+                "expected a half-scale brightness after clicking the centre"
             );
         }
         assert!(
