@@ -1,0 +1,36 @@
+//! Release engineering only. No project paths or commands from the editor.
+#![forbid(unsafe_code)]
+mod image;
+#[cfg(target_os = "linux")]
+mod provision;
+mod stage;
+use std::{env, path::Path, process::ExitCode};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn run() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [cmd,destination] if cmd=="stage" => {
+            let root=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            stage::prepare(root, Path::new(destination))
+        }
+        #[cfg(target_os="linux")]
+        [cmd,kind,kit,root] if cmd=="provision" => {
+            provision::prepare(kind,Path::new(kit),Path::new(root))
+        }
+        [cmd,kind,root,output] if cmd=="pack" => {
+            image::pack(kind,Path::new(root),Path::new(output))
+        }
+        _=>Err("usage: assemble stage NEW_DIRECTORY | provision KIND KIT NEW_ROOT | pack KIND PREPARED_ROOT NEW_IMAGE".into()),
+    }
+}
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("assemble: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

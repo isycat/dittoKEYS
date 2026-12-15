@@ -4,9 +4,11 @@ The editor supplies a UTF-8 replacement for `isycat/src/game_mode.rs` and select
 
 ## Image contents
 
+Use the [release image assembly guide](../docs/build-guest/README.md) for staging, provisioning, prewarming and verification.
+
 - Install the guest executable as `/usr/bin/ditto-build` inside Linux. Use a matching Linux target for each desktop architecture and i686 Linux for CheerpX.
 - Install stock Cargo, rustc, rust-lld and the `thumbv7em-none-eabihf` standard library under `/opt/rust`. Include the host linker and system libraries needed for Cargo build scripts.
-- Prepare an unprivileged user with a writable `/work`, an offline Cargo cache at `/work/cargo` and this locked workspace at `/work/dittoKEYS`. Include all workspace and path dependency manifests. Prebuild both profiles at these exact paths. Keep user credentials and host Cargo configuration out of the image.
+- Give UID/GID 1000 a writable `/work`, an empty Cargo home at `/work/cargo` and the staged firmware workspace with vendored dependencies at `/work/dittoKEYS`. Prebuild both profiles at these exact paths. Keep user credentials and host Cargo configuration out of the image.
 - For the [desktop runtime](../build-vm/README.md), prepare a writable in-memory overlay over the read-only root and grant the worker access to `/dev/virtio-ports/ditto.build`. Start the executable with no arguments.
 - For the browser, create `/input`, `/output`, `/dev` and `/proc` mount points. The worker runs as UID/GID 1000 with `--browser`. Serve the prepared ext2 image next to the web application with HTTP byte ranges. Set `DITTOKEYS_WEB_IMAGE` at build time to its versioned filename without the extension. Use only letters, digits, underscores and hyphens. Change the name whenever the image changes to avoid reusing an incompatible IndexedDB overlay. The [CheerpX quickstart](https://cheerpx.io/docs/getting-started) lists the required COOP and COEP headers.
 
