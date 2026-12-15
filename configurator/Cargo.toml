@@ -8,7 +8,7 @@ publish = false
 keyboard-core = {path="../keyboard-core"}
 compost-ui = "0.1.4"
 compost-components = { package = "compost-ui-components", version = "0.1.2", default-features = false }
-isycat = { path = "../isycat", features = ["native"] }
+isycat = { path = "../isycat", default-features = false, features = ["native"] }
 compost-foundation = { package = "compost-ui-foundation", version = "0.1.0" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]

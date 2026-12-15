@@ -108,6 +108,12 @@ impl Session {
         }
         #[cfg(not(feature = "native"))]
         let _ = (&status, &mut persist);
+        #[cfg(feature = "via")]
+        if matches!(p[0], 7..=9) {
+            c.game.active = status.game;
+            crate::via::custom(c, p);
+            return matches!(p[0], 7 | 9);
+        }
         crate::handle(&mut c.map, p);
         matches!(p[0], 5 | 6 | 0x13)
     }

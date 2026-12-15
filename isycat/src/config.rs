@@ -39,7 +39,12 @@ impl Text {
 pub struct Config {
     pub map: Map,
     pub light: Light,
+    pub scroll_hsv: Rgb,
     pub paint: [Option<Rgb>; 88],
+    pub paint_slots: [u8; 88],
+    pub palette: [Rgb; 15],
+    pub brush: u8,
+    pub paint_mode: bool,
     pub settings: Settings,
     pub timing: Timing,
     pub game: GameMode,
@@ -62,12 +67,17 @@ impl Default for Config {
             settings: SETTINGS,
             timing: TIMING,
             game: GAME,
+            scroll_hsv: [0, 255, 255],
             light: Light {
                 scroll: Some([0, 255, 255]),
                 game: Some([85, 255, 255]),
                 ..Light::default()
             },
             paint: [None; 88],
+            paint_slots: [0; 88],
+            palette: crate::PALETTE,
+            brush: 0,
+            paint_mode: false,
             extra_port: false,
             power_limit: true,
             nkro: false,
@@ -221,6 +231,19 @@ impl Config {
                 w.put(s.as_bytes())
             }
         }
+        // Keep the text offsets stable. Two four-bit brush indices fit in a byte.
+        // All zeroes in the extension denote a snapshot from before palette support.
+        w.put(&[1]);
+        for colour in self.palette {
+            w.put(&colour);
+        }
+        for pair in self.paint_slots.chunks_exact(2) {
+            if pair[0] > 15 || pair[1] > 15 {
+                return None;
+            }
+            w.put(&[pair[0] | (pair[1] << 4)]);
+        }
+        w.put(&self.scroll_hsv);
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -296,6 +319,20 @@ impl Config {
         if c.text_bytes() > 480 {
             return None;
         }
+        match r.byte()? {
+            0 => {}
+            1 => {
+                for colour in &mut c.palette {
+                    *colour = r.rgb()?;
+                }
+                for pair in c.paint_slots.chunks_exact_mut(2) {
+                    let byte = r.byte()?;
+                    pair.copy_from_slice(&[byte & 15, byte >> 4]);
+                }
+                c.scroll_hsv = r.rgb()?;
+            }
+            _ => return None,
+        }
         Some(c)
     }
 }
@@ -304,6 +341,12 @@ fn round_trip() {
     let mut c = Config::default();
     c.map.set_parent(4, 2);
     c.paint[10] = Some([2, 44, 55]);
+    c.paint_slots[10] = 15;
+    c.palette[14] = [2, 44, 55];
+    for text in &mut c.texts {
+        *text = Text::new("012345678901234567890123456789", "").unwrap();
+    }
+    assert_eq!(Config::decode(&c.encode().unwrap()), Some(c.clone()));
     c.texts[6] = Text::new("Hej!", "HEY").unwrap();
     let b = c.encode().unwrap();
     assert_eq!(Config::decode(&b), Some(c));

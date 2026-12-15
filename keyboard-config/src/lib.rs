@@ -217,7 +217,7 @@ fn keycode(name: &str, custom: &[&str]) -> u16 {
 }
 
 #[cfg(feature = "via")]
-mod via;
+pub mod via;
 
 fn modifier(s: &str) -> u8 {
     match s {
@@ -291,6 +291,55 @@ pub fn settings(board: &str, features: &str) {
     let toggle = |name: &str| game[name]["default"].as_bool().unwrap();
     let out=out+&format!("pub const TIMING:keyboard_core::typing::Timing=keyboard_core::typing::Timing{{key_ms:{},confirm_ms:{},restore_ms:{}}};
  pub const GAME:game_mode::GameMode=game_mode::GameMode{{active:false,follow:{},swap:{},target:{},bypass:{},led:{}}};",ms(&w["key_delay"]),ms(&lock["confirm_with_host"]),ms(&lock["restore_after"]),toggle("follow_num_lock"),toggle("f1_swap"),chord(&game["f1_target"]["default"]),toggle("bypass"),toggle("led"));
+    let paint = &f["lighting"]["paint"]["palette"];
+    let group_labels: Vec<_> = remaps["groups"]
+        .as_hash()
+        .unwrap()
+        .values()
+        .map(|g| string(&g["setting"]["label"]))
+        .collect();
+    let game_labels: Vec<_> = game
+        .as_hash()
+        .unwrap()
+        .iter()
+        .map(|(key, item)| {
+            let name = string(key);
+            let label = item["label"].as_str().unwrap_or(match name {
+                "led_colour" => "F1 light colour",
+                "led_brightness" => "F1 light brightness",
+                _ => name,
+            });
+            (name, label)
+        })
+        .collect();
+    let out = out
+        + &format!(
+            "pub const GROUP_LABELS:&[&str]=&{group_labels:?};
+        pub const GAME_LABELS:&[(&str,&str)]=&{game_labels:?};
+        pub const GAME_TITLE:&str={:?}; pub const MCU:&str={:?};
+        pub const LED_DRIVER:&str={:?}; pub const USB_HUB:&str={:?};",
+            f["custom"]["settings"]["game"]["label"]
+                .as_str()
+                .unwrap_or_default(),
+            b["chip"].as_str().unwrap_or_default(),
+            b["leds"]["driver"].as_str().unwrap_or_default(),
+            b["extras"]["hub"]["driver"].as_str().unwrap_or_default()
+        );
+    let palette: Vec<[u8; 3]> = paint["defaults"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|col| {
+            assert_eq!(col.as_vec().unwrap().len(), 3);
+            core::array::from_fn(|i| {
+                index(&col[i])
+                    .try_into()
+                    .expect("Invalid palette component")
+            })
+        })
+        .collect();
+    assert_eq!(palette.len(), index(&paint["size"]));
+    let out = out + &format!("pub const PALETTE:[[u8;3];{}]={palette:?};", palette.len());
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("settings.rs"),
         out,
