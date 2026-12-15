@@ -14,6 +14,7 @@ fn digest(bytes: &[u8]) -> [u8; 4] {
 }
 #[derive(Debug)]
 enum Step {
+    Macro(crate::via_macro::Upload),
     ViaSet,
     ViaRead,
     Info,
@@ -33,12 +34,19 @@ pub(super) struct Transfer {
     sent: usize,
     deadline: u64,
     pending: bool,
+    stale: bool,
     pub(super) end_us: u64,
     pub(super) press_ms: u64,
 }
 impl Transfer {
-    pub(super) fn new(via: bool, reboot: bool) -> Self {
-        let (step, end_us, press_ms) = if reboot {
+    pub(super) fn new(via: bool, macros: bool, reboot: bool) -> Self {
+        let (step, end_us, press_ms) = if macros {
+            (
+                Macro(crate::via_macro::Upload::new(reboot)),
+                if reboot { 145_000 } else { 1_150_000 },
+                40,
+            )
+        } else if reboot {
             (if via { ViaRead } else { Done }, 80_000, 25)
         } else if via {
             (ViaSet, 1_150_000, 40)
@@ -52,6 +60,7 @@ impl Transfer {
             sent: 0,
             deadline: 5000,
             pending: false,
+            stale: true,
             end_us,
             press_ms,
         }
@@ -62,6 +71,7 @@ impl Transfer {
         }
         let mut p = [0; 32];
         match self.step {
+            Macro(upload) => p = upload.packet(),
             ViaSet => p[..6].copy_from_slice(&[5, 0, 3, 1, 0, 5]),
             ViaRead => p[..4].copy_from_slice(&[4, 0, 3, 1]),
             Info => p[0] = 0xd0,
@@ -84,6 +94,10 @@ impl Transfer {
             Commit => {
                 p[0] = 0xd5;
                 p[1..5].copy_from_slice(&digest(&self.bytes));
+                p[6] = 1;
+                p[7..11].copy_from_slice(&self.hash);
+                // Offer one stale digest before committing against the true snapshot.
+                p[7] ^= u8::from(self.stale);
             }
             Done => return None,
         }
@@ -96,6 +110,7 @@ impl Transfer {
         assert!(self.pending);
         self.pending = false;
         self.step = match self.step {
+            Macro(upload) => upload.reply(p).map_or(Done, Macro),
             ViaSet => {
                 assert_eq!(p[0], 5);
                 ViaRead
@@ -140,6 +155,11 @@ impl Transfer {
             BeginWrite => {
                 assert_eq!(&p[..2], &[0xd2, 1]);
                 Write(0)
+            }
+            Commit if self.stale => {
+                assert_eq!(p[0], 0xfd, "stale settings were not rejected");
+                self.stale = false;
+                BeginWrite
             }
             Commit => {
                 assert_eq!(p[0], 0xd5, "settings commit rejected");
