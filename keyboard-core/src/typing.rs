@@ -65,6 +65,7 @@ pub struct Typing {
     borrowed: bool,
     unreported: bool,
     quiet: Option<u32>,
+    host_clear: bool,
 }
 impl Typing {
     pub fn new(timing: Timing) -> Self {
@@ -83,6 +84,7 @@ impl Typing {
             borrowed: false,
             unreported: false,
             quiet: None,
+            host_clear: false,
         }
     }
     pub fn busy(&self) -> bool {
@@ -107,9 +109,16 @@ impl Typing {
     }
     pub fn start(&mut self, text: &str) {
         assert!(!self.busy());
+        self.host_clear = false;
         self.pos = 0;
         self.end_text = text.len();
         self.text[..text.len()].copy_from_slice(text.as_bytes());
+    }
+    /// Call only after the empty HID report was accepted. Physical Ctrl can
+    /// remain held while keystrokes are queued and the host sees no Ctrl.
+    pub fn start_after_release(&mut self, text: &str) {
+        self.start(text);
+        self.host_clear = true;
     }
     fn push(&mut self, key: u16) {
         self.steps[self.end] = key;
@@ -182,7 +191,7 @@ impl Typing {
                 {
                     let how = method(c);
                     if matches!(how, Method::AltCode(_)) && !num && !self.borrowed {
-                        if physical.mods & 0x11 == 0 && key(0x53) {
+                        if (self.host_clear || physical.mods & 0x11 == 0) && key(0x53) {
                             self.tries = 1;
                             self.phase = Phase::NumUp;
                             self.since = now
@@ -223,7 +232,7 @@ impl Typing {
                     self.quiet = Some(now);
                     self.phase = Phase::Ready
                 } else if elapsed >= self.timing.confirm_ms
-                    && physical.mods & 0x11 == 0
+                    && (self.host_clear || physical.mods & 0x11 == 0)
                     && key(0x53)
                 {
                     self.tries += 1;
@@ -273,6 +282,32 @@ mod tests {
         assert_eq!(method('A'), Method::Key(516));
         assert_eq!(method('?'), Method::Key(0x238));
         assert_eq!(method('ツ'), Method::AltX('ツ'));
+    }
+    #[test]
+    fn ctrl_can_remain_physically_held_after_host_release() {
+        let mut typing = Typing::new(Timing {
+            key_ms: 5,
+            confirm_ms: 250,
+            restore_ms: 400,
+        });
+        typing.start_after_release("ö");
+        let mut physical = Report::default();
+        physical.add(0xe0);
+        let mut num = 0;
+        let mut last = Report::default();
+        for now in 0..600 {
+            typing.poll(now, u8::from(now >= 10), physical, |r| {
+                if r.boot()[2] == 0x53 {
+                    num += 1;
+                    assert_eq!(r.mods, 0);
+                    assert_eq!(now, 0);
+                }
+                last = r;
+                true
+            });
+        }
+        assert_eq!(num, 1);
+        assert_eq!(last, physical);
     }
     #[test]
     fn host_ack_and_burst() {

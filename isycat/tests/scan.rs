@@ -88,6 +88,27 @@ fn right_alt_compatibility_and_optional_tap() {
     assert_eq!(e.report().mods, 64);
 }
 #[test]
+fn ordinary_altgr_chord_lasts_until_release() {
+    let mut engine = Engine::new(SETTINGS);
+    press(&mut engine, "ralt", true, 0);
+    for (id, code) in [("s", 22), ("a", 4), ("o", 18), ("s", 22)] {
+        assert!(
+            press(&mut engine, id, true, 1)
+                .iter()
+                .all(|e| matches!(e, Event::Hid(_)))
+        );
+        assert_eq!(engine.report().boot()[..3], [64, 0, code]);
+        press(&mut engine, id, false, 2);
+        assert_eq!(engine.report().mods, 64);
+    }
+    press(&mut engine, "ralt", false, 3);
+    press(&mut engine, "ralt", true, 4);
+    assert!(matches!(
+        press(&mut engine, "a", true, 5)[0],
+        Event::Text(..)
+    ));
+}
+#[test]
 fn layers_and_releases() {
     let mut e = Engine::new(SETTINGS);
     assert!(press(&mut e, "ralt", true, 1).is_empty());
