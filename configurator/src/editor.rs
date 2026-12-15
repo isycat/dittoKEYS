@@ -85,6 +85,11 @@ pub enum Page {
     #[cfg(not(target_family = "wasm"))]
     Ide,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayerMenu {
+    Parent,
+    Modifiers,
+}
 #[derive(Clone)]
 pub struct Editor {
     pub device: Option<Arc<crate::descriptor::Device>>,
@@ -125,7 +130,7 @@ pub struct Editor {
     pub brush: Option<[u8; 3]>,
     pub slot: Option<usize>,
 
-    pub parent_menu: bool,
+    pub layer_menu: Option<LayerMenu>,
     pub request_read: bool,
     pub epoch: u32,
 }
@@ -182,7 +187,7 @@ impl Default for Editor {
             brush: Some(isycat::PALETTE[initial]),
             slot: Some(initial),
 
-            parent_menu: false,
+            layer_menu: None,
             request_read: false,
             epoch: 0,
         }
@@ -333,7 +338,7 @@ impl Editor {
         self.drag = None;
         self.drop_target = None;
         self.page = page;
-        self.parent_menu = false;
+        self.layer_menu = None;
         self.target = Target::Key;
         if page == Page::Typing {
             self.load_text(self.text_slot)

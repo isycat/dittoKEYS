@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::LayerMenu;
 use compost_components::{
     modifier::{Brush, ModifierExt as _},
     shape_def::{RoundedCorner, Shape},
@@ -407,6 +408,33 @@ pub(super) fn info(s: impl Into<String>, sz: f64, ink: u32) {
         .line_height(Dp((sz * 1.45).round()))
         .color(color(ink));
 }
+fn selector(ui: Ui, menu: LayerMenu, label: &str, value: String) {
+    let open = ui.with(|s| s.layer_menu == Some(menu));
+    surface()
+        .shape(rounded(12.))
+        .style(fill(if open { ACCENT_BG } else { CHIP }))
+        .accessibility_label(format!("{label} · {value}"))
+        .on_click(move || ui.with_mut(|s| s.layer_menu = (!open).then_some(menu)))
+        .child(move || {
+            let value = value.clone();
+            row()
+                .modifier(Modifier::new().padding_symmetric(Dp(12.), Dp(8.)))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .item_spacing(Dp(6.))
+                .children(move || {
+                    weighted(value.clone(), 14., INK, 500);
+                    symbol(
+                        if open {
+                            round::ARROW_DROP_UP_SVG
+                        } else {
+                            round::ARROW_DROP_DOWN_SVG
+                        },
+                        MUTED,
+                        18.,
+                    );
+                });
+        });
+}
 fn tabs(ui: Ui, width: f64) {
     let e = ui.get();
     let l = e.layer;
@@ -440,7 +468,7 @@ fn tabs(ui: Ui, width: f64) {
                         .on_click(move || {
                             ui.with_mut(|s| {
                                 s.layer = i;
-                                s.parent_menu = false
+                                s.layer_menu = None
                             })
                         })
                         .child(move || {
@@ -516,24 +544,23 @@ fn tabs(ui: Ui, width: f64) {
             }
             title("Keys it doesn’t set fall through to", 14., MUTED);
             let p = map.layers[l].parent;
-            chip(
-                format!("{}   ▾", layer(map.layers[p].name)),
-                e.parent_menu,
-                move || ui.with_mut(|s| s.parent_menu = !s.parent_menu),
+            selector(
+                ui,
+                LayerMenu::Parent,
+                "Fall through to",
+                layer(map.layers[p].name).into(),
             );
             title("and also hold", 14., MUTED);
             let mask = map.layers[l].fallback_mods;
-            chip(
-                format!(
-                    "{}   ▾",
-                    if mask == 0 {
-                        "nothing".into()
-                    } else {
-                        mod_names(mask)
-                    }
-                ),
-                e.parent_menu,
-                move || ui.with_mut(|s| s.parent_menu = !s.parent_menu),
+            selector(
+                ui,
+                LayerMenu::Modifiers,
+                "Also hold",
+                if mask == 0 {
+                    "nothing".into()
+                } else {
+                    mod_names(mask)
+                },
             );
             let mut at = l;
             let mut chain = Vec::new();
@@ -547,7 +574,7 @@ fn tabs(ui: Ui, width: f64) {
             title(format!("Chain   {}", chain.join(" → ")), 13., MUTED)
         });
     }
-    if e.parent_menu && l > 0 {
+    if e.layer_menu == Some(LayerMenu::Parent) && l > 0 {
         wrap(move || {
             let e = ui.get();
             for (i, info) in e.config.map.layers.iter().enumerate() {
@@ -561,16 +588,22 @@ fn tabs(ui: Ui, width: f64) {
                                 s.edit(|c| {
                                     c.map.set_parent(l, i);
                                 });
-                                s.parent_menu = false;
+                                s.layer_menu = None;
                             })
                         },
                     );
                 }
             }
         });
+    } else if e.layer_menu == Some(LayerMenu::Modifiers) && l > 0 {
         let mask = e.config.map.layers[l].fallback_mods;
         wrap(move || {
-            title("Add when inheriting", 13., MUTED);
+            chip("Nothing", mask == 0, move || {
+                ui.with_mut(|s| {
+                    s.edit(|c| c.map.layers[l].fallback_mods = 0);
+                    s.layer_menu = None;
+                })
+            });
             for (i, name) in MODS.into_iter().enumerate() {
                 chip(name, mask & (1 << i) != 0, move || {
                     ui.with_mut(|s| s.edit(|c| c.map.layers[l].fallback_mods ^= 1 << i))
@@ -610,13 +643,28 @@ fn legend(ui: Ui) {
                     }
                 });
         }
-        Page::Typing => info(
-            "å  plain   ·   ⇧ Å  with Shift        Faded keys fall through to the parent layer.",
-            13.,
-            MUTED,
-        ),
+        Page::Typing => {
+            let action = &e.config.texts[e.text_slot];
+            let mut caption = String::new();
+            if !action.plain().is_empty()
+                && !action.shift().is_empty()
+                && action.plain() != action.shift()
+            {
+                caption = format!(
+                    "{} plain · {} with Shift       ",
+                    action.plain(),
+                    action.shift()
+                );
+            }
+            caption += "Faded keys fall through to the parent layer.";
+            info(caption, 13., MUTED)
+        }
         Page::Lighting => info(
-            "Preview at your brightness. Indicators show over the zone, even when it’s off.",
+            if e.config.light.indicators_over_off {
+                "Preview at your brightness. Indicators show over the zone, even when it’s off."
+            } else {
+                "Preview at your brightness. Turning the zone off hides the indicators."
+            },
             13.,
             MUTED,
         ),
