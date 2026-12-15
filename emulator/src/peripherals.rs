@@ -96,6 +96,9 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             if m.warmup == WARMUP_SCANS {
                 m.epoch = m.count;
                 m.stop_at = m.deadline(if m.extended { 1_020_000 } else { 345_000 });
+                if let Some(t) = &m.usb.transfer {
+                    m.stop_at = m.deadline(t.end_us);
+                }
                 if m.dma.due > m.count {
                     m.dma.due = m.deadline(m.dma.due - m.count)
                 }
@@ -107,9 +110,15 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
     }
     let ms = m.elapsed_us() / 1000;
     let mut pins = 255u8;
-    for &(key, from, until) in TRACE.iter().chain(if m.extended { TEXT } else { &[] }) {
-        if key / 8 == row && (from..until).contains(&ms) {
-            pins &= !(1 << (key % 8))
+    if let Some(t) = &m.usb.transfer {
+        if row == 3 && (t.press_ms..t.press_ms + 20).contains(&ms) {
+            pins &= !2;
+        }
+    } else {
+        for &(key, from, until) in TRACE.iter().chain(if m.extended { TEXT } else { &[] }) {
+            if key / 8 == row && (from..until).contains(&ms) {
+                pins &= !(1 << (key % 8))
+            }
         }
     }
     cpu.mem_write(0x41008020, &[pins]).unwrap();
@@ -170,7 +179,7 @@ pub(super) fn check_hub(bytes: &[u8]) {
         include_terminator: true,
     };
     let mut expected = Vec::new();
-    for (i, chunk) in hub.registers().chunks_exact(32).enumerate() {
+    for (i, chunk) in hub.registers().as_chunks::<32>().0.iter().enumerate() {
         expected.extend([(i * 32) as u8, 32]);
         expected.extend(chunk);
     }

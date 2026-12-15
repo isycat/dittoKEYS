@@ -22,6 +22,7 @@ enum Phase {
 }
 #[derive(Default, Debug)]
 pub(super) struct Host {
+    pub(super) transfer: Option<crate::transfer::Transfer>,
     phase: Phase,
     ready: [u8; 8],
     flags: [u8; 8],
@@ -55,6 +56,9 @@ impl Host {
             matches!(self.phase, Phase::Ready),
             "USB host stuck {self:?}"
         );
+        if let Some(t) = &self.transfer {
+            return t.verify();
+        }
         assert_eq!(self.raw_count, 4, "expected four raw HID replies");
         assert!(self.via || self.native, "no recognized protocol");
         println!(
@@ -169,6 +173,9 @@ fn input(cpu: &mut Cpu, ep: usize) {
         m.report(bytes.try_into().unwrap());
     } else if ep == usize::from(h.raw_in) {
         assert_eq!(bytes.len(), 32);
+        if let Some(t) = &mut h.transfer {
+            return t.reply(&bytes);
+        }
         match h.raw_count {
             0 => {
                 h.via = bytes[0] == 1;
@@ -239,6 +246,14 @@ fn poll(cpu: &mut Cpu) {
                 h.due = None;
                 h.phase = Phase::LedData;
                 out(cpu, 0, &[0x21, 9, 0, 2, 0, 0, 1, 0], true);
+            } else if let Some(t) = &mut h.transfer {
+                let ep = h.raw_out as usize;
+                if h.ready[ep] & 64 == 0
+                    && h.done[h.raw_in as usize] == 0
+                    && let Some(packet) = t.request(timed)
+                {
+                    out(cpu, ep, &packet, false);
+                }
             } else if timed >= 100_000 && h.raw_sent < 4 && h.ready[h.raw_out as usize] & 64 == 0 {
                 let mut packet = [0; 32];
                 packet[..4].copy_from_slice(

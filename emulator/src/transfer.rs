@@ -1,0 +1,159 @@
+//! A raw-HID host exercising either VIA or the native settings transaction.
+//! Uses just the public byte format, independently of firmware internals.
+const SIGNATURE: &[u8; 12] = b"dittoKEYS-v1";
+const SIZE: usize = 1952;
+const KEY_A: usize = 3 + 5 * 2 + 2 * 25;
+type Packet = [u8; 32];
+fn digest(bytes: &[u8]) -> [u8; 4] {
+    bytes
+        .iter()
+        .fold(2166136261_u32, |v, b| {
+            (v ^ u32::from(*b)).wrapping_mul(16777619)
+        })
+        .to_le_bytes()
+}
+#[derive(Debug)]
+enum Step {
+    ViaSet,
+    ViaRead,
+    Info,
+    BeginRead,
+    Read(usize),
+    BeginWrite,
+    Write(usize),
+    Commit,
+    Done,
+}
+use Step::*;
+#[derive(Debug)]
+pub(super) struct Transfer {
+    step: Step,
+    bytes: Vec<u8>,
+    hash: [u8; 4],
+    sent: usize,
+    deadline: u64,
+    pending: bool,
+    pub(super) end_us: u64,
+    pub(super) press_ms: u64,
+}
+impl Transfer {
+    pub(super) fn new(via: bool, reboot: bool) -> Self {
+        let (step, end_us, press_ms) = if reboot {
+            (if via { ViaRead } else { Done }, 80_000, 25)
+        } else if via {
+            (ViaSet, 1_150_000, 40)
+        } else {
+            (Info, 400_000, 355)
+        };
+        Self {
+            step,
+            bytes: vec![0; SIZE],
+            hash: [0; 4],
+            sent: 0,
+            deadline: 5000,
+            pending: false,
+            end_us,
+            press_ms,
+        }
+    }
+    pub(super) fn request(&mut self, time: u64) -> Option<Packet> {
+        if self.pending || self.deadline > time {
+            return None;
+        }
+        let mut p = [0; 32];
+        match self.step {
+            ViaSet => p[..6].copy_from_slice(&[5, 0, 3, 1, 0, 5]),
+            ViaRead => p[..4].copy_from_slice(&[4, 0, 3, 1]),
+            Info => p[0] = 0xd0,
+            BeginRead => p[0] = 0xd2,
+            BeginWrite => {
+                p[0] = 0xd2;
+                p[1] = 1;
+                p[2..14].copy_from_slice(SIGNATURE);
+            }
+            Read(i) | Write(i) => {
+                let writing = matches!(self.step, Write(_));
+                p[0] = if writing { 0xd4 } else { 0xd3 };
+                p[1..3].copy_from_slice(&(i as u16).to_le_bytes());
+                let n = 28.min(SIZE - i);
+                p[3] = n as u8;
+                if writing {
+                    p[4..4 + n].copy_from_slice(&self.bytes[i..i + n]);
+                }
+            }
+            Commit => {
+                p[0] = 0xd5;
+                p[1..5].copy_from_slice(&digest(&self.bytes));
+            }
+            Done => return None,
+        }
+        self.deadline = time + 1000;
+        self.pending = true;
+        self.sent += 1;
+        Some(p)
+    }
+    pub(super) fn reply(&mut self, p: &[u8]) {
+        assert!(self.pending);
+        self.pending = false;
+        self.step = match self.step {
+            ViaSet => {
+                assert_eq!(p[0], 5);
+                ViaRead
+            }
+            ViaRead => {
+                assert_eq!(&p[..6], &[4, 0, 3, 1, 0, 5]);
+                Done
+            }
+            Info => {
+                assert_eq!(p[0], 0xd0);
+                assert_eq!(&p[1..13], SIGNATURE);
+                assert_eq!(p[13], 1);
+                assert_eq!(u16::from_le_bytes([p[18], p[19]]) as usize, SIZE);
+                BeginRead
+            }
+            BeginRead => {
+                assert_eq!(p[0], 0xd2);
+                self.hash.copy_from_slice(&p[2..6]);
+                Read(0)
+            }
+            Read(i) | Write(i) => {
+                let n = 28.min(SIZE - i);
+                assert_eq!(u16::from_le_bytes([p[1], p[2]]) as usize, i);
+                assert_eq!(usize::from(p[3]), n);
+                if matches!(self.step, Read(_)) {
+                    assert_eq!(p[0], 0xd3);
+                    self.bytes[i..i + n].copy_from_slice(&p[4..4 + n]);
+                    if i + n < SIZE {
+                        Read(i + n)
+                    } else {
+                        assert_eq!(digest(&self.bytes), self.hash);
+                        assert_eq!(&self.bytes[..3], b"DK\x01");
+                        assert_eq!(&self.bytes[KEY_A..KEY_A + 2], &[4, 0]);
+                        self.bytes[KEY_A] = 5;
+                        BeginWrite
+                    }
+                } else {
+                    assert_eq!(p[0], 0xd4);
+                    if i + n < SIZE { Write(i + n) } else { Commit }
+                }
+            }
+            BeginWrite => {
+                assert_eq!(&p[..2], &[0xd2, 1]);
+                Write(0)
+            }
+            Commit => {
+                assert_eq!(p[0], 0xd5, "settings commit rejected");
+                Done
+            }
+            Done => panic!("extra transfer reply"),
+        };
+    }
+    pub(super) fn verify(&self) {
+        assert!(
+            matches!(self.step, Done),
+            "incomplete transfer at {:?}",
+            self.step
+        );
+        println!("{} raw HID settings transactions", self.sent);
+    }
+}
