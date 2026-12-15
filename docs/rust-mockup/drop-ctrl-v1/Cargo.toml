@@ -1,0 +1,25 @@
+[package]
+name = "drop-ctrl-v1"
+version = "1.0.0"
+edition = "2024"
+description = "Drop CTRL v1 (SAMD51J18A) board definition for keyboard-core"
+license = "MIT OR Apache-2.0"
+keywords = ["keyboard", "firmware", "drop", "ctrl"]
+include = ["src/**", "*.yaml", "memory.x"]
+
+# A library: the hardware, layout, LED map, stock keymap and the CTRL's
+# own hardware code. Firmware is built by a crate that depends on this one
+# (with the stock keymap, or your own).
+[lib]
+
+[features]
+default = ["via", "native"]
+via    = ["keyboard-core/via", "samd51j18a/via"]       # works with VIA
+native = ["keyboard-core/native", "samd51j18a/native"] # works with our configurator
+
+[dependencies]
+keyboard-core = "0.4"
+samd51j18a = { version = "0.1", features = ["boot-massdrop"] }
+is31fl3733 = { version = "0.2", features = ["keyboard-core"] }
+usb2422 = "0.1"
+embedded-hal = "1"

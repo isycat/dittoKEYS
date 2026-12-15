@@ -1,0 +1,22 @@
+[package]
+name = "isycat"
+version = "1.0.0"
+edition = "2024"
+description = "Personal firmware for a Drop CTRL v1: keymap, AltGr layer, remaps, game mode"
+publish = false
+
+[features]
+default = ["via", "native"]
+via    = ["drop-ctrl-v1/via"]
+native = ["drop-ctrl-v1/native"]
+
+[dependencies]
+drop-ctrl-v1 = "1.0"
+keyboard-core = "0.4"
+panic-reset = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = true

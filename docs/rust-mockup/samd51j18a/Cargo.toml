@@ -1,0 +1,28 @@
+[package]
+name = "samd51j18a"
+version = "0.1.0"
+edition = "2024"
+description = "keyboard-core support for the Microchip SAMD51J18A (atsamd-hal + usb-device)"
+license = "MIT OR Apache-2.0"
+categories = ["embedded", "no-std", "hardware-support"]
+keywords = ["keyboard", "firmware", "samd51"]
+
+[features]
+# Protocols are chosen by the board crate and passed through to core.
+via    = ["keyboard-core/via"]
+native = ["keyboard-core/native"]
+# Which bootloader the board ships with (decides how bootloader::jump() works).
+boot-massdrop = []   # Drop/Massdrop SAM-BA fork (CTRL, ALT, SHIFT ...)
+boot-uf2      = []   # Adafruit UF2
+
+[dependencies]
+keyboard-core = "0.4"
+atsamd-hal = { version = "0.22", default-features = false, features = ["samd51j", "usb", "dma", "unproven"] }
+usb-device = "0.3"
+usbd-hid = "0.8"
+heapless = "0.8"
+nb = "1"
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+critical-section = "1"
+embedded-hal = "1"

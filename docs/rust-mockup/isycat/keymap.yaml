@@ -1,0 +1,84 @@
+# My keymap (replaces drop-ctrl-v1's stock one). This is only the default:
+# the live keymap is edited in the configurator (or VIA) and saved on the keyboard.
+#
+# Every layer names its parent. A transparent key falls through to the parent
+# layer, then the parent's parent, and so on down to base. The firmware
+# follows that chain, not "whatever layer happens to be on underneath", so a
+# layer always behaves the same however it was switched on.
+#
+# `keys:` is either rows (physical rows in hardware_layout.yaml, left to right)
+# or a map of hardware_layout.yaml key ids. Unlisted keys are transparent.
+---
+layers:
+  base:
+    keys:
+      - [Esc, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, PrintScreen, ScrollLock, TapDance(pause)]
+      - [Grave, "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", Minus, Equal, Backspace, Insert, Home, PgUp]
+      - [Tab, Q, W, E, R, T, Y, U, I, O, P, LBracket, RBracket, Backslash, Delete, End, PgDn]
+      - [F24, A, S, D, F, G, H, J, K, L, Semicolon, Quote, Enter]
+      - [LShift, Z, X, C, V, B, N, M, Comma, Dot, Slash, RShift, Up]
+      - [LCtrl, TapHold(1), LAlt, Space, Layer(altgr), Layer(fn), RGui, RCtrl, Left, Down, Right]
+
+  altgr:                           # Right Alt held
+    parent: base
+    unlisted_keys: with_right_alt  # anything not listed is a normal AltGr combo (Right Alt + key)
+    tap_alone: nothing             # tapping Right Alt on its own sends nothing
+    keys:                          # Type: any text; Shift: what to type with Shift held
+      a:    { type: å, shift: Å }   # presets: Swedish letters
+      o:    { type: ö, shift: Ö }
+      e:    { type: ä, shift: Ä }
+      lbrc: { type: å, shift: Å }
+      scln: { type: ö, shift: Ö }
+      quot: { type: ä, shift: Ä }
+      mins: { type: —, shift: – }   # preset: dashes
+      slsh: { type: ¿ }             # preset: inverted punctuation (same with Shift)
+      "1":  { type: ¡ }
+
+  fn:
+    parent: base
+    keys:
+      esc:  Bootloader
+      q:    Rgb.SpeedDown
+      w:    Rgb.BrightnessUp
+      e:    Rgb.SpeedUp
+      r:    Rgb.HueUp
+      t:    Rgb.SaturationUp
+      u:    Custom(usb_extra_port)     # from drop-ctrl-v1
+      i:    Custom(usb_extra_port)
+      o:    None
+      p:    Ctrl+Keypad5
+      lbrc: None
+      rbrc: None
+      bsls: None
+      del:  None
+      end:  None
+      a:    Rgb.Previous
+      s:    Rgb.BrightnessDown
+      d:    Rgb.Next
+      f:    Rgb.HueDown
+      g:    Custom(game_toggle)        # src/game_mode.rs
+      k:    None
+      l:    Ctrl+Transparent
+      z:    Lighting.NextZone          # all -> keys -> underglow -> off
+      b:    Hold(500ms, Bootloader)  # must be held half a second
+      n:    NkroToggle
+      m:    DebugToggle
+      pscr: Consumer.Mute
+      ins:  Consumer.PlayPause
+      home: Consumer.Stop
+      pgdn: Consumer.VolumeDown
+      pgup: Consumer.VolumeUp
+
+  layer3:
+    parent: base
+    keys:
+      f3: None
+      f4: None
+      f5: None
+      f6: None
+      f7: None
+      grv: None
+      "1": None
+      "2": None
+      "3": None
+...

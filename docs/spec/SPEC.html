@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keyboard firmware and configurator spec</title>
+<meta name="claude:search" content="Project specification for a Rust keyboard firmware and a desktop and web configurator app. Lists decided and open choices for the crate architecture, board definitions in YAML, layers, typing text, lighting, protocols, builds, flashing and the configurator screens. Reads like a technical design document in a dark lavender theme.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,100..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#111118;--sc:#1d1c28;--sc2:#242330;--ink:#ecebf5;--mut:#a9a7c1;--line:#363545;--pri:#bcb1f1;--pri-c:#322e63;--ter:#9fd0e0;--ter-c:#1e4652;--warn:#f2c14e;--warn-c:#4a3b12}
+:root[data-theme=light]{color-scheme:light;--bg:#fcf8ff;--sc:#f1ecfa;--sc2:#e9e4f3;--ink:#1c1b22;--mut:#5b5970;--line:#d6d2e2;--pri:#5a4fa0;--pri-c:#e5deff;--ter:#1f6b80;--ter-c:#c7ecf9;--warn:#7a5a00;--warn-c:#fbe7b0}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Roboto Flex",Roboto,system-ui,sans-serif;overflow-x:clip}
+html{scroll-padding-top:72px}
+header{background:var(--pri-c);padding:40px 20px 28px}
+header div,main{max-width:900px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 10px;font-variation-settings:"wdth" 112}
+header p{margin:0;color:var(--mut);max-width:65ch}
+nav{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:10px 20px;background:var(--bg);border-bottom:1px solid var(--line)}
+nav::-webkit-scrollbar{display:none}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:8px 14px;border-radius:999px;background:var(--sc);font-size:14px}
+nav a:hover,nav a:focus-visible{background:var(--pri-c);outline:2px solid var(--pri)}
+@media(min-width:900px){nav{position:sticky;top:0;z-index:2}}
+main{padding:8px 20px 64px}
+main>h1:first-child{display:none}
+h2{font-size:26px;line-height:1.15;margin:44px 0 12px;padding-top:8px;border-top:1px solid var(--line);font-variation-settings:"wdth" 110}
+h3{font-size:18px;margin:26px 0 8px;color:var(--pri)}
+p,li{max-width:72ch}
+li{margin:4px 0}
+a{color:var(--pri)}
+code{font:14px "JetBrains Mono",ui-monospace,monospace;background:var(--sc2);padding:1px 5px;border-radius:6px;overflow-wrap:anywhere}
+hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+.scroll{overflow-x:auto;scrollbar-width:thin}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin:12px 0;background:var(--sc);border-radius:14px;overflow:hidden}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{background:var(--sc2)}
+td:first-child{white-space:nowrap;font-weight:600}
+.d,.o{font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.d{background:var(--ter-c);color:var(--ter)}
+.o{background:var(--warn-c);color:var(--warn)}
+@media(max-width:600px){table{font-size:13px}}
+</style></head><body>
+<header><div><h1>Keyboard firmware + configurator</h1><p>Project spec for the agent building it. Every line is a requirement. <span class="d">DECIDED</span> means agreed with the owner; <span class="o">OPEN</span> means pick what fits, say why, keep it swappable.</p></div></header>
+<nav aria-label="Sections"><a href="#1-why">Why</a><a href="#2-hard-rules-decided">Hard rules</a><a href="#3-firmware-architecture-decided">Firmware architecture</a><a href="#4-board-definition-data">Board definition</a><a href="#5-engine-behaviour-keyboard-core">Engine behaviour</a><a href="#6-acceptance-owners-drop-ctrl-v1-first-target">Acceptance: owner's Drop CTRL v1</a><a href="#7-boards-in-order-decided-order">Boards, in order</a><a href="#8-companion-app">Companion app</a><a href="#9-custom-board-frontends-document-only-do-not-implement">Custom board frontends</a><a href="#10-builds">Builds</a><a href="#11-flashing-decided">Flashing</a><a href="#12-open-questions-decide-document-keep-swappable">OPEN questions</a></nav>
+<main><h1 id="keyboard-firmware-configurator-project-spec">Keyboard firmware + configurator: project spec</h1>
+<p>For the agent building this. Terse on purpose; every line is a requirement unless marked otherwise.</p>
+<ul>
+<li><strong class="d">DECIDED</strong>: agreed with the owner. Do not change without asking.</li>
+<li><strong class="o">OPEN</strong>: not decided. Pick what fits, say why, and keep it swappable. Do not treat examples as choices.</li>
+</ul>
+<p>References (in this docs folder): <code>rust-mockup/</code> (crate layout, YAML samples, README with a feature-to-file table), <code>configurator-mockup/index.html</code> (UI mock, open in a browser), <code>ctrl-diff/drop-ctrl-v1.diff</code> and the QMK fork <code>isycat/qmk_firmware</code> (current working QMK implementation of every feature below; the behaviour to match).</p>
+
+<h2 id="1-why">1. Why</h2>
+<p>Replace QMK + VIA for the owner's keyboards, and make a base anyone can publish boards on.</p>
+<ul>
+<li>QMK drops chips: <code>arm_atsam</code> (Drop CTRL) was removed in 0.27, so the CTRL is stuck on 0.26.11. Huge C codebase, hard to change.</li>
+<li>VIA: poor UX; needs hand-written JSON definition files; cannot map a key to a typed character; cannot support arbitrary keyboards or custom features without hacks. Vial has the same limits.</li>
+<li>The owner's current setup needed generator scripts (<code>gen_layers.py</code>, <code>gen_via_definition.py</code>) and a hacked <code>VIA_EEPROM_MAGIC_DATE</code> so reflashing didn't wipe the keymap. Both must disappear by design.</li>
+<li>Before QMK, features lived in an AutoHotkey script: fake input, sticky-modifier bugs. Everything must be real HID from the keyboard.</li>
+</ul>
+<h2 id="2-hard-rules-decided">2. Hard rules (<span class="d">DECIDED</span>)</h2>
+<ol>
+<li><strong>Rust everywhere</strong>: firmware, app, tooling. (Kotlin was considered for authoring; rejected in favour of one language.)</li>
+<li><strong>YAML for all human-edited config.</strong> Every YAML document ends with <code>...</code>. Never JSON for humans (generated JSON for VIA is fine, never hand-edited).</li>
+<li><strong>No generator scripts, ever.</strong> The board definition is the single source. Proc macros / <code>build.rs</code> inside the crates are fine; a script the user has to run is not.</li>
+<li><strong>Firmware describes itself</strong> to the app (layout, layers, features, settings, custom keys). No definition file to load in the native path.</li>
+<li><strong>Stock Cargo and rustc only.</strong> Never fork either.</li>
+<li><strong>Plain, self-explanatory names.</strong> No invented jargon or brand-like crate names. Crate names say what they are (<code>samd51j18a</code>, <code>is31fl3733</code>, <code>drop-ctrl-v1</code>).</li>
+<li><strong>Decentralized.</strong> A core crate on crates.io; anyone publishes their own board crate. No central repo listing every board.</li>
+<li><strong>Works on a stock OS keyboard layout.</strong> No custom OS layouts, no helper apps on the PC for keyboard behaviour.</li>
+<li><strong>Everything configurable in the app</strong>, not hard-coded, wherever feasible (custom keycodes and settings menus where needed).</li>
+<li><strong>Users are non-technical</strong>: no terminals, no manual installs, progress bars for long work, never require shorting pins.</li>
+<li>Board support must be easy to write (an AI or a person should get a basic board working in minutes, mostly by writing YAML) and fast to build.</li>
+<li><strong>Ultra-lean dependency chain; compile time optimized continuously.</strong> Minimal crates. Every dependency justified in writing (prefer none, then small <code>no_std</code> ones, default features off). Avoid heavy proc macros, a <code>syn</code> in every crate, and generics/monomorphization bloat where a simpler form works. Keep build scripts small. Compile time (cold and incremental, per build path) is tracked in CI as a regression gate, and a regression fails the build. Specific tools <span class="o">OPEN</span>.</li>
+</ol>
+<h2 id="3-firmware-architecture-decided">3. Firmware architecture (<span class="d">DECIDED</span>)</h2>
+<p>Dependency chain, bottom to top:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Example</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core</td>
+<td><code>keyboard-core</code> (name assumed)</td>
+<td>The engine. Keymap, layers, tap dance, tap/hold (mod-tap), remaps, macros, type-text, HID (incl. NKRO, consumer, raw HID), settings storage, LED effects, config protocol(s), <code>firmware!</code>/<code>board!</code> macros. Defines traits. Hardware-agnostic, <code>no_std</code>.</td>
+</tr>
+<tr>
+<td>MCU support</td>
+<td><code>samd51j18a</code></td>
+<td>One crate per specific MCU. Wraps existing community HALs (e.g. <code>atsamd-hal</code>, <code>usb-device</code>, <code>usbd-hid</code>) onto core traits. <strong>Chip-level fixes live here once</strong>, e.g. raw HID replies are queued until the IN endpoint accepts them, never dropped (QMK's arm_atsam dropped VIA replies). Bootloader jump per bootloader via Cargo feature (<code>boot-massdrop</code>, <code>boot-uf2</code>, ...). Storage backend (SAMD51: SmartEEPROM, fallback page log in last 16 KiB; never rewrite fuses/user page from firmware).</td>
+</tr>
+<tr>
+<td>Chip drivers</td>
+<td><code>is31fl3733</code>, <code>usb2422</code></td>
+<td>Standalone, generic, on <code>embedded-hal</code> 1.x. Know nothing about any board. Optional <code>keyboard-core</code> feature to implement core traits (e.g. a chain of LED drivers as <code>Leds</code>). Usable by any board.</td>
+</tr>
+<tr>
+<td>Board</td>
+<td><code>drop-ctrl-v1</code></td>
+<td>Generic, publishable, nothing personal. A library, does not build firmware on its own. Files: <code>board.yaml</code>, <code>hardware_layout.yaml</code>, <code>keymap.yaml</code> (stock keymap), <code>features.yaml</code>, small Rust for hardware the core doesn't drive (CTRL: <code>src/power.rs</code>). Holds capabilities every owner wants (lighting zones with a real off; optional Caps/Scroll Lock LEDs, off by default; USB port/power settings).</td>
+</tr>
+<tr>
+<td>Personal</td>
+<td><code>isycat</code></td>
+<td>The owner's keymap (replaces stock), <code>features.yaml</code> layered on the board's, custom Rust behaviours (<code>src/game_mode.rs</code>). <code>publish = false</code>. <strong>This crate builds the firmware</strong> (one <code>firmware!</code> call in <code>main.rs</code>).</td>
+</tr>
+</tbody>
+</table></div>
+<p>Core traits used in the mockup (adjust as needed, <span class="o">OPEN</span> in detail): <code>Matrix</code>, <code>Leds</code>, <code>Storage</code>, <code>HidLink</code>, <code>Clock</code>, <code>Bootloader</code> (implemented by MCU crate), <code>Behaviour</code> (hook for custom Rust code: board hardware, personal features).</p>
+<p>Cargo features: <code>via</code> and/or <code>native</code> (protocols, both may coexist, passed down core → MCU crate). Default both on in the mockup.</p>
+<p><strong>C drivers via FFI</strong>: where a C driver exists and no Rust HAL does (e.g. Sonix SN32F29x for AK820 Pro, from SonixQMK/ChibiOS-Contrib), link the C through FFI first, then port to Rust module by module.</p>
+<p><span class="o">OPEN</span>: async runtime or not (e.g. Embassy vs RTIC vs plain loop), HAL choices beyond the ones named, exact trait signatures, macro design, crate versions.</p>
+<h2 id="4-board-definition-data">4. Board definition (data)</h2>
+<p>Mostly YAML; Rust only for hardware the core can't describe. See <code>rust-mockup/drop-ctrl-v1/</code> for full samples.</p>
+<ul>
+<li><strong><code>board.yaml</code></strong>: name, id, chip (→ MCU crate), bootloader, USB (vid, pid, release, manufacturer, product), matrix (strobe/read pins, settle time, debounce method + time), buses (I2C/SPI: peripheral, pins, speed, DMA), LEDs (driver crate, bus, chip addresses, map file, current cap, fps), <code>extras</code> (hardware handed to board Rust code: shift register bits, hub chip config, ADC channels, debug LED).</li>
+<li><strong><code>hardware_layout.yaml</code></strong>: one line per key: id, matrix <code>[row, col]</code>, position <code>at: [x, y]</code> and width <code>w</code> in key units (1 = 19.05 mm), LED wiring <code>[driver, CS, [SW r, g, b]]</code>. Underglow LED list with positions. The app draws the board from this; the firmware embeds it.</li>
+<li><strong><code>keymap.yaml</code></strong>: layers; each has <code>parent</code>; <code>keys:</code> either rows (physical rows, left to right) or a map of key ids; unlisted keys transparent.</li>
+<li><strong><code>features.yaml</code></strong>: <code>settings.schema</code> + <code>migrations</code>; feature blocks (lighting, indicators, remaps, tap dance, tap/hold, type_text, custom keys, custom settings); <code>menus</code> grouping settings for the app/VIA. Any <code>setting:</code> (label, type, default, min/max/step, <code>show_if</code>, <code>live</code>) appears in the app automatically, is saved on the keyboard, and with <code>via</code> becomes a VIA custom-menu item. No value ids or byte offsets written by hand.</li>
+<li>Personal crate's YAML layers on top of the board's (adds to menus, overrides defaults, replaces keymap).</li>
+<li>Setting types used so far: toggle, range, choice, colour (HSV), keycode, duration (ms).</li>
+</ul>
+<p><span class="o">OPEN</span>: exact YAML schema names (mockup is a sketch), how macros parse YAML (proc macro vs build.rs), validation/error messages.</p>
+<h2 id="5-engine-behaviour-keyboard-core">5. Engine behaviour (keyboard-core)</h2>
+<h3 id="layers-decided">Layers (<span class="d">DECIDED</span>)</h3>
+<ul>
+<li>Every layer has a configurable <strong>parent</strong>. A transparent key falls through parent → parent's parent → … → base. The firmware resolves via this chain, not via "whatever layer is active underneath", so a layer behaves the same however it was activated.</li>
+<li>A layer may also hold a modifier while falling through (e.g. AltGr).</li>
+<li>The app forbids parent loops; firmware must still be safe (cap depth).</li>
+<li><strong>AltGr is a layer right after Base</strong>, activated by holding Right Alt. Unlisted keys act as normal Right Alt + key (so ordinary AltGr combos keep working). Tapping Right Alt alone sends nothing (configurable).</li>
+<li>Mockup layers: Base, AltGr, Fn, Layer 2, Layer 3.</li>
+</ul>
+<h3 id="actions-all-assignable-per-key-per-layer">Actions (all assignable per key per layer)</h3>
+<p>Basic HID keys with modifiers (<code>Ctrl+Home</code>), consumer keys, layer (momentary/toggle), transparent, none, type text, tap dance, tap/hold, hold-for-duration (<code>Hold(500ms, Bootloader)</code>), bootloader, NKRO toggle, debug toggle, lighting keys (effect next/prev, hue/sat/brightness/speed up/down, next zone), custom keys declared in YAML and implemented in Rust. Macros (sequences): required by core, design <span class="o">OPEN</span>.</p>
+<h3 id="type-text-decided">Type text (<span class="d">DECIDED</span>)</h3>
+<ul>
+<li>Generic action: any text the user pastes (one character, a word, <code>¯\_(ツ)_/¯</code>), optional separate text with Shift held.</li>
+<li>Core types each character with the most efficient method that works on the chosen host OS, with no custom OS layout.</li>
+<li>Windows: plain keys for ASCII; Alt + numpad code (cp1252, <code>Alt+0nnn</code>) for å ä ö — – ¿ ¡ etc.; Unicode hex for the rest (needs a one-time Windows setting, or Alt+X in apps that support it; the app warns per character).</li>
+<li><strong>Hardened Alt codes</strong> (proven in the QMK fork): ensure Num Lock is on; <strong>wait for the host's Num Lock LED report</strong> before sending digits (timeout ~250 ms, configurable); per-digit delay ~5 ms; restore Num Lock afterwards, once per burst (~400 ms after the last character, configurable); never toggle Num Lock while Ctrl is held (Ctrl+NumLock = Pause).</li>
+<li>macOS / Linux methods: <span class="o">OPEN</span> (mock suggests Option+hex with Unicode Hex Input; Ctrl+Shift+U on Linux).</li>
+<li>Ship presets/packs: Swedish (å ä ö / Å Ä Ö), dashes and quotes (— – … “ ” ‘ ’), inverted punctuation (¿ ¡), plus more in the mock (German, Spanish, French, Danish/Norwegian, symbols).</li>
+</ul>
+<h3 id="remaps-key-modifier-condition-other-output">Remaps (key + modifier condition → other output)</h3>
+<p>Rule fields: <code>on</code> key, <code>need</code> mods, <code>forbid</code> mods, <code>remove</code> mods, <code>send</code>. Grouped; each group toggled by a setting. Options: <code>alt_mask_key</code> (default F22, tapped before Alt is hidden so Windows never sees a lone Alt: no menu bar, access keys, or Alt+Shift layout switch), <code>hide_until_released</code> (removed mods stay hidden until physically released), <code>add_before_remove</code> (add Ctrl before removing Alt).</p>
+<h3 id="tap-dance-taphold">Tap dance, tap/hold</h3>
+<ul>
+<li>Tap dance: list of actions by tap count; <code>fire_at_last</code> (fire immediately on the last defined count); configurable window (100–2550 ms, 10 ms step).</li>
+<li>Tap/hold: N slots (mockup 4), each tap keycode + hold keycode, configurable in the app; global hold term (50–2550 ms); option "hold when another key is pressed".</li>
+</ul>
+<h3 id="hid">HID</h3>
+<p>6KRO boot keyboard + NKRO (toggleable), consumer page, raw HID for config protocol. Host lock LED reports (Num/Caps/Scroll) available to features and indicators.</p>
+<h3 id="settings-storage-decided">Settings storage (<span class="d">DECIDED</span>)</h3>
+<ul>
+<li>Keyed by <strong>name</strong> with a <strong>schema version</strong>; never by build date. Reflashing keeps settings.</li>
+<li>New settings get their default on boards that saved before them; no migration needed.</li>
+<li>Changing an existing setting's meaning bumps the schema and adds a migration (rename/convert in YAML).</li>
+<li>Live keymap + settings edited from the app are stored on the keyboard; YAML keymap is only the default.</li>
+</ul>
+<h3 id="lighting">Lighting</h3>
+<ul>
+<li>Effects (mock: solid, breathing, cycle all, cycle left→right, cycle up↓down, rainbow chevron, spiral, raindrops, reactive, splash), brightness, speed, HSV colour.</li>
+<li><strong>Zones with a real off</strong>: presets All / Keys / Underglow / Off, cycled by a key, saved. "Off" hides LEDs without stopping the engine, so indicators still show.</li>
+<li><strong>Lock indicators</strong> (board-level, off by default): Caps Lock, Scroll Lock; each enabled, colour, brightness; option to draw over zone Off.</li>
+<li>Underglow modes: same as keys, own colour, own colour breathing, rainbow, off; own colour + brightness.</li>
+<li>Per-key paint: palette (mock 15 colours, each with own brightness; black = dark), paint from the app or by picking a brush and pressing keys on the keyboard (timeout 60 s); toggle to show painted colours over the effect.</li>
+<li>LED frames must not stall matrix scanning (CTRL: DMA I2C).</li>
+<li>VIA: LED effect 0 / RGB toggle map to "Off" zone behaviour.</li>
+</ul>
+<h3 id="protocols-decided">Protocols (<span class="d">DECIDED</span>)</h3>
+<ul>
+<li><code>via</code>: VIA-compatible. The VIA JSON definition is generated automatically from the YAML (layout, keycodes, custom menus).</li>
+<li><code>native</code>: own self-describing protocol: firmware reports board, layout, LEDs, layers, features, settings schema, custom keys; app builds the UI from it. Wire format, framing, versioning: <span class="o">OPEN</span>.</li>
+<li>Both may be compiled in together.</li>
+</ul>
+<h2 id="6-acceptance-owners-drop-ctrl-v1-first-target">6. Acceptance: owner's Drop CTRL v1 (first target)</h2>
+<p>Everything below works today in the QMK fork and must work in the new firmware, configurable from the app. Values are current defaults.</p>
+<ul>
+<li><strong>Keymap</strong>: Caps = F24; Left Win = Tap/Hold 1 (tap Alt+F23, hold LGui); Right Alt = AltGr layer; Menu key = RGui; Pause = tap dance; Fn layer as in <code>isycat/keymap.yaml</code> (Fn+Esc bootloader, Fn+B hold 500 ms bootloader, Fn+G game mode, Fn+Z next zone, Fn+N NKRO, Fn+M debug, media keys on nav cluster, RGB keys on Q-T / A-G, Fn+U/I USB keys, Fn+P Ctrl+Keypad5, Fn+L Ctrl+transparent).</li>
+<li><strong>AltGr layer</strong>: A/[ = å/Å, O/; = ö/Ö, E/' = ä/Ä, - = —/–, / = ¿, 1 = ¡; everything else is Right Alt + key.</li>
+<li><strong>Nav remaps</strong> (each group toggleable): Ctrl+PgUp/PgDn → Ctrl+Home/End; Home/End (no Ctrl) → Ctrl+Home/End; Ctrl+[Shift]+Left/Right → [Shift]+Home/End (no Alt/Win); Alt+[Shift]+Left/Right → Ctrl+[Shift]+Left/Right (word jump, Alt masked); Ctrl+Alt+Left/Right → Ctrl+Shift+Tab / Ctrl+Tab.</li>
+<li><strong>Pause tap dance</strong>: 1 tap Play/Pause, 2 taps Next, window 300 ms, fires on the 2nd tap.</li>
+<li><strong>Lighting</strong>: zones with real off; per-key paint; underglow modes; <strong>Scroll Lock LED on, red = mic muted</strong> (PC sets Scroll Lock when the mic is muted), drawn even when zone is Off.</li>
+<li><strong>Game mode</strong> (custom Rust, <code>src/game_mode.rs</code>): toggle Fn+G; follows the PC's Num Lock (PC flips it when a fullscreen game starts); F1 sends another key outside game mode (default Alt+F23); option to bypass remaps and AltGr in game mode; light F1 in game mode (colour, brightness). <code>active</code> is live, not saved.</li>
+<li><strong>USB (board crate)</strong>: extra USB-C port auto / always on (Ctrl+Shift+Fn+U); dim LEDs on weak USB ports (Ctrl+Shift+Fn+I); measured 5 V shown in app.</li>
+<li>Stays on the PC (not firmware's job): the fullscreen detection that flips Num Lock, the mic mute itself.</li>
+<li>No Win+Ctrl+Space shortcut anywhere.</li>
+</ul>
+<h2 id="7-boards-in-order-decided-order">7. Boards, in order (<span class="d">DECIDED</span> order)</h2>
+<ol>
+<li><strong>Drop CTRL v1</strong>: Microchip SAMD51J18A (256 KiB flash, 192 KiB RAM); 2× ISSI IS31FL3733 (I2C 0x50, 0x5F) for 87 key + 32 underglow RGB LEDs; Microchip USB2422 hub (0x2C); 16-bit shift register (SPI) for USB port muxing/power; ADC on VBUS and CC lines. Drop bootloader (SAM-BA fork), app at 0x4000; USB 04D8:EED2. Pins/addresses in <code>drop-ctrl-v1/board.yaml</code>.</li>
+<li><strong>GMMK Pro</strong> (original, rev1): STM32F303, ROM DFU 0483:DF11. (rev2 = WB32F3G71, DFU 342D:DFA0, ANSI/ISO variants.)</li>
+<li><strong>AK820 Pro</strong>: HFD80CP100 (Sonix SN32F29x-class clone, SN32F290 stock fw) + WCH CH582F radio over UART (own firmware, never touched). <strong>Bluetooth is its most important mode.</strong> LCD with assets on external 16 MB SPI flash (two panel revisions); knob; battery. Sonix boot ROM 0C45:7140, separate from user flash; stock (PID 8009) enters it via a 64-byte vendor HID feature report on usage page 0xFF13, so no pins needed. C drivers via FFI first.</li>
+<li><strong>RP2040 / RP2350</strong> boards, including the owner's own PCB. UF2 bootloader.</li>
+</ol>
+<h2 id="8-companion-app">8. Companion app</h2>
+<h3 id="platform-decided">Platform (<span class="d">DECIDED</span>)</h3>
+<ul>
+<li>One Rust codebase for desktop and browser.</li>
+<li>UI: <strong>compost-ui</strong> (the owner's Compose-like Rust UI crate on crates.io; supports WASM).</li>
+<li>Browser talks to keyboards over WebHID / WebUSB where the browser offers them; desktop uses native USB/HID. Library choices <span class="o">OPEN</span>.</li>
+<li>Native path: the app loads a keyboard from its crate's data / the firmware's self-description and configures it live (not only builds firmware). Generic UI is generated from the crate's YAML/config. VIA path: VIA JSON generated from the same YAML.</li>
+</ul>
+<h3 id="style-decided">Style (<span class="d">DECIDED</span>)</h3>
+<ul>
+<li>Material 3 Expressive, dark, <strong>lavender</strong> palette, matching the owner's existing apps' M3 theme. Mock CSS variables are the reference: primary <code>#bcb1f1</code>, on-primary <code>#1f1650</code>, primary container <code>#322e63</code>, tertiary <code>#9fd0e0</code>, background <code>#111118</code>, surfaces <code>#15151d</code>/<code>#1d1c28</code>/<code>#242330</code>/<code>#2b2a3a</code>, ink <code>#ecebf5</code>, muted <code>#a9a7c1</code>, outline <code>#76748d</code>, warn <code>#f2c14e</code>. Roboto Flex, Material Symbols Rounded, springy motion, respects reduced motion.</li>
+<li>Plain keyboard icon. <strong>Never copy, imitate or generate the owner's app logos.</strong></li>
+<li>No visible horizontal scrollbars anywhere.</li>
+<li>A proper visual product, not a UI-ified YAML editor.</li>
+</ul>
+<h3 id="screens-and-interactions-mock-shows-all-match-its-behaviour">Screens and interactions (mock shows all; match its behaviour)</h3>
+<ul>
+<li><strong>Top bar</strong>: device (name, connection, firmware crate, protocol); <strong>Num / Caps / Scroll as matching pills</strong> showing host lock state (Scroll pill shows "Mic muted" when on); saved-on-keyboard status; undo/redo; Update firmware.</li>
+<li><strong>Board stage</strong>: clickable board drawn from <code>hardware_layout.yaml</code> incl. underglow; live LED preview; layer tabs with parent setting per layer; legend.</li>
+<li><strong>Keymap</strong>: select key → detail card; key picker with categories and search; modifiers combine with keys; drag and drop from picker onto keys and between keys; per-layer view showing fall-through.</li>
+<li><strong>Behaviours</strong>: nav remaps (per-group switch, rules shown), modifier handling options, tap dance (with tap test pad), tap/hold slots (with hold test pad), timing sliders.</li>
+<li><strong>Typing</strong>: list of texts (new/edit dialog, Shift text), "try any text" box showing <strong>per-character method</strong> and estimated typing time, warnings for characters needing host setup, character packs (add/remove in one click), AltGr key settings, method/timing settings (OS choice, Num Lock wait, restore delay).</li>
+<li><strong>Lighting</strong>: effect grid with thumbnails, brightness/speed/colour, zones, per-key paint with palette, underglow, Caps/Scroll indicators.</li>
+<li><strong>Game mode</strong>: the custom settings from <code>features.yaml</code> rendered generically.</li>
+<li><strong>Device</strong>: board facts reported by the keyboard (no definition file), USB settings, "also build for VIA", update firmware (drop a file, or build; per-step progress; settings kept).</li>
+<li><strong>Firmware IDE</strong>: desktop only, placeholder for now (edit the personal crate, custom Rust, build, flash).</li>
+<li>Every setting shows its source: <strong>board crate vs personal crate</strong> visually distinguished (mock: teal vs lavender tags).</li>
+</ul>
+<h2 id="9-custom-board-frontends-document-only-do-not-implement">9. Custom board frontends (DOCUMENT ONLY, do not implement)</h2>
+<p>Keep the architecture open for an <strong>optional</strong> per-board custom UI component for UX the generic UI can't give (for individuals, or large vendors who want their own look):
+- Compiled to WebAssembly as a component with a defined host interface (WIT-style; interface <span class="o">OPEN</span>).
+- Sandboxed: may only draw UI and talk to its own keyboard. No filesystem, no network.
+- Browser runs it natively; desktop embeds a WASM runtime (runtime <span class="o">OPEN</span>).
+- Prebuilt components may be referenced from GitHub; the desktop app may build them itself from source.
+- Do not force WASM on all platforms from day 1. Just avoid choices that block this later (e.g. keep the app ↔ keyboard API a clean boundary).</p>
+<h2 id="10-builds">10. Builds</h2>
+<ul>
+<li><strong>Prebuilt firmware path (DECIDED)</strong>: per-chip prebuilt firmware + a config blob generated from YAML, so boards defined purely as data need <strong>no compile at all</strong>. Compile only when custom Rust is involved.</li>
+<li><strong>Browser</strong>: build in a <strong>CheerpX</strong> VM in the browser (<span class="d">DECIDED</span>). Licence: free Community License covers personal and FOSS projects, one-person companies, and use hosted on Leaning Technologies' domain; business use, redistribution, OEM, and <strong>self-hosting the runtime need a commercial licence</strong>. Verify current terms on the official CheerpX licensing page before shipping.</li>
+<li><strong>Desktop (DECIDED)</strong>: fully contained. Nothing for the user to install (no WSL, Docker, Hyper-V features, system rustup). Leaves no mess; uninstall removes everything (toolchains, caches, VM images, registry/config).</li>
+<li>Builds run <strong>isolated in a VM</strong> to protect users from toolchain / crate supply-chain attacks.</li>
+<li><strong>Always use hardware virtualization when available</strong> (Windows Hypervisor Platform / Hyper-V, macOS Hypervisor.framework, Linux KVM). Fall back to a VM without hardware virtualization when it isn't; it must still meet the compile SLA below. Detect and choose automatically; tell the user which is in use.</li>
+<li>VM image ships prebaked, warm dependency builds (core, MCU crates, common drivers) so the fallback meets the SLA.</li>
+<li>VM technology, image format, size budget: <span class="o">OPEN</span>.</li>
+<li><strong>Compile SLA: seconds, on EVERY build path (DECIDED, hard requirement).</strong> This includes custom Rust code, the browser (CheerpX), and the desktop fallback without hardware virtualization. The fallback is not allowed to be a slow exception; its design must meet the same SLA. Approach <span class="o">OPEN</span>; options discussed:</li>
+<li>Config/data-only changes need no compile: serialize the config blob (milliseconds) and send or flash it.</li>
+<li>No user ever does a cold build: images ship the toolchain and every dependency prebuilt and warm (warm dependency cache); only the user's own small crate recompiles incrementally.</li>
+<li>VMs resume from a snapshot, never boot; the build environment stays warm between builds while the app is open.</li>
+<li>Ahead-of-time translated toolchain binaries in our own VM/image, so the no-virtualization path avoids slow instruction-by-instruction emulation.</li>
+<li>Measure and report build time per path; treat a miss as a bug.</li>
+<li><strong>Cloud builds</strong>: later, if budget allows.</li>
+<li>Builds stream progress to the UI; no terminal.</li>
+<li>Power-user path: <code>cargo build --release</code> in the personal crate builds the firmware; <code>cargo run --release</code> flashes. A Cargo subcommand for flashing is fine (it's a tool, not a generator script).</li>
+</ul>
+<h2 id="11-flashing-decided">11. Flashing (<span class="d">DECIDED</span>)</h2>
+<ul>
+<li>Per-bootloader support built into the app: Drop/SAMD (SAM-BA fork, as mdloader does), STM32 ROM DFU, Sonix ISP (boot ROM 0C45:7140; enter from stock via vendor HID report), RP2040/RP2350 UF2. More via the MCU crate's declared bootloader.</li>
+<li><strong>Never require shorting pins.</strong> Enter the bootloader from running firmware (key, or protocol command) or the stock firmware's own entry method.</li>
+<li>Settings survive flashing (see storage). Show steps: restart into bootloader, erase, write, verify, restart and reconnect.</li>
+<li>Before a first flash, warn about which stock firmware can be restored and where to get it.</li>
+</ul>
+<h2 id="12-open-questions-decide-document-keep-swappable">12. <span class="o">OPEN</span> questions (decide, document, keep swappable)</h2>
+<ul>
+<li>Embedded runtime model (async or not), exact trait set and signatures.</li>
+<li>Native protocol wire format and versioning.</li>
+<li>Macro (key sequence) design.</li>
+<li>macOS/Linux type-text methods.</li>
+<li>Desktop USB/HID libraries; WebHID vs WebUSB per feature.</li>
+<li>VM technology and image for desktop builds; how the fallback emulator is bundled.</li>
+<li>Format of the prebuilt firmware + config blob.</li>
+<li>WASM component interface and runtime (future).</li>
+<li>How board crates are discovered in the app (crates.io search, URL, local path).</li>
+<li>Wireless (BT / 2.4 GHz) support model for the AK820 Pro radio link.</li>
+</ul></main>
+</body></html>
