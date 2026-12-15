@@ -1,0 +1,11 @@
+[workspace]
+[package]
+name = "web-package"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+# Match the configurator lockfile exactly when producing WebAssembly bindings.
+wasm-bindgen-cli-support = "=0.2.130"
+[profile.dev]
+debug = 0
