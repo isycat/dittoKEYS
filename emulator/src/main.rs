@@ -6,6 +6,7 @@ use unicorn_engine::{
 };
 #[derive(Default)]
 struct Trace {
+    pwm: [usize; 2],
     scans: Vec<u64>,
     packets: Vec<Vec<u8>>,
     hub: Vec<u8>,
@@ -131,6 +132,33 @@ fn run(path: &std::ffi::OsStr) -> Vec<Vec<u8>> {
                 cpu.mem_write(address, &reg).unwrap();
             }
             if kind == MemType::WRITE {
+                if address == 0x40003424 && value & 0x2000 != 0 {
+                    let word = |addr| {
+                        u32::from_le_bytes(
+                            cpu.mem_read_as_vec(addr, 4).unwrap().try_into().unwrap(),
+                        )
+                    };
+                    let desc = u64::from(word(0x4100a034));
+                    let len = (value >> 16) & 255;
+                    assert_eq!(word(desc + 8), 0x40003428);
+                    assert_eq!(word(desc) >> 16, len as u32);
+                    let payload = cpu
+                        .mem_read_as_vec(u64::from(word(desc + 4)) - len as u64, len as usize)
+                        .unwrap();
+                    let control = word(0x4100a040) & !2;
+                    if len == 193 {
+                        assert_eq!(payload[0], 0);
+                        let chip = match value & 255 {
+                            0xa0 => 0,
+                            0xbe => 1,
+                            _ => panic!("invalid LED address"),
+                        };
+                        cpu.get_data_mut().pwm[chip] += 1;
+                    }
+                    // Simulate the last DMA beat and automatic STOP.
+
+                    cpu.mem_write(0x4100a040, &control.to_le_bytes()).unwrap();
+                }
                 match address {
                     0x40003024 | 0x40003424 => cpu.mem_write(address - 12, &[1]).unwrap(),
                     0x40003004 | 0x40003404 if value & 0x30000 == 0x30000 => {
@@ -244,6 +272,10 @@ fn run(path: &std::ffi::OsStr) -> Vec<Vec<u8>> {
         }
         assert_eq!(expected, cpu.get_data().hub);
         println!("All 272 hub bytes match v12.");
+    }
+    println!("PWM pages {:?}", cpu.get_data().pwm);
+    if elf {
+        assert!(cpu.get_data().pwm.iter().all(|n| *n > 1))
     }
     let mut scans: Vec<_> = cpu
         .get_data()

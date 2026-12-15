@@ -101,6 +101,7 @@ impl<const L: usize, const N: usize> Keymap<L, N> {
 }
 
 pub mod engine;
+pub mod lighting;
 pub mod typing;
 #[cfg(feature = "via")]
 pub mod via;

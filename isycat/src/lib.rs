@@ -103,4 +103,5 @@ pub fn handle(map: &mut Map, p: &mut [u8; 32]) {
     }
 }
 pub mod game_mode;
+pub use keyboard_core::lighting;
 pub use keyboard_core::typing;

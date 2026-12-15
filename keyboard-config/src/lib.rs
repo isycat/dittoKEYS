@@ -168,6 +168,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         via::export(&board, &positions, &widths, &texts, &custom, rows, cols);
     }
     out += "]};";
+    out += &lighting(&board, &layout, cols);
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("map.rs"),
         out,
@@ -332,9 +333,97 @@ pub fn hardware(source: &str) {
         string(&b["usb"]["manufacturer"]),
         string(&b["usb"]["product"])
     );
+    let packed = m["read"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .all(|(i, p)| string(p) == format!("PA{i:02}"));
+    let hub = &b["extras"]["hub"];
+    let freq = |id: &str| {
+        string(&b["buses"][id]["speed"])
+            .strip_suffix("kHz")
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+            * 1000
+    };
+    let out = out
+        + &format!(
+            "pub const PACKED:bool={packed};pub const HUB_ADDRESS:u8={};pub const HUB_IDS:[u16;3]=[{},{},0x101];pub const HUB_NAMES:[&str;3]=[{:?},{:?},\"Unavailable\"];pub const HUB_HZ:u32={};pub const LED_HZ:u32={};",
+            index(&hub["address"]),
+            index(&hub["vid"]),
+            index(&hub["pid"]),
+            string(&hub["manufacturer"]),
+            string(&hub["product"]),
+            freq(string(&hub["bus"])),
+            freq(string(&b["leds"]["bus"]))
+        );
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("hardware.rs"),
         out,
     )
     .unwrap();
+}
+
+fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
+    let Some(chips) = b["leds"]["chips"].as_hash() else {
+        return String::new();
+    };
+    let keys = layout["keys"].as_hash().unwrap();
+    let lower = layout["underglow"]
+        .as_vec()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut out = format!(
+        "pub const ADDRESSES:[u8;{}]={:?};pub const CURRENT_LIMIT:u8={};pub const LEDS:[keyboard_core::lighting::Led;{}]=[",
+        chips.len(),
+        chips.values().map(index).collect::<Vec<_>>(),
+        index(&b["leds"]["max_current"]),
+        keys.len() + lower.len()
+    );
+    let mut channels = std::collections::BTreeSet::new();
+    for group in [
+        keys.values().collect::<Vec<_>>(),
+        lower.iter().collect::<Vec<_>>(),
+    ] {
+        let coord = |led: &Yaml, axis: usize| number(&led["at"][axis]);
+        let norm = |led: &Yaml, axis: usize| {
+            let min = group
+                .iter()
+                .map(|l| coord(l, axis))
+                .fold(f32::INFINITY, f32::min);
+            let max = group
+                .iter()
+                .map(|l| coord(l, axis))
+                .fold(f32::NEG_INFINITY, f32::max);
+            ((coord(led, axis) - min) * 255. / (max - min).max(0.001)).round() as u8
+        };
+        for &led in &group {
+            let addr = &led["led"];
+            let chip = chips
+                .keys()
+                .position(|k| k == &addr[0])
+                .expect("unknown LED driver");
+            let cs = index(&addr[1]);
+            assert!((1..=16).contains(&cs));
+            let sw: Vec<_> = addr[2].as_vec().unwrap().iter().map(index).collect();
+            for &line in &sw {
+                assert!(
+                    (1..=12).contains(&line) && channels.insert((chip, cs, line)),
+                    "invalid or reused LED channel {chip}/{cs}/{line}"
+                )
+            }
+            let key = led["m"]
+                .as_vec()
+                .map(|m| index(&m[0]) * cols + index(&m[1]));
+            out += &format!(
+                "keyboard_core::lighting::Led{{key:{key:?},chip:{chip},cs:{cs},sw:{sw:?},x:{},y:{}}},",
+                norm(led, 0),
+                norm(led, 1)
+            );
+        }
+    }
+    out += "];";
+    out
 }

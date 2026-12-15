@@ -7,3 +7,5 @@ pub const FEATURES: &str = include_str!("../features.yaml");
 pub use samd51j18a as mcu;
 #[cfg(target_os = "none")]
 pub mod hardware;
+#[cfg(target_os = "none")]
+pub mod leds;
