@@ -81,12 +81,26 @@ impl Layout {
 // Bytes 4..12 (sequence and checked length) and payload are covered by
 // CRC-32/ISO-HDLC. Interrupted writes cannot promote an unchecked sequence.
 fn crc(input: &[u8]) -> u32 {
+    // At most eight 2 KiB records are checked on each journal scan.
+    // Spend 1 KiB of read-only flash to avoid eight rounds per byte.
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            let mut value = i as u32;
+            let mut bits = 8;
+            while bits > 0 {
+                value = (value >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(value & 1)));
+                bits -= 1;
+            }
+            table[i] = value;
+            i += 1;
+        }
+        table
+    };
     let mut value = !0u32;
     for &byte in input {
-        value ^= u32::from(byte);
-        for _ in 0..8 {
-            value = (value >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(value & 1)));
-        }
+        value = (value >> 8) ^ TABLE[usize::from((value as u8) ^ byte)];
     }
     !value
 }
@@ -145,7 +159,12 @@ impl<M: Medium> Journal<M> {
                 {
                     state.newest = Some((slot, seq));
                 }
-            } else if bytes.iter().all(|&b| b == 0xff) {
+            } else if bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|word| *word == [0xff; 4])
+            {
                 state.blank |= 1 << slot;
             } else if bytes[..4] != MAGIC {
                 // Never erase a block containing an unrecognized record.

@@ -179,6 +179,7 @@ fn main() -> ! {
                 .wrapping_add(DWT::cycle_count().wrapping_sub(cycles) / 120);
             if writable
                 && dirty.is_some_and(|at| now.wrapping_sub(at) >= 1000)
+                && (!awake || !power.enabled() || hw.leds.between_frames())
                 && rows == [0; 11]
                 && last == Report::default()
                 && len == 0
@@ -403,8 +404,9 @@ fn main() -> ! {
             }
         }
         if led_on {
-            hw.leds
-                .tick(now, config.light, locks, game.active && game.led);
+            let mut light = config.light;
+            light.show_paint |= config.paint_mode;
+            hw.leds.tick(now, light, locks, game.active && game.led);
         }
     }
 }
