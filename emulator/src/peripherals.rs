@@ -1,0 +1,179 @@
+use crate::{Cpu, END_US, Reg, TRACE, WARMUP_SCANS, usb, word};
+
+#[derive(Default)]
+pub(super) struct Dma {
+    pub(super) due: u64,
+    pub(super) pwm: [usize; 2],
+}
+pub(super) fn reset(cpu: &mut Cpu) {
+    // External oscillator and both DPLLs locked, shift SPI ready, hub active,
+    // all switches open. The powered USB device starts in the ON state.
+    for (address, bits) in [
+        (0x40001010, 0x101u32),
+        (0x40001040, 3),
+        (0x40001054, 3),
+        (0x41012018, 3),
+        (0x41008020, 0x400ff),
+    ] {
+        cpu.mem_write(address, &bits.to_le_bytes()).unwrap();
+    }
+    cpu.mem_write(0x4100000d, &[2]).unwrap();
+}
+pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, value: u32) {
+    if !write {
+        if matches!(
+            address,
+            0x42001400
+                | 0x40003800
+                | 0x40003000
+                | 0x40003400
+                | 0x41000000
+                | 0x43001c00
+                | 0x40001c00
+                | 0x4100a000
+                | 0x41012000
+                | 0x43002000
+                | 0x41004000
+                | 0x4100a040
+        ) {
+            let mut reg = [0];
+            cpu.mem_read(address, &mut reg).unwrap();
+            reg[0] &= !1;
+            cpu.mem_write(address, &reg).unwrap();
+        }
+        match address {
+            0xe0001004 => {
+                let m = cpu.get_data();
+                let ticks = if m.epoch == 0 {
+                    m.count * 120
+                } else {
+                    m.epoch * 120 + 2 * (m.count - m.epoch)
+                };
+                cpu.mem_write(address, &(ticks as u32).to_le_bytes())
+                    .unwrap()
+            }
+            0x43001c2e => cpu.mem_write(address, &[1]).unwrap(),
+            0x43001c40 => {
+                let v: u16 = match word(cpu, 0x43001c04) & 31 {
+                    12 => 2600,
+                    14 => 1200,
+                    _ => 0,
+                };
+                cpu.mem_write(address, &v.to_le_bytes()).unwrap();
+            }
+            _ => {}
+        }
+    } else {
+        if address == 0x40003424 && value & 0x2000 != 0 {
+            start_dma(cpu, value)
+        }
+        match address {
+            0x40003024 | 0x40003424 => cpu.mem_write(address - 12, &[1]).unwrap(),
+            0x40003004 | 0x40003404 if value & 0x30000 == 0x30000 => {
+                cpu.mem_write(address + 20, &[0]).unwrap()
+            }
+            0x40003028 => cpu.get_data_mut().hub.push(value as u8),
+            0x41008014 | 0x41008094 if value.count_ones() == 1 => matrix(cpu, address, value),
+            _ => {}
+        }
+    }
+    if (0x41000000..0x41000200).contains(&address) {
+        usb::access(cpu, write, address, value)
+    }
+}
+
+fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
+    let row = match (address, value.trailing_zeros()) {
+        (0x41008094, n @ 4..=9) => n - 4,
+        (0x41008014, n @ 10..=11) => n - 4,
+        (0x41008094, n @ 10..=12) => n - 2,
+        _ => return,
+    };
+    let m = cpu.get_data_mut();
+    if row == 0 && m.scans.last().is_none_or(|&prev| m.count - prev > 8) {
+        if m.epoch == 0 {
+            m.warmup += 1;
+            if m.warmup == WARMUP_SCANS {
+                m.epoch = m.count;
+                m.stop_at = m.deadline(END_US);
+                if m.dma.due > m.count {
+                    m.dma.due = m.deadline(m.dma.due - m.count)
+                }
+            }
+        }
+        if m.epoch != 0 {
+            m.scans.push(m.count)
+        }
+    }
+    let ms = m.elapsed_us() / 1000;
+    let mut pins = 255u8;
+    for &(key, from, until) in TRACE {
+        if key / 8 == row && (from..until).contains(&ms) {
+            pins &= !(1 << (key % 8))
+        }
+    }
+    cpu.mem_write(0x41008020, &[pins]).unwrap();
+}
+
+fn start_dma(cpu: &mut Cpu, value: u32) {
+    let desc = u64::from(word(cpu, 0x4100a034));
+    let len = (value >> 16) & 255;
+    assert_eq!(word(cpu, desc + 8), 0x40003428);
+    assert_eq!(word(cpu, desc) >> 16, len);
+    let payload = cpu
+        .mem_read_as_vec(u64::from(word(cpu, desc + 4) - len), len as usize)
+        .unwrap();
+    let m = cpu.get_data_mut();
+    assert_eq!(m.dma.due, 0, "overlapping LED transfers");
+    if len == 193 {
+        assert_eq!(payload[0], 0);
+        let chip = match value & 255 {
+            0xa0 => 0,
+            0xbe => 1,
+            _ => panic!("invalid LED address"),
+        };
+        m.dma.pwm[chip] += 1;
+    }
+    // 580 kHz SCL, including address, ACK clocks and START/STOP allowance.
+    m.dma.due = m.deadline(((u64::from(len) + 1) * 9 + 2).div_ceil(1) * 1000 / 580 + 1);
+}
+
+pub(super) fn complete_dma(cpu: &mut Cpu, vector: u64) {
+    let control = word(cpu, 0x4100a040) & !2;
+    cpu.mem_write(0x4100a040, &control.to_le_bytes()).unwrap();
+    cpu.mem_write(0x4100a04e, &[2]).unwrap();
+    cpu.get_data_mut().dma.due = 0;
+    if cpu.get_data().qmk {
+        // Invoke the firmware's channel-zero handler. Preserve register state,
+        // including the interrupted PC, but retain memory and peripheral writes.
+        let context = cpu.context_init().unwrap();
+        cpu.get_data_mut().irq = true;
+        cpu.reg_write(Reg::LR, 0x1001).unwrap();
+        cpu.emu_start(vector, 0x1000, 1_000_000, 20_000).unwrap();
+        assert_eq!(
+            cpu.reg_read(Reg::PC).unwrap(),
+            0x1000,
+            "DMA handler did not return"
+        );
+        cpu.context_restore(&context).unwrap();
+        cpu.get_data_mut().irq = false;
+    }
+}
+pub(super) fn check_hub(bytes: &[u8]) {
+    let hub = usb2422::Config {
+        ids: [0x04d8, 0xeec5, 0x0101],
+        strings: ["Massdrop Inc.", "Massdrop Hub", "Unavailable"],
+        self_powered: true,
+        full_speed_only: true,
+        bus_power_ma: 40,
+        controller_ma: 40,
+        include_terminator: true,
+    };
+    let mut expected = Vec::new();
+    for (i, chunk) in hub.registers().chunks_exact(32).enumerate() {
+        expected.extend([(i * 32) as u8, 32]);
+        expected.extend(chunk);
+    }
+    assert_eq!(expected, bytes);
+    println!("All 272 hub bytes match v12.");
+}
