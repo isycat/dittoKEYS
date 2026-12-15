@@ -74,3 +74,4 @@ mod tests {
         assert_eq!(m, DEFAULT);
     }
 }
+pub use keyboard_core::Binding;
