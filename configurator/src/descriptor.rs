@@ -509,6 +509,39 @@ pub struct Device {
     pub remap_names: Vec<String>,
 }
 impl Device {
+    /// Settings bits are positional within one firmware build. Cross-device
+    /// edits must use the YAML keys, never display labels or old bit indices.
+    pub fn translate_groups(
+        &self,
+        source: &[String],
+        mask: u32,
+        mut destination: u32,
+    ) -> Result<u32> {
+        for names in [source, self.remap_names.as_slice()] {
+            if names.len() > 32
+                || names
+                    .iter()
+                    .enumerate()
+                    .any(|(i, name)| name.is_empty() || names[..i].contains(name))
+            {
+                return Err(
+                    "The remap names are missing, ambiguous or exceed the 32-switch limit.".into(),
+                );
+            }
+        }
+        if source.len() < 32 && mask >> source.len() != 0 {
+            return Err("The editor has remap switches without a name. Keep the current profile until the original keyboard description is available.".into());
+        }
+        for (old, name) in source.iter().enumerate() {
+            let index = self
+                .remap_names
+                .iter()
+                .position(|key| key == name)
+                .ok_or_else(|| format!("The target firmware has no remap group named ‘{name}’."))?;
+            destination = (destination & !(1 << index)) | (((mask >> old) & 1) << index);
+        }
+        Ok(destination)
+    }
     pub fn custom_key(&self, code: u16) -> Option<&CustomKey> {
         self.custom_keys.iter().find(|k| k.code == code)
     }
@@ -596,7 +629,7 @@ mod tests {
     fn defaults_come_from_both_feature_documents() {
         let mut docs = docs();
         docs[0] = docs[0].replace(&format!("fps: {}", isycat::board::LED_FPS), "fps: 55");
-        docs[3] = docs[3].replace("speed: 128", "speed: 17");
+        docs[3] = docs[3].replace("speed: 127", "speed: 17");
         docs[4] = docs[4]
             .replace("key_delay: 5ms", "key_delay: 12ms")
             .replace("170, s: 255", "42, s: 255");
@@ -629,6 +662,34 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("Ctrl+Alt+Left → Ctrl+Shift+Tab"))
         );
+    }
+    #[test]
+    fn remap_switches_follow_keys_and_preserve_new_destination_values() {
+        let mut target = Device::parse(&docs()).unwrap();
+        target.remap_names = vec![
+            "new".into(),
+            "third".into(),
+            "first".into(),
+            "second".into(),
+        ];
+        let old = ["first".into(), "second".into(), "third".into()];
+        assert_eq!(
+            target.translate_groups(&old, 0b101, 0b1001).unwrap(),
+            0b0111
+        );
+        assert_eq!(
+            target.translate_groups(&old, 0b010, 0b0110).unwrap(),
+            0b1000
+        );
+        assert!(target.translate_groups(&old, 0b1000, 0).is_err());
+        assert!(target.translate_groups(&["unknown".into()], 0, 0).is_err());
+        assert!(
+            target
+                .translate_groups(&["first".into(), "first".into()], 0, 0)
+                .is_err()
+        );
+        target.remap_names.push("first".into());
+        assert!(target.translate_groups(&old, 0, 0).is_err());
     }
     #[test]
     fn reported_identity_and_controls() {

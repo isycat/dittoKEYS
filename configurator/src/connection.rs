@@ -182,7 +182,12 @@ async fn transfer(
     c.game.active = game;
     Ok((c, locks, voltage))
 }
-type Callback = Box<dyn FnOnce(Result<Snapshot>) + Send>;
+pub struct Read {
+    pub snapshot: Snapshot,
+    pub device: std::sync::Arc<crate::descriptor::Device>,
+    pub link: Option<Link>,
+}
+type Callback = Box<dyn FnOnce(Result<Read>) + Send>;
 type Request = (Option<Box<Config>>, Callback);
 #[derive(Clone)]
 pub struct Link(std::sync::mpsc::Sender<Request>);
@@ -202,10 +207,9 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
         }
     };
     let (tx, rx) = mpsc::channel::<Request>();
-    ui.with_mut(|e| {
-        e.device = Some(device);
-        e.link = Some(Link(tx));
-    });
+    // Install the descriptor and sender only when the matching snapshot has
+    // been accepted. A failed read must leave the previous draft interpretable.
+    let mut new_link = Some(Link(tx));
     let mut request = Some(first);
     let mut previous = None;
     loop {
@@ -213,17 +217,20 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
             let expected = apply
                 .as_ref()
                 .and_then(|_| ui.with(|e| e.saved.encode().map(|bytes| digest(&bytes))));
-            let result = transfer(&mut transport, apply.map(|value| *value), expected).await;
-            if result.is_err() {
-                ui.with_mut(|e| {
-                    e.link = None;
-                    e.device = None;
-                });
-                done(result);
-                return;
-            }
+            let snapshot = match transfer(&mut transport, apply.map(|value| *value), expected).await
+            {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    done(Err(error));
+                    return;
+                }
+            };
             previous = None;
-            done(result);
+            done(Ok(Read {
+                snapshot,
+                device: device.clone(),
+                link: new_link.take(),
+            }));
         }
         #[cfg(not(target_family = "wasm"))]
         match rx.recv_timeout(std::time::Duration::from_millis(250)) {
@@ -267,7 +274,6 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
             Err(reason) => {
                 ui.with_mut(|e| {
                     e.link = None;
-                    e.device = None;
                     e.connected = false;
                     e.status = reason.clone();
                 });
@@ -282,7 +288,7 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
 pub fn start(
     ui: crate::Ui,
     apply: Option<Config>,
-    complete: impl FnOnce(Result<Snapshot>) + Send + 'static,
+    complete: impl FnOnce(Result<Read>) + Send + 'static,
 ) {
     let first: Request = (apply.map(Box::new), Box::new(complete));
     let link = ui.with(|e| e.link.clone());

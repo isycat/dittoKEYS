@@ -319,7 +319,7 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 candidate.is_some() && simulation.backup.is_some(),
                 move || {
                     ui.with_mut(|s| {
-                        s.files.sync(&s.config);
+                        s.files.sync(&s.config, s.device.as_deref());
                         s.files.start_simulation();
                     })
                 },
@@ -477,7 +477,7 @@ mod tests {
         files.simulation.load(Kind::Recovery, backup);
         for protocol in [Protocol::Native, Protocol::Both, Protocol::Via] {
             files.protocol = protocol;
-            files.prepare(Some(&config));
+            files.prepare(Some(&config), None);
             let original = protocol.image().unwrap().0;
             let bytes = files.bundled().unwrap();
             assert_ne!(bytes.as_ptr(), original.as_ptr());
@@ -487,7 +487,7 @@ mod tests {
             files.start_simulation();
             let active = config.game.active;
             Arc::make_mut(&mut config).game.active = !active;
-            files.sync(&config);
+            files.sync(&config, None);
             assert!(files.bundled().unwrap() == expected);
             {
                 let mut m = files.simulation.machine.as_ref().unwrap().lock().unwrap();
@@ -496,12 +496,44 @@ mod tests {
                 assert!(&m.flash()[start..start + expected.len()] == expected);
             }
             Arc::make_mut(&mut config).fps += 1;
-            files.sync(&config);
+            files.sync(&config, None);
             assert!(files.simulation.machine.is_none());
             assert!(files.bundled().unwrap() != expected);
-            files.prepare(None);
+            files.prepare(None, None);
             assert!(files.bundled().unwrap() == original);
         }
+    }
+
+    #[test]
+    #[cfg(bundled)]
+    fn defaults_translate_remote_names_and_reject_missing_destinations() {
+        let mut files = Files::default();
+        let mut device = Device::parse(&std::array::from_fn(|i| {
+            isycat::descriptor(i as u8).unwrap().to_string()
+        }))
+        .unwrap();
+        let mut config = Config::default();
+        config.settings.groups = 1;
+        let config = Arc::new(config);
+        files.prepare(Some(&config), None);
+        device.remap_names.swap(0, 1);
+        device.remap_names.pop();
+        // Same Arc and same bytes, but now in the remote order.
+        files.sync(&config, Some(&device));
+        let mut expected = (*config).clone();
+        expected.settings.groups = 2 | (Device::offline().behaviour.groups & 16);
+        let payload = expected.encode().unwrap();
+        assert!(
+            files
+                .bundled()
+                .unwrap()
+                .windows(payload.len())
+                .any(|x| x == payload)
+        );
+        device.remap_names.push("custom_shortcut".into());
+        files.sync(&config, Some(&device));
+        assert!(files.bundled().unwrap_err().contains("custom_shortcut"));
+        assert!(files.candidate().is_none());
     }
 
     #[test]
@@ -511,7 +543,7 @@ mod tests {
             fps: 255,
             ..Config::default()
         });
-        files.prepare(Some(&invalid));
+        files.prepare(Some(&invalid), None);
         assert!(files.bundled().is_err());
         assert!(files.candidate().is_none());
         files.start_simulation();
@@ -519,7 +551,7 @@ mod tests {
         let imported: Arc<[u8]> = Arc::from([42; 32]);
         files.simulation.load(Kind::Firmware, imported.clone());
         assert_eq!(files.candidate(), Some(&*imported));
-        files.prepare(None);
+        files.prepare(None, None);
         assert_eq!(files.candidate(), Some(&*imported));
     }
     #[cfg(bundled)]

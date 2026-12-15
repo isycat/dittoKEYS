@@ -737,6 +737,8 @@ fn device(ui: Ui, w: f64) {
         note(
             if e.connected && e.device.is_some() {
                 "Reported by the keyboard"
+            } else if e.device.is_some() {
+                "Offline · Description from the last successful keyboard read"
             } else {
                 "Offline preview of built-in settings"
             },
