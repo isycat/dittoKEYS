@@ -38,6 +38,7 @@ pub(super) const TRACE: &[(u32, u64, u64)] = &[
     (41, 930, 1160), // uninterrupted GUI hold
 ];
 pub(super) fn verify(m: &Machine) {
+    m.pwm.verify();
     if std::env::var_os("CTRL_TRACE").is_some() || m.reports.len() != 60 {
         for &(us, packet) in &m.reports {
             println!("{us:7} us {packet:02x?}");

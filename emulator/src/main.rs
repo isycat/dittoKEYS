@@ -8,6 +8,7 @@ mod led;
 mod matrix;
 mod peripherals;
 mod power;
+mod pwm;
 mod remote;
 mod storage;
 mod suspend;
@@ -139,6 +140,7 @@ struct Machine {
     reports: Vec<(u64, Packet)>,
     hub: Vec<u8>,
     led: led::Bus,
+    pwm: pwm::Capture,
     dma: peripherals::Dma,
     usb: usb::Host,
     nvm: storage::Nvm,
@@ -299,6 +301,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     }
     cpu.reg_write(Reg::SP, word(0)).unwrap();
     if qmk {
+        pwm::check_positions(&image);
         // send_extra copies a packed [report ID, usage lo, usage hi] to
         // udi_hid_exk_report. Compare its consumer usage with the Rust
         // interface, which is dedicated to consumer controls and has no ID.

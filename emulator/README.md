@@ -97,6 +97,7 @@ Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
 ```
 
 - The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
+- `CTRL_BEHAVIOR` checks the startup horizontal gradient on all 119 LEDs and the green F1 game indicator. The emulator reads the LED positions from the v12 binary to validate the board description. Each image starts its animation at a different time, so the test infers the phase from Esc and F2, checks the speed and compares every complete pair of PWM pages to the expected RGB values. Set `CTRL_TRACE=1` to print the timestamp, driver index and 192 PWM bytes per page.
 - The behavior trace checks keyboard reports and 14 consumer usages. It decodes the v12 extra-key report ID 4 and the Rust dedicated consumer interface separately. The timestamps reflect firmware submission to each class.
 - The HID trace switches to NKRO with Fn+N, holds Shift and eight letter keys, and checks the bitmap through both the interrupt endpoint and GET_REPORT. It requests boot protocol while A is down and verifies that the NKRO report clears before A is sent on the boot interface. It then returns to report protocol and checks another press and release.
 - `CTRL_PORT_TWO` exchanges the ADC readings for CC1 and CC2. The test decodes the GPIO or SPI shift register, checks the port selection, hub reset, final power state and all 272 hub writes.
