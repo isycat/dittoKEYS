@@ -114,6 +114,27 @@ impl<const N: usize> Engine<N> {
         self.last
     }
     fn emit(&mut self, report: Report, out: &mut impl FnMut(Event)) {
+        // Match the HID sequence from v12: establish modifiers before a key,
+        // and release the key before dropping its modifiers.
+        if report.mods != self.last.mods && report.keys != self.last.keys {
+            let pressing = report
+                .keys
+                .iter()
+                .zip(self.last.keys)
+                .any(|(new, old)| new & !old != 0);
+            let middle = if pressing {
+                Report {
+                    mods: report.mods,
+                    ..self.last
+                }
+            } else {
+                Report {
+                    mods: self.last.mods,
+                    ..report
+                }
+            };
+            out(Event::Hid(middle));
+        }
         if report != self.last {
             self.last = report;
             out(Event::Hid(report))
@@ -136,6 +157,7 @@ impl<const N: usize> Engine<N> {
             }
             if (0x5220..0x5240).contains(&h.code) {
                 layers |= 1u32 << (h.code - 0x5220);
+                report.mods |= h.mods;
                 continue;
             }
             report.add(h.code);
@@ -217,6 +239,17 @@ impl<const N: usize> Engine<N> {
             remove: 0,
         };
         let mods = self.last.mods;
+        if action.mods & 64 != 0 {
+            for held in &mut self.held {
+                if held.down
+                    && held.code == 0x5220 + self.layer as u16
+                    && map.layers[self.layer].fallback_mods == 64
+                {
+                    held.mods |= 64;
+                    h.mods &= !64;
+                }
+            }
+        }
         if let Some(text) = action.binding.text(mods & 0x22 != 0) {
             h.mods = 0;
             out(Event::Text(text))
