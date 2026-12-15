@@ -268,6 +268,18 @@ impl Config {
         candidate.read_snapshot(bytes)?;
         Some(candidate)
     }
+    /// Boot directly into the caller's live configuration. Missing fields
+    /// inherit defaults, and a rejected snapshot leaves no partial changes.
+    #[inline(never)]
+    pub fn restore_or_default(&mut self, bytes: &[u8]) -> bool {
+        *self = Self::default();
+        if self.read_snapshot(bytes).is_some() {
+            true
+        } else {
+            *self = Self::default();
+            false
+        }
+    }
 
     /// Decode into a fresh staging area so the MCU needs only one candidate.
     /// On any error the entire candidate must be discarded.
@@ -397,4 +409,8 @@ fn round_trip() {
     let mut b = b;
     b[5] = 1;
     assert!(Config::decode(&b).is_none());
+    let mut live = Config::default();
+    live.nkro = true;
+    assert!(!live.restore_or_default(&b));
+    assert_eq!(live, Config::default());
 }

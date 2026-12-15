@@ -9,13 +9,13 @@ use isycat::{
 use keyboard_core::engine::{Engine, Event, Report};
 
 #[inline(never)]
-fn restore(storage: &isycat::board::mcu::storage::Storage) -> (Config, bool) {
+fn restore(storage: &isycat::board::mcu::storage::Storage, live: &mut Config) -> bool {
     let mut bytes = [0; isycat::SIZE];
     match storage.load(&mut bytes) {
-        Ok(None) => (Config::default(), true),
-        Ok(Some(isycat::SIZE)) if let Some(config) = Config::decode(&bytes) => (config, true),
+        Ok(None) => true,
+        Ok(Some(isycat::SIZE)) => live.restore_or_default(&bytes),
         // Never replace a snapshot from a different schema on a key press.
-        _ => (Config::default(), false),
+        _ => false,
     }
 }
 
@@ -37,7 +37,8 @@ fn main() -> ! {
         .max_packet_size_0(64)
         .unwrap()
         .build();
-    let (mut config, writable) = restore(&hw.storage);
+    let mut config = Config::default();
+    let writable = restore(&hw.storage, &mut config);
     hw.leds.paint = config.paint;
     hw.leds.limit = config.power_limit;
     let mut dirty = None;
