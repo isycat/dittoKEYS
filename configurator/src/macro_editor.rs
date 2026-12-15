@@ -363,7 +363,7 @@ pub fn actions(ui: Ui, w: f64) {
             ui.with_mut(|s| s.pick(Target::Macro))
         });
         wrap(move || {
-            chip("Tap", true, move || {
+            button("Tap", true, true, move || {
                 ui.with_mut(|s| s.insert_steps(chord(key)))
             });
             button("Press", false, key <= 255, move || {

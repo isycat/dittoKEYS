@@ -19,13 +19,14 @@ pub use desktop::bar;
 mod desktop {
     use super::*;
     use compost_components::{
+        canvas::{CanvasPaint, DrawScope, canvas},
         md3::menus::{MenuController, MenuPlacement, menu_anchor, menu_item},
         shape_def::{RoundedCorner, Shape},
     };
     use compost_ui::{PluginContext, winit::window::Icon};
-    const FRAME: u32 = 0x202127;
-    const CONTROL: u32 = 0xd9d9e3;
-    const HEIGHT: f64 = 48.;
+    const FRAME: u32 = 0x1f2026;
+    const CONTROL: u32 = 0xa3a7b3;
+    const HEIGHT: f64 = 40.;
 
     // A plain keyboard silhouette for the desktop task switcher.
     pub(super) fn keyboard_icon() -> Option<Icon> {
@@ -54,23 +55,142 @@ mod desktop {
         Icon::from_rgba(pixels, SIZE, SIZE).ok()
     }
 
+    // The title bar uses dittoCAD's TabbedTitleBar measurements. Its compact
+    // controls use a 24-unit grid with round caps and 1.8-unit strokes.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Glyph {
+        Menu,
+        Undo,
+        Redo,
+        Down,
+        Minimize,
+        Maximize,
+        Restore,
+        Close,
+    }
+
+    impl Glyph {
+        fn dimensions(self) -> (f64, f64, f64) {
+            match self {
+                Self::Menu => (32., 32., 16.),
+                Self::Undo | Self::Redo => (24., 24., 16.),
+                Self::Down => (14., 24., 10.),
+                _ => (34., HEIGHT, 20.),
+            }
+        }
+        fn paint(self, scope: DrawScope, tint: Color) {
+            let side = scope.width;
+            let unit = side / 24.;
+            // Use filled quads for precise widths at fractional pixel scales.
+            let line = |x: f32, y: f32, x2: f32, y2: f32, w: f32| {
+                let len = (x2 - x).hypot(y2 - y);
+                let dx = (y2 - y) * w / (2. * len);
+                let dy = (x - x2) * w / (2. * len);
+                scope.draw_polygon(
+                    &[
+                        [x + dx, y + dy],
+                        [x2 + dx, y2 + dy],
+                        [x2 - dx, y2 - dy],
+                        [x - dx, y - dy],
+                    ],
+                    tint,
+                );
+            };
+            let stroke = |x: f32, y: f32, x2: f32, y2: f32| {
+                line(x * unit, y * unit, x2 * unit, y2 * unit, 1.8 * unit);
+                for point in [[x * unit, y * unit], [x2 * unit, y2 * unit]] {
+                    scope.draw_circle(point, 0.9 * unit, tint)
+                }
+            };
+            let square = |x: f32, y: f32, size: f32| {
+                stroke(x, y, x + size, y);
+                stroke(x + size, y, x + size, y + size);
+                stroke(x + size, y + size, x, y + size);
+                stroke(x, y + size, x, y);
+            };
+            match self {
+                Self::Menu => {
+                    for y in [7., 12., 17.] {
+                        stroke(4., y, 20., y)
+                    }
+                }
+                Self::Down => {
+                    stroke(6., 9.5, 12., 15.5);
+                    stroke(12., 15.5, 18., 9.5);
+                }
+                Self::Undo | Self::Redo => {
+                    let undo = self == Self::Undo;
+                    let flip = |x: f32| if undo { x } else { 24. - x };
+                    stroke(flip(9.), 14.5, flip(4.), 9.5);
+                    stroke(flip(4.), 9.5, flip(9.), 4.5);
+                    stroke(flip(4.), 9.5, flip(15.), 9.5);
+                    scope.draw_arc(
+                        [if undo { 10. } else { 4. } * unit, 9.5 * unit],
+                        [10. * unit; 2],
+                        -90.,
+                        if undo { 180. } else { -180. },
+                        false,
+                        CanvasPaint::stroke(tint, 1.8 * unit),
+                    );
+                    stroke(flip(15.), 19.5, flip(12.), 19.5);
+                }
+                Self::Minimize => stroke(6., 12.5, 18., 12.5),
+                Self::Maximize => square(6.5, 6.5, 11.),
+                Self::Restore => {
+                    square(6.5, 9.5, 8.);
+                    stroke(9.5, 9.5, 9.5, 6.5);
+                    stroke(9.5, 6.5, 17.5, 6.5);
+                    stroke(17.5, 6.5, 17.5, 14.5);
+                    stroke(17.5, 14.5, 14.5, 14.5);
+                }
+                Self::Close => {
+                    stroke(6.5, 6.5, 17.5, 17.5);
+                    stroke(17.5, 6.5, 6.5, 17.5);
+                }
+            }
+        }
+    }
+
     fn control(
-        icon: Asset,
+        glyph: Glyph,
         label: &'static str,
-        width: f64,
-        sz: f64,
         enabled: bool,
+        selected: bool,
         action: impl Fn() + Send + Sync + 'static,
     ) {
+        use compost_foundation::modifier::{ClickableArgs, InteractionState};
+        let interaction = remember(InteractionState::new);
+        let (width, height, icon) = glyph.dimensions();
+        let hot =
+            enabled && interaction.with(|s| s.is_hovered() || s.is_pressed() || s.is_focused());
+        let (bg, ink) = if !enabled {
+            (FRAME, 0x5a5e6a)
+        } else if selected {
+            (0x42405a, ACCENT)
+        } else if hot && glyph == Glyph::Close {
+            (0xc42b1c, 0xffffff)
+        } else if hot {
+            (0x2a2c35, 0xe4e6ec)
+        } else {
+            (FRAME, CONTROL)
+        };
+        // A default Material button enforces a 48 dp hit target, wider than
+        // the adjacent history chevrons. Keep these native-size hit areas.
         surface()
-            .modifier(size(width, HEIGHT - 4.))
-            .shape(rounded(8.))
-            .style(fill(FRAME))
-            .accessibility_label(label)
-            .enabled(enabled)
+            .modifier(size(width, height).clickable(ClickableArgs {
+                label: Some(label.into()),
+                enabled,
+                interaction_state: Some(interaction),
+                on_click: action.into(),
+                ..Default::default()
+            }))
+            .style(fill(bg))
+            .shape(rounded(if height == HEIGHT { 0. } else { 4. }))
             .content_alignment(Alignment::Center)
-            .on_click(action)
-            .child(move || symbol(icon, if enabled { CONTROL } else { 0x686972 }, sz));
+            .child(move || {
+                canvas(move |scope: DrawScope| glyph.paint(scope, color(ink)))
+                    .modifier(size(icon, icon));
+            });
     }
     fn main_menu(ui: Ui) {
         let controller = remember(MenuController::new);
@@ -81,9 +201,13 @@ mod desktop {
             .max_height(compost_ui::Px::from(Dp(498.)))
             .placement(MenuPlacement::BelowStart)
             .anchor_content(move || {
-                control(round::MENU_SVG, "Main menu", 42., 21., true, move || {
-                    controller.with_mut(MenuController::toggle)
-                });
+                control(
+                    Glyph::Menu,
+                    "Main menu",
+                    true,
+                    controller.with(MenuController::is_open),
+                    move || controller.with_mut(MenuController::toggle),
+                );
             })
             .menu_content(move |menu| {
                 let active = ui.with(|s| s.page);
@@ -128,15 +252,10 @@ mod desktop {
         });
         let label = if undo { "Undo" } else { "Redo" };
         control(
-            if undo {
-                round::UNDO_SVG
-            } else {
-                round::REDO_SVG
-            },
+            if undo { Glyph::Undo } else { Glyph::Redo },
             label,
-            34.,
-            21.,
             count > 0,
+            false,
             move || restore(ui, undo, 1),
         );
         menu_anchor()
@@ -146,11 +265,10 @@ mod desktop {
             .placement(MenuPlacement::BelowEnd)
             .anchor_content(move || {
                 control(
-                    round::KEYBOARD_ARROW_DOWN_SVG,
+                    Glyph::Down,
                     if undo { "Undo history" } else { "Redo history" },
-                    25.,
-                    16.,
                     count > 0,
+                    controller.with(MenuController::is_open),
                     move || controller.with_mut(MenuController::toggle),
                 );
             })
@@ -175,22 +293,21 @@ mod desktop {
     fn window_buttons() {
         use compost_ui::DesktopPlatformContext as Desktop;
         let maximized = PluginContext::current().is_some_and(|p| p.window().is_maximized());
-        control(round::REMOVE_SVG, "Minimize", 46., 20., true, || {
+        control(Glyph::Minimize, "Minimize", true, false, || {
             window_action(Desktop::minimize)
         });
         control(
             if maximized {
-                round::FILTER_NONE_SVG
+                Glyph::Restore
             } else {
-                round::CROP_SQUARE_SVG
+                Glyph::Maximize
             },
             if maximized { "Restore" } else { "Maximize" },
-            46.,
-            18.,
             true,
+            false,
             || window_action(Desktop::toggle_maximize),
         );
-        control(round::CLOSE_SVG, "Close", 46., 20., true, || {
+        control(Glyph::Close, "Close", true, false, || {
             window_action(Desktop::request_close)
         });
     }
@@ -247,7 +364,7 @@ mod desktop {
         let top = RoundedCorner::relative(0., Dp(10.), 2.);
         let bottom = RoundedCorner::relative(0., Dp(0.), 2.);
         surface()
-            .modifier(Modifier::new().fill_max_width().height(Dp(HEIGHT)))
+            .modifier(Modifier::new().fill_max_width().height(Dp(HEIGHT + 1.)))
             .shape(Shape::RoundedRectangle {
                 top_left: top,
                 top_right: top,
@@ -256,7 +373,7 @@ mod desktop {
             })
             .style(SurfaceStyle::FilledOutlined {
                 fill_color: color(FRAME),
-                border_color: color(0x121318),
+                border_color: color(0x2a2c35),
                 border_width: Dp(1.),
             })
             .child(move || {
@@ -264,29 +381,29 @@ mod desktop {
                     .modifier(
                         Modifier::new()
                             .fill_max_size()
-                            .padding_symmetric(Dp(4.), Dp(2.)),
+                            .padding_symmetric(Dp(1.), Dp(0.)),
                     )
                     .cross_axis_alignment(CrossAxisAlignment::Center)
                     .children(move || {
                         row()
-                            .modifier(
-                                caption(Modifier::new().fill_max_height()).padding_symmetric(
-                                    Dp(if cfg!(target_os = "macos") { 80. } else { 10. }),
-                                    Dp(0.),
-                                ),
-                            )
+                            .modifier(caption(Modifier::new().fill_max_height()))
                             .item_spacing(Dp(8.))
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .children(|| {
-                                symbol(round::KEYBOARD_SVG, ACCENT, 23.);
-                                weighted("dittoKEYS", 15., MUTED, 400);
+                                spacer().modifier(size(
+                                    if cfg!(target_os = "macos") { 72. } else { 4. },
+                                    1.,
+                                ));
+                                symbol(round::KEYBOARD_SVG, ACCENT, 16.);
+                                weighted("dittoKEYS", 11., CONTROL, 400);
                             });
+                        spacer().modifier(caption(size(8., HEIGHT)));
                         main_menu(ui);
                         spacer().modifier(caption(Modifier::new().weight(1.).fill_max_height()));
                         history(ui, true);
                         history(ui, false);
                         if !cfg!(target_os = "macos") {
-                            spacer().modifier(caption(size(12., HEIGHT - 4.)));
+                            spacer().modifier(caption(size(8., HEIGHT)));
                             window_buttons();
                         }
                     });
@@ -337,16 +454,26 @@ mod tests {
     #[test]
     #[ignore = "Requires a graphics adapter"]
     fn title_bar_actions() {
-        let (width, height) = (1141, 650);
+        let (width, height) = (1141, 900);
         let mut renderer = EntryPoint::new(host_editor)
             .package(ComponentsPackage)
             .into_headless(HeadlessConfig {
                 width,
                 height,
+                scale_factor: 1.5,
                 ..Default::default()
             })
             .unwrap();
         renderer.render_frames(3);
+        #[cfg(target_os = "windows")]
+        {
+            let tree = renderer.inspect_components();
+            let rect = |name| tree.matching_label(name).find_map(|n| n.bounds()).unwrap();
+            let close = rect("Close");
+            assert_eq!(close.width, 51.);
+            assert_eq!(close.height, 60.);
+            assert_eq!(close.x - rect("Minimize").x, 102.);
+        }
         for (page, action, expected) in [
             ("titlebar", "", "History 2 0"),
             ("undo-menu", "Undo history", "Undo 2 edits"),

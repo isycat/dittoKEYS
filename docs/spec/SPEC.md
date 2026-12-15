@@ -192,6 +192,8 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 
 ### Screens and interactions
 - The desktop window opens without a console. Match the dittoCODE host frame with a plain keyboard icon, dittoKEYS title, menu, undo and redo with history, and window controls. Omit document tabs. The browser uses its own frame.
+- On wide screens the navigation rail starts directly below the desktop title bar and spans the device header and editor. Keep the compact navigation row on narrow screens.
+- Present firmware source and protocol as separate single-choice groups. Keep recovery file selection secondary to the simulation action, and distinguish simulated results from hardware verification.
 - Keep all 87 keys at identical positions across the CTRL board views, layers and behaviour choices for a given viewport and scroll offset. Use one fixed-height control strip above the board. Put variable-height layer settings and their menus below it. Animate selection and presses with Material 3 Expressive springs within the control bounds. Respect reduced motion and keep the board stationary. Omit the permanent key interaction tutorial and Base explanation.
 - **Top bar**: device (name, connection, firmware crate, protocol); **Num / Caps / Scroll as matching pills** showing host lock state (Scroll pill shows "Mic muted" when on); saved-on-keyboard status, undo/redo on web and Update firmware.
 - **Board stage**: clickable board drawn from `hardware_layout.yaml` incl. underglow; live LED preview; layer tabs with parent setting per layer; legend.
