@@ -3,6 +3,8 @@ use super::*;
 use crate::descriptor::Device;
 use firmware_image::drop_ctrl_v1 as board;
 use std::sync::Arc;
+#[path = "layout.rs"]
+pub mod layout;
 #[path = "simulation.rs"]
 mod simulation;
 
@@ -13,11 +15,13 @@ enum Kind {
     Firmware,
     Recovery,
     ViaLayout,
+    Layout,
+    Board,
 }
 impl Kind {
     fn limit(self) -> usize {
         match self {
-            Self::Profile | Self::ViaLayout => 64 * 1024,
+            Self::Profile | Self::ViaLayout | Self::Layout | Self::Board => 64 * 1024,
             Self::Firmware => 16 * 1024 * 1024,
             Self::Recovery => board::APPLICATION.len(),
         }
@@ -25,14 +29,15 @@ impl Kind {
 }
 #[derive(Clone, Default)]
 pub struct Files {
+    layout: Option<Arc<layout::Workspace>>,
     simulation: simulation::Simulation,
     build: Build,
     protocol: Protocol,
     defaults: Option<Prepared>,
     exported: Option<Result<String>>,
     #[cfg(not(any(windows, target_family = "wasm")))]
-    paths: [String; 4],
-    result: [Option<Result<String>>; 4],
+    paths: [String; 6],
+    result: [Option<Result<String>>; 6],
 }
 /// Retain the exact (possibly failed) preparation for this editor revision.
 /// A failed preparation must never turn into an export of the stock image.
@@ -567,6 +572,7 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
             return Err("File is too large.".into());
         }
         match kind {
+            Kind::Layout | Kind::Board => layout::load(ui, kind, &name, &data),
             Kind::ViaLayout => ui.with_mut(|s| stage_via(s, &name, &data)),
             Kind::Firmware | Kind::Recovery => {
                 let (bytes, facts) = inspect(kind, data)?;
@@ -632,6 +638,7 @@ mod platform {
         }
         let filter = match (kind, extension) {
             (Kind::Profile, _) => "dittoKEYS profile (*.yaml)\0*.yaml\0\0",
+            (Kind::Layout | Kind::Board, _) => "Board YAML (*.yaml)\0*.yaml\0\0",
             (Kind::ViaLayout, _) => {
                 "VIA layout (*.layout.json)\0*.layout.json\0JSON files (*.json)\0*.json\0\0"
             }
@@ -714,7 +721,9 @@ mod platform {
         let (_, ext) = filename.rsplit_once('.').unwrap();
         let path = path(
             ui,
-            if ext == "yaml" {
+            if filename == "hardware_layout.yaml" {
+                Kind::Layout
+            } else if ext == "yaml" {
                 Kind::Profile
             } else {
                 Kind::Firmware
@@ -755,15 +764,17 @@ mod platform {
             Err(e) => return stage(ui, kind, Err(e)),
         };
         input.set_type("file");
-        input.set_accept(if kind == Kind::Profile {
-            ".yaml"
-        } else if kind == Kind::ViaLayout {
-            ".layout.json,.json,application/json"
-        } else if kind == Kind::Recovery {
-            ".bin,application/octet-stream"
-        } else {
-            ".bin,.elf,application/octet-stream"
-        });
+        input.set_accept(
+            if matches!(kind, Kind::Profile | Kind::Layout | Kind::Board) {
+                ".yaml"
+            } else if kind == Kind::ViaLayout {
+                ".layout.json,.json,application/json"
+            } else if kind == Kind::Recovery {
+                ".bin,application/octet-stream"
+            } else {
+                ".bin,.elf,application/octet-stream"
+            },
+        );
         let (send, recv) = futures_channel::oneshot::channel::<()>();
         let send = Rc::new(RefCell::new(Some(send)));
         let changed = Closure::<dyn FnMut()>::new(move || {
@@ -811,7 +822,11 @@ fn file_controls(ui: Ui, kind: Kind) {
     let i = kind as usize;
     #[cfg(not(any(windows, target_family = "wasm")))]
     field(
-        if kind == Kind::Profile {
+        if kind == Kind::Layout {
+            "Full path to layout or new export .yaml"
+        } else if kind == Kind::Board {
+            "Full path to board.yaml"
+        } else if kind == Kind::Profile {
             "Full path to .yaml file"
         } else if kind == Kind::ViaLayout {
             "Full path to VIA .layout.json export"
@@ -831,7 +846,11 @@ fn file_controls(ui: Ui, kind: Kind) {
     );
     wrap(move || {
         button(
-            if kind == Kind::Profile {
+            if kind == Kind::Layout {
+                "Open hardware layout"
+            } else if kind == Kind::Board {
+                "Check against board.yaml"
+            } else if kind == Kind::Profile {
                 "Load YAML"
             } else if kind == Kind::ViaLayout {
                 "Import VIA layout"
@@ -841,7 +860,13 @@ fn file_controls(ui: Ui, kind: Kind) {
                 "Check firmware"
             },
             true,
-            ui.with(|s| !s.busy),
+            ui.with(|s| {
+                if matches!(kind, Kind::Layout | Kind::Board) {
+                    !s.files.layout.as_ref().is_some_and(|w| w.dirty())
+                } else {
+                    !s.busy
+                }
+            }),
             move || {
                 run_file_action(move || platform::open(ui, kind));
             },
