@@ -107,6 +107,7 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 - New settings get their default on boards that saved before them; no migration needed.
 - Changing an existing setting's meaning bumps the schema and adds a migration (rename/convert in YAML).
 - Live keymap + settings edited from the app are stored on the keyboard; YAML keymap is only the default.
+- The CTRL storage record appends remap name keys and a matrix and layer fingerprint to the USB snapshot. Remap keys use the low 16 bits of FNV-1a over the UTF-8 group name. The generator rejects collisions within the declared names and rename history. Preserve historical names when renaming. Each migration in `settings.migrations` uses its destination schema number and a `rename` map from `remaps.groups.old` to `remaps.groups.new`. The loader accepts the original v1 order, starts new groups at their YAML defaults and leaves newer schemas or incompatible matrices read-only. General conversions and named storage for other settings remain open.
 
 ### Lighting
 - Effects (mock: solid, breathing, cycle all, cycle left→right, cycle up↓down, rainbow chevron, spiral, raindrops, reactive, splash), brightness, speed, HSV colour.

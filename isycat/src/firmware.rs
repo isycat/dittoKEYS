@@ -10,10 +10,10 @@ use keyboard_core::engine::{Engine, Event, Report};
 
 #[inline(never)]
 fn restore(storage: &isycat::board::mcu::storage::Storage, live: &mut Config) -> bool {
-    let mut bytes = [0; isycat::SIZE];
+    let mut bytes = [0; isycat::persistence::CAPACITY];
     match storage.load(&mut bytes) {
         Ok(None) => true,
-        Ok(Some(isycat::SIZE)) => live.restore_or_default(&bytes),
+        Ok(Some(n)) => isycat::persistence::restore(live, &bytes[..n]),
         // Never replace a snapshot from a different schema on a key press.
         _ => false,
     }
@@ -109,7 +109,8 @@ fn main() -> ! {
                 game: game.active,
             };
             if session.request(&mut config, p, status, |data| {
-                save_failed = !writable || hw.storage.save(data).is_err();
+                save_failed =
+                    !writable || !isycat::persistence::save(data, |b| hw.storage.save(b).is_ok());
                 !save_failed
             }) {
                 match p[..3] {
@@ -157,9 +158,9 @@ fn main() -> ! {
                 && resume.is_none()
             {
                 dirty = None;
-                save_failed = config
-                    .encode()
-                    .is_none_or(|bytes| hw.storage.save(&bytes).is_err());
+                save_failed = config.encode().is_none_or(|bytes| {
+                    !isycat::persistence::save(&bytes, |b| hw.storage.save(b).is_ok())
+                });
             }
             if now.wrapping_sub(paint_at) > 60_000 {
                 config.paint_mode = false;

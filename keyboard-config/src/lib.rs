@@ -255,6 +255,55 @@ fn chord(y: &Yaml) -> u16 {
 fn ms(y: &Yaml) -> u32 {
     string(y).strip_suffix("ms").unwrap().parse().unwrap()
 }
+fn remap_schema(f: &Yaml) -> String {
+    let settings = &f["settings"];
+    let version = u8::try_from(index(&settings["schema"])).unwrap();
+    assert!(version > 0);
+    let mut names = std::collections::BTreeMap::new();
+    let mut key = |name: &str| {
+        assert!(!name.is_empty() && !name.contains('.'));
+        let id = name.bytes().fold(2166136261u32, |a, b| {
+            (a ^ u32::from(b)).wrapping_mul(16777619)
+        }) as u16;
+        if let Some(old) = names.insert(id, name.to_owned()) {
+            assert_eq!(old, name, "remap storage key collision");
+        }
+        id
+    };
+    let groups = f["remaps"]["groups"].as_hash().unwrap();
+    let ids: Vec<_> = groups.keys().map(|name| key(string(name))).collect();
+    let migrations = settings["migrations"].as_hash().unwrap();
+    assert_eq!(
+        migrations.len(),
+        usize::from(version - 1),
+        "declare each settings migration"
+    );
+    let mut moves = Vec::new();
+    for v in 2..=version {
+        let step = migrations[&Yaml::Integer(i64::from(v))].as_hash().unwrap();
+        assert_eq!(step.len(), 1, "expected one rename map");
+        let rename = step[&Yaml::String("rename".into())].as_hash().unwrap();
+        assert!(!rename.is_empty());
+        let mut used = std::collections::BTreeSet::new();
+        for (from, to) in rename {
+            let mut field = |value| {
+                key(string(value)
+                    .strip_prefix("remaps.groups.")
+                    .expect("expected remaps.groups.name"))
+            };
+            let pair = (field(from), field(to));
+            assert!(
+                used.insert(pair.0) && used.insert(pair.1),
+                "overlapping remap renames"
+            );
+            moves.push((v, pair.0, pair.1));
+        }
+    }
+    format!(
+        "pub const SETTINGS_SCHEMA:u8={version}; pub const REMAP_IDS:&[u16]=&{ids:?}; pub const RENAMES:&[(u8,u16,u16)]=&{moves:?};"
+    )
+}
+
 pub fn settings(board: &str, features: &str, keymap: &str) {
     let map = parse(keymap);
     let altgr = &map["layers"]["altgr"];
@@ -371,7 +420,9 @@ pub fn settings(board: &str, features: &str, keymap: &str) {
         })
         .collect();
     assert_eq!(palette.len(), index(&paint["size"]));
-    let out = out + &format!("pub const PALETTE:[[u8;3];{}]={palette:?};", palette.len());
+    let out = out
+        + &format!("pub const PALETTE:[[u8;3];{}]={palette:?};", palette.len())
+        + &remap_schema(&f);
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("settings.rs"),
         out,
