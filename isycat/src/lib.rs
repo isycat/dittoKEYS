@@ -57,7 +57,7 @@ mod tests {
         let mut p = [0; 32];
         p[..6].copy_from_slice(&[5, 0, 3, 1, 0x7e, 0x10]);
         via(&mut m, &mut p);
-        assert_eq!(m.resolve(0, 25).unwrap().binding.text(false), Some("¡"));
+        assert_eq!(m.resolve(0, 25).unwrap().binding.text(false), Some("ä"));
         p[..4].copy_from_slice(&[0x12, 0, 50, 2]);
         p[4..].fill(0);
         via(&mut m, &mut p);

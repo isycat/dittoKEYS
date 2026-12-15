@@ -6,7 +6,11 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=isycat=-Tlink.x");
         println!("cargo:rustc-link-arg-bin=isycat=-zmax-page-size=512");
     }
-    keyboard_config::settings(drop_ctrl_v1::BOARD, include_str!("features.yaml"));
+    keyboard_config::settings(
+        drop_ctrl_v1::BOARD,
+        include_str!("features.yaml"),
+        include_str!("keymap.yaml"),
+    );
     keyboard_config::generate(
         drop_ctrl_v1::BOARD,
         drop_ctrl_v1::LAYOUT,
@@ -147,6 +151,7 @@ fn menus() {
                 ]}
             ]},
             {"label":"Tweaks","content":[
+                {"label":"AltGr","content":[toggle(6,"Enable AltGr layer"),toggle(11,"Also on a plain Right Alt key"),toggle(12,"Use extra letter keys")]},
                 {"label":"Navigation","content":navigation},
                 {"label":"Tap/Hold keys","content":keys},
                 {"label":game["label"].as_str().unwrap(),"content":game_items},

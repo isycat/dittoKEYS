@@ -138,7 +138,7 @@ Digests use 32-bit FNV-1a. They detect transfer errors and incompatible layout d
 Everything below works today in the QMK fork and must work in the new firmware, configurable from the app. Values are current defaults.
 
 - **Keymap**. Defaults checked against `massdrop_ctrl_isycat_v12_emdash.bin` in the owner's `keyboard-firmware/isycat` directory. Caps = F24, Left Win = Tap/Hold 1 (tap Alt+F23, hold LGui), Right Alt = AltGr layer, Menu = RGui, Pause = tap dance. Fn+Esc enters the bootloader, Fn+B requires a 500 ms hold, Fn+G toggles game mode, Fn+Z cycles zones, Fn+N toggles NKRO, Fn+M toggles debug, Fn+P sends Ctrl+Keypad5 and Fn+L adds Ctrl to the inherited key. Preserve the media and RGB bindings. Layer 2 is transparent. Layer 3 blocks F3–F7, Grave and 1–3 and otherwise falls through to Base.
-- **AltGr layer**: A/[ = å/Å, O/; = ö/Ö, E/' = ä/Ä, - = —/–, / = ¿, 1 = ¡; everything else is Right Alt + key.
+- **AltGr layer** maps A/[ to å/Å, O/; to ö/Ö, E/' to ä/Ä and - to —/–. The owner's v12 image passes / and 1 through as Right Alt combinations. Inverted punctuation stays available in the Spanish pack.
 - **Nav remaps** (each group toggleable): Ctrl+PgUp/PgDn → Ctrl+Home/End; Home/End (no Ctrl) → Ctrl+Home/End; Ctrl+[Shift]+Left/Right → [Shift]+Home/End (no Alt/Win); Alt+[Shift]+Left/Right → Ctrl+[Shift]+Left/Right (word jump, Alt masked); Ctrl+Alt+Left/Right → Ctrl+Shift+Tab / Ctrl+Tab.
 - **Pause tap dance**: 1 tap Play/Pause, 2 taps Next, window 300 ms, fires on the 2nd tap.
 - **Lighting**: zones with real off; per-key paint; underglow modes; **Scroll Lock LED on, red = mic muted** (PC sets Scroll Lock when the mic is muted), drawn even when zone is Off.

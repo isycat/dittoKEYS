@@ -149,7 +149,15 @@ pub fn name(c: &Config, id: u16) -> String {
             }
         }
         0x7e0a..=0x7e0d => format!("Tap/hold {}", id - 0x7e09),
+        0x5200..=0x5204 => format!(
+            "Switch to {}",
+            layer(c.map.layers[(id - 0x5200) as usize].name)
+        ),
         0x5221..=0x5224 => layer(c.map.layers[(id - 0x5220) as usize].name).into(),
+        0x5261..=0x5264 => format!(
+            "Toggle {}",
+            layer(c.map.layers[(id - 0x5260) as usize].name)
+        ),
         _ => match id {
             0 => "None",
             1 => "Inherit",
@@ -499,7 +507,10 @@ const GROUPS: &[(&str, &[(u16, u16)])] = &[
     ("Function", &[(58, 69), (104, 115)]),
     ("Media", &[(168, 174)]),
     ("Numpad", &[(84, 100), (103, 103)]),
-    ("Layers", &[(0x5221, 0x5224), (1, 1)]),
+    (
+        "Layers",
+        &[(0x5221, 0x5224), (0x5261, 0x5264), (0x5200, 0x5204), (1, 1)],
+    ),
     ("Text", &[(0x7e10, 0x7e1f)]),
     ("Behaviours", &[(0x7e07, 0x7e07), (0x7e0a, 0x7e0e)]),
     ("Lighting", &[(0x7820, 0x782a)]),
@@ -560,7 +571,16 @@ fn picker(ui: Ui, width: f64) {
                 }
                 for &(start, end) in *ranges {
                     for id in start..=end {
-                        let label = name(&e.config, id);
+                        let label = match id {
+                            0x5221..=0x5224 => format!("Hold {}", name(&e.config, id)),
+                            0xe6 => "Right Alt".into(),
+                            0x7e10..=0x7e1f
+                                if e.config.texts[(id - 0x7e10) as usize].plain().is_empty() =>
+                            {
+                                format!("+ Text {}", id - 0x7e0f)
+                            }
+                            _ => name(&e.config, id),
+                        };
                         if !q.is_empty()
                             && !format!("{cat} {label} 0x{id:04x}")
                                 .to_lowercase()
@@ -617,14 +637,34 @@ fn detail(ui: Ui, width: f64) {
             });
             return;
         }
-        title(
-            format!("{}   ·   {}", key, layer(c.map.layers[l].name)),
-            15.,
-            MUTED,
-        );
         let r = c.map.resolve(l, k).unwrap();
         let code = c.map.keys[l][k].code;
-        title(name(c, r.binding.code), 28., INK);
+        let label = name(c, r.binding.code);
+        let physical = format!("{}   ·   {}", key, layer(c.map.layers[l].name));
+        let position = format!(
+            "0x{code:04X}   ·   Matrix {}, {}",
+            k / isycat::COLS,
+            k % isycat::COLS
+        );
+        if width > 300. {
+            wrap(move || {
+                title(physical.clone(), 14., MUTED);
+                title(format!(" →  {label}"), 17., INK);
+                title(position.clone(), 12., MUTED)
+            });
+        } else {
+            title(physical, 15., MUTED);
+            title(
+                label,
+                if name(c, r.binding.code).chars().count() > 10 {
+                    17.
+                } else {
+                    27.
+                },
+                INK,
+            );
+            note(position, MUTED);
+        }
         if r.source != l {
             note(
                 format!(
@@ -639,14 +679,20 @@ fn detail(ui: Ui, width: f64) {
                 TEAL,
             );
         }
-        note(
-            format!(
-                "0x{code:04X}   ·   Matrix {}, {}",
-                k / isycat::COLS,
-                k % isycat::COLS
-            ),
-            MUTED,
-        );
+        match r.binding.code {
+            0x5221..=0x5224 => note("Active while held", TEAL),
+            0x7e00 | 0x7e01 => note("Hold Ctrl and Shift to use this action.", TEAL),
+            0x7c00 => note("Enters the bootloader immediately.", WARN),
+            0x7e06 => note("Hold for 500 ms to enter the bootloader.", WARN),
+            0x7e0a..=0x7e0d => {
+                let (tap, hold) = c.settings.tap_hold[(r.binding.code - 0x7e0a) as usize];
+                note(
+                    format!("Tap {}  ·  Hold {}", name(c, tap), name(c, hold)),
+                    TEAL,
+                )
+            }
+            _ => {}
+        }
         wrap(move || {
             chip("Type text", false, move || {
                 ui.with_mut(|s| {

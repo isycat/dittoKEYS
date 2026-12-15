@@ -241,6 +241,14 @@ impl Editor {
             self.status = "Choose a keyboard or media key.".into();
             return;
         }
+        if (0x7e10..=0x7e1f).contains(&code) {
+            let i = usize::from(code - 0x7e10);
+            if self.config.texts[i] == isycat::Text::EMPTY {
+                self.navigate(Page::Typing);
+                self.load_text(i);
+                return;
+            }
+        }
         self.edit(|c| match t {
             Target::Key => c.map.keys[l][k] = binding(code),
             Target::Mask => c.settings.mask = code as u8,
@@ -287,16 +295,33 @@ impl Editor {
             self.navigate(Page::Keymap)
         }
     }
+    fn remove_text(c: &mut Config, i: usize) {
+        c.texts[i] = isycat::Text::EMPTY;
+        for (layer, keys) in c.map.keys.iter_mut().enumerate() {
+            for b in keys {
+                if b.code == 0x7e10 + i as u16 {
+                    *b = binding(u16::from(layer != 0));
+                }
+            }
+        }
+    }
+    pub fn clear_text(&mut self) {
+        let i = self.text_slot;
+        self.edit(|c| Self::remove_text(c, i));
+        self.load_text(i);
+    }
     pub fn remove_pack(&mut self, letters: &str) {
         self.edit(|c| {
-            for (i, t) in c.texts.iter_mut().enumerate() {
-                if t.plain().chars().count() == 1 && letters.contains(t.plain()) {
-                    *t = isycat::Text::EMPTY;
-                    for b in c.map.keys.iter_mut().flatten() {
-                        if b.code == 0x7e10 + i as u16 {
-                            *b = isycat::Binding::TRANSPARENT;
-                        }
-                    }
+            for i in 0..c.texts.len() {
+                let t = c.texts[i];
+                if t.plain().chars().count() == 1
+                    && letters.contains(t.plain())
+                    && (t.shift().is_empty()
+                        || t.shift() == t.plain()
+                        || t.shift() == t.plain().to_uppercase()
+                        || t.plain() == "ß" && t.shift() == "ẞ")
+                {
+                    Self::remove_text(c, i)
                 }
             }
         });
@@ -309,7 +334,7 @@ impl Editor {
             if next.texts.iter().any(|t| t.plain() == plain) {
                 continue;
             }
-            let Some(slot) = next.texts.iter().position(|t| t.plain().is_empty()) else {
+            let Some(slot) = next.texts.iter().position(|t| *t == isycat::Text::EMPTY) else {
                 self.status = "Not enough empty text slots for this pack.".into();
                 return;
             };

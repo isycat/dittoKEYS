@@ -49,6 +49,45 @@ fn debounce_and_wrap() {
     assert_eq!(v, [(1, Event::Hid(r)), (7, Event::Hid(Report::default()))]);
 }
 #[test]
+fn latched_layers_and_explicit_return_to_base() {
+    let mut m = DEFAULT;
+    let mut e = Engine::new(SETTINGS);
+    m.keys[0][25] = isycat::binding(0x5262);
+    m.keys[2][25] = isycat::binding(0x5262);
+    m.keys[2][26] = isycat::binding(0x5200);
+    for (i, expected) in [(25, 2), (25, 0), (25, 2), (26, 0)] {
+        for down in [true, false] {
+            e.change(&m, i, down, 0, &mut |_| panic!());
+        }
+        assert_eq!(e.layer, expected);
+    }
+}
+#[test]
+fn right_alt_compatibility_and_optional_tap() {
+    let mut m = DEFAULT;
+    let mut e = Engine::new(SETTINGS);
+    m.keys[0][44] = isycat::binding(0xe6);
+    e.settings.tap_ralt = true;
+    let mut events = Vec::new();
+    for down in [true, false] {
+        e.change(&m, 44, down, 0, &mut |event| events.push(event));
+    }
+    assert!(matches!(events[0],Event::Hid(r) if r.mods==64));
+    assert_eq!(events[1], Event::TapDelay);
+    e.settings.altgr_extra = false;
+    e.change(&m, 44, true, 1, &mut |_| panic!());
+    e.change(&m, 67, true, 2, &mut |_| {});
+    assert_eq!(e.report().boot()[..3], [64, 0, 47]);
+    e.change(&m, 67, false, 3, &mut |_| {});
+    e.change(&m, 44, false, 4, &mut |event| {
+        assert_ne!(event, Event::TapDelay)
+    });
+    e.settings.plain_ralt = false;
+    e.change(&m, 44, true, 5, &mut |_| {});
+    assert_eq!(e.layer, 0);
+    assert_eq!(e.report().mods, 64);
+}
+#[test]
 fn layers_and_releases() {
     let mut e = Engine::new(SETTINGS);
     assert!(press(&mut e, "ralt", true, 1).is_empty());
