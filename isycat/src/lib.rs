@@ -106,6 +106,7 @@ pub mod game_mode;
 pub use keyboard_core::lighting;
 pub use keyboard_core::typing;
 mod config;
+pub mod persistence;
 pub use config::*;
 #[cfg(feature = "via")]
 pub mod via;
