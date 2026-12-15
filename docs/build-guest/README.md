@@ -18,28 +18,33 @@ Record the release commit, exact base and toolchain digests, Cargo lockfile, com
 
 - `base/` holds a minimal extracted Linux filesystem on a single filesystem, with no mounted devices or special files. Include the dynamic loader, required shared libraries, `/usr/bin/cc`, `/usr/bin/ld`, C runtime objects and libc development files for the GNU host linker. Leave `/work`, `/opt/rust` and `/usr/bin/ditto-build` absent. Keep `/dev`, `/proc`, `/sys`, `/run` and `/tmp` empty and omit credentials and machine state.
 - Desktop bases also need util-linux `/usr/bin/mount` and an unused `/sbin/init` path. The external Linux kernel must boot the root ext2 filesystem read-only, mount devtmpfs automatically and include virtio PCI, block and console, procfs, sysfs, tmpfs, overlayfs and their dependencies. Build these into the kernel so PID 1 does not need to load modules.
-- `rust/` holds a standalone Rust installation prepared for the final prefix `/opt/rust`. Include real Cargo and rustc executables, rust-lld, their libraries, the host standard library and the `thumbv7em-none-eabihf` standard library. Exclude documentation, source trees, extra targets, user settings and rustup proxies. Verify the stock toolchain in the builder.
+- `rust/` holds the output of the toolchain command below. Supply a verified stock Linux Rust sysroot for the guest architecture with the `thumbv7em-none-eabihf` standard library. The sysroot is the directory reported by `rustc --print sysroot` in the matching release builder. Keep it outside the kit.
 - `ditto-build` is the release worker for this Linux architecture. Desktop kits also contain `ditto-init`. Keep the assembler outside the kit.
 - `workspace/` is the clean output of the stage command below. It contains the firmware crates, a pruned lockfile, a vendored registry and project-local offline Cargo configuration. Never include an existing build target directory.
 
-Run the following from the release checkout inside the builder. Here the kit directory already contains `base/` and `rust/`. Choose a fresh output directory for each build.
+Run the following from the release checkout inside the builder. Here the kit directory already contains `base/`. Choose a fresh output directory for each build. Set `kind` to the guest architecture above.
 
 ```sh
 cargo build --locked --offline --release --manifest-path build-guest/Cargo.toml --bins
 tools="$PWD/build-guest/target/release"
+kind=web-i686
+"$tools/assemble" toolchain "$kind" "$(rustc --print sysroot)" "$PWD/kit/rust"
 "$tools/assemble" stage "$PWD/kit/workspace"
 cp "$tools/build-guest" kit/ditto-build
 cp "$tools/ditto-init" kit/ditto-init  # desktop only
 ```
 
+The toolchain command reads Rust installer v3 component manifests. It selects Cargo, the compiler, linker and runtime, bundled notices and libraries for exactly the guest and firmware targets. It checks executable architectures and required library archives before creating the destination. It does not run installers or binaries from the sysroot. Use trusted source distributions and verify their digests separately. A Windows sysroot with Linux targets lacks the Linux host compiler and cannot supply a full kit.
+
 Staging copies a fixed set of release inputs and removes the UI dependency graph. It verifies that every retained package identity, version, source and checksum came from the release lockfile. [Cargo vendor](https://doc.rust-lang.org/cargo/commands/cargo-vendor.html) runs frozen with versioned directories. A missing crate fails the build offline. The guest receives no copy of the builder's Cargo home.
+
+To check the library selection alone on a development machine with all three installed targets (`i686-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` and `thumbv7em-none-eabihf`), set `DITTOKEYS_TEST_SYSROOT` to the sysroot directory and run `cargo test --locked --offline --manifest-path build-guest/Cargo.toml --bin assemble stock_libraries -- --ignored --nocapture`. This check never creates a kit.
 
 ## Provision and warm
 
-The provision and pack commands run as root inside the disposable Linux builder to preserve Linux ownership. The new image tree must be outside the kit. For example, set `kind=web-i686` for CheerpX or use one of the desktop kinds above.
+The provision and pack commands run as root inside the disposable Linux builder to preserve Linux ownership. The new image tree must be outside the kit. Use the same `kind` throughout.
 
 ```sh
-kind=web-i686
 "$tools/assemble" provision "$kind" kit guest-root
 ```
 
