@@ -1,4 +1,5 @@
 //! Offline Cortex-M image comparison. No device I/O.
+mod bench;
 mod elf;
 mod peripherals;
 mod storage;
@@ -40,6 +41,9 @@ const WARMUP_SCANS: usize = 24;
 struct Machine {
     qmk: bool,
     extended: bool,
+    bench: bool,
+    port_two: bool,
+    shift: peripherals::Shift,
     count: u64, // emulated instructions
     rate: u64,  // post-warmup instructions per microsecond
     epoch: u64,
@@ -59,6 +63,8 @@ impl Machine {
         Self {
             qmk,
             extended: env::var_os("CTRL_EXTENDED").is_some(),
+            bench: env::var_os("CTRL_BENCH").is_some(),
+            port_two: env::var_os("CTRL_PORT_TWO").is_some(),
             rate: if qmk { 24 } else { 60 },
             stop_at: 8_000_000,
             low_sp: 0x20020000,
@@ -176,6 +182,26 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
     }
     cpu.reg_write(Reg::SP, word(0)).unwrap();
     if qmk {
+        // send_keyboard tests udi_hid_kbd_b_report_trans_ongoing, calling
+        // main_subtasks while it waits. Give the class the same next-frame
+        // completion as Rust's endpoint bank. No synthetic busy-loop skips.
+        assert_eq!(
+            &image[0x8374..0x837e],
+            &[0x38, 0xb5, 0xd, 0x4d, 4, 0x46, 0x2b, 0x78, 0x9b, 0xb9]
+        );
+        assert_eq!(word(0x83ac), 0x20002f39);
+        cpu.add_mem_hook(
+            HookType::MEM_READ,
+            0x20002f39,
+            0x20002f39,
+            |cpu, _, address, _, _| {
+                let m = cpu.get_data();
+                let busy = m.usb.keyboard_busy(m.time_us());
+                cpu.mem_write(address, &[u8::from(busy)]).unwrap();
+                true
+            },
+        )
+        .unwrap();
         // send_keyboard copies these eight bytes immediately before submission.
         assert_eq!(
             &image[0x8388..0x8392],
@@ -185,7 +211,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
             let ptr = cpu.reg_read(Reg::R4).unwrap();
             let mut packet = [0; 8];
             cpu.mem_read(ptr, &mut packet).unwrap();
-            cpu.get_data_mut().report(packet);
+            let m = cpu.get_data_mut();
+            m.usb.queue_in(1, m.time_us());
+            m.report(packet);
         })
         .unwrap();
         // v12 keyboard_leds reads one of these two class outputs.
@@ -275,6 +303,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
         );
     }
     peripherals::check_hub(&m.hub);
+    m.shift.verify(m.port_two);
     if !qmk {
         m.usb.verify();
     }
@@ -306,6 +335,10 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>) -> Vec<(u64, Packet)> {
             "A should be remapped to B"
         );
         assert_eq!(m.reports[1].1, [0; 8]);
+        return m.reports.clone();
+    }
+    if m.bench {
+        bench::verify(m);
         return m.reports.clone();
     }
     let expected = if m.extended { 60 } else { 36 };

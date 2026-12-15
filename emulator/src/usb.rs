@@ -42,6 +42,17 @@ pub(super) struct Host {
     prev_num: bool,
 }
 impl Host {
+    pub(super) fn keyboard_busy(&self, now: u64) -> bool {
+        self.done[1] > now
+    }
+    pub(super) fn queue_in(&mut self, ep: usize, now: u64) {
+        assert!(self.done[ep] <= now, "IN overwrite");
+        self.done[ep] = if ep == 0 {
+            now + 1
+        } else {
+            (now / 1000 + 1) * 1000
+        };
+    }
     pub(super) fn observe(&mut self, packet: Packet, now: u64) {
         let down = packet[2..].contains(&0x53);
         if down && !self.prev_num {
@@ -134,12 +145,7 @@ fn input(cpu: &mut Cpu, ep: usize) {
     let m = cpu.get_data_mut();
     let now = m.time_us();
     let h = &mut m.usb;
-    assert_eq!(h.done[ep], 0, "IN overwrite");
-    h.done[ep] = if ep == 0 {
-        now + 1
-    } else {
-        (now / 1000 + 1) * 1000
-    };
+    h.queue_in(ep, now);
     if ep == 0 {
         match h.phase {
             Phase::In(n) => {
