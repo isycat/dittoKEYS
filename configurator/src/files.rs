@@ -1,6 +1,7 @@
 //! File handling never writes to the keyboard. Import stages an undoable edit.
 use super::*;
 use firmware_image::drop_ctrl_v1 as board;
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,11 +19,226 @@ impl Kind {
 }
 #[derive(Clone, Default)]
 pub struct Files {
+    build: Build,
     via: bool,
     exported: Option<Result<String>>,
     #[cfg(not(any(windows, target_family = "wasm")))]
     paths: [String; 2],
     result: [Option<Result<String>>; 2],
+}
+#[derive(Clone, Default)]
+struct Build {
+    expanded: bool,
+    source: Option<Arc<str>>,
+    epoch: u32,
+    via: bool,
+    running: bool,
+    outcome: Option<Result<Artifact>>,
+    saved: Option<Result<String>>,
+}
+#[derive(Clone)]
+struct Artifact {
+    bytes: Arc<[u8]>,
+    backend: String,
+}
+impl Build {
+    fn invalidate(&mut self) {
+        self.outcome = None;
+        self.saved = None;
+    }
+    fn finish(&mut self, result: Result<(Vec<u8>, String)>) {
+        self.running = false;
+        self.outcome = Some(
+            result
+                .and_then(|(bytes, backend)| {
+                    board::check_binary(&bytes).map_err(|e| e.to_string())?;
+                    Ok(Artifact {
+                        bytes: bytes.into(),
+                        backend,
+                    })
+                })
+                .map_err(|e| e.chars().take(4000).collect()),
+        );
+    }
+}
+fn start_build(ui: Ui) {
+    let request = ui.with_mut(|s| {
+        let b = &mut s.files.build;
+        if b.running || !builder::available() {
+            return None;
+        }
+        b.invalidate();
+        b.running = true;
+        Some((
+            b.source.as_deref().unwrap_or(builder::GAME).to_owned(),
+            b.via,
+        ))
+    });
+    if let Some((source, via)) = request {
+        builder::start(source, via, move |result| {
+            ui.with_mut(|s| s.files.build.finish(result));
+        });
+    }
+}
+fn save_custom(ui: Ui) {
+    let b = ui.with(|s| s.files.build.clone());
+    let Some(Ok(image)) = b.outcome else { return };
+    run_file_action(move || {
+        let filename = if b.via {
+            "drop-ctrl-v1-custom-via.bin"
+        } else {
+            "drop-ctrl-v1-custom.bin"
+        };
+        let result = platform::save(ui, filename, &image.bytes);
+        ui.with_mut(|s| {
+            let current = &mut s.files.build;
+            if matches!(&current.outcome, Some(Ok(new)) if Arc::ptr_eq(&image.bytes,&new.bytes)) {
+                current.saved = Some(result);
+            }
+        });
+    });
+}
+pub fn custom(ui: Ui, width: f64, full: bool) {
+    use compost_components::md3::text_field::{TextFieldLineLimit, text_field};
+    card(width, PANEL, move || {
+        let b = ui.with(|s| s.files.build.clone());
+        heading("Custom Rust", false);
+        note(
+            "Edit game_mode.rs for the Drop CTRL v1. Builds use the built-in profile. Apply keymap and settings separately.",
+            MUTED,
+        );
+        #[cfg(target_family = "wasm")]
+        note(
+            "CheerpX by Leaning Technologies loads on demand to compile in this browser.",
+            MUTED,
+        );
+        if !full {
+            chip(
+                if b.expanded {
+                    "Hide source"
+                } else {
+                    "Edit source"
+                },
+                b.expanded,
+                move || ui.with_mut(|s| s.files.build.expanded = !b.expanded),
+            );
+            if !b.expanded {
+                return;
+            }
+        }
+        let available = builder::available();
+        if !available {
+            #[cfg(target_family = "wasm")]
+            note(
+                "Building requires a web package with the build image and cross-origin isolation.",
+                WARN,
+            );
+            #[cfg(not(target_family = "wasm"))]
+            note(
+                "Build tools unavailable. This package needs the build-vm kernel and root.raw image.",
+                WARN,
+            );
+        }
+        if !b.running {
+            toggle("Include VIA compatibility", b.via, move |value| {
+                ui.with_mut(|s| {
+                    s.files.build.via = value;
+                    s.files.build.invalidate();
+                })
+            });
+        }
+        compost_ui::key(b.epoch, || {
+            text_field()
+                .modifier(Modifier::new().fill_max_width().height(Dp(if full {
+                    370.
+                } else {
+                    246.
+                })))
+                .line_limit(TextFieldLineLimit::MultiLine)
+                .min_width(Dp(0.))
+                .font_size(Dp(14.))
+                .initial_text(b.source.as_deref().unwrap_or(builder::GAME).to_string())
+                .accessibility_label("game_mode.rs")
+                .enabled(!b.running)
+                .show_scrollbar(false)
+                .background_color(color(WELL))
+                .text_color(color(INK))
+                .shape(rounded(12.))
+                .on_change(move |value: String| {
+                    ui.with_mut(|s| {
+                        let b = &mut s.files.build;
+                        b.source = Some(Arc::from(value.as_str()));
+                        b.invalidate();
+                    });
+                    value
+                });
+        });
+        #[cfg(not(any(windows, target_family = "wasm")))]
+        if full {
+            field(
+                "Full path to new .bin file",
+                ui.with(|s| s.files.paths[1].clone()),
+                move |v| ui.with_mut(|s| s.files.paths[1] = v),
+            );
+        }
+        let ready = matches!(b.outcome, Some(Ok(_)));
+        let edited = b.source.is_some();
+        wrap(move || {
+            button(
+                if b.running {
+                    "Building Rust…"
+                } else {
+                    "Build firmware"
+                },
+                true,
+                available && !b.running,
+                move || start_build(ui),
+            );
+            button("Restore source", false, edited && !b.running, move || {
+                ui.with_mut(|s| {
+                    let b = &mut s.files.build;
+                    b.source = None;
+                    b.epoch = b.epoch.wrapping_add(1);
+                    b.invalidate();
+                })
+            });
+            if ready {
+                chip("Save binary", true, move || save_custom(ui));
+            }
+        });
+        match b.outcome {
+            Some(Ok(a)) => note(
+                format!(
+                    "{} bytes · {} · Vector checks passed",
+                    a.bytes.len(),
+                    a.backend
+                ),
+                TEAL,
+            ),
+            Some(Err(error)) => note(error, WARN),
+            None => note(
+                "Building creates a binary in memory. Saving writes a new file without flashing the keyboard.",
+                MUTED,
+            ),
+        }
+        if let Some(result) = b.saved {
+            match result {
+                Ok(msg) => note(msg, TEAL),
+                Err(error) => note(error, WARN),
+            }
+        }
+    });
+}
+#[test]
+fn malformed_build_output_cannot_be_saved() {
+    let mut b = Build {
+        running: true,
+        ..Default::default()
+    };
+    b.finish(Ok((vec![0; 64], "Test VM".into())));
+    assert!(!b.running && matches!(b.outcome, Some(Err(_))));
+    b.invalidate();
+    assert!(b.outcome.is_none());
 }
 fn inspect(data: &[u8]) -> Result<String> {
     let (format, len, v) = if data.starts_with(b"\x7fELF") {

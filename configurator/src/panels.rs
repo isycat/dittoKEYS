@@ -25,13 +25,7 @@ pub fn show(ui: Ui, page: Page, width: f64) {
         Page::Device => pair(device, usb),
         Page::Macros => pair(macro_editor::timeline, macro_editor::actions),
         #[cfg(not(target_family = "wasm"))]
-        Page::Ide => card(width, PANEL, || {
-            heading("Firmware IDE", false);
-            note(
-                "The desktop editor for custom Rust is planned. You can already edit the isycat crate in your Rust editor.",
-                MUTED,
-            );
-        }),
+        Page::Ide => files::custom(ui, width, true),
         Page::Keymap => unreachable!(),
     }
 }
@@ -689,6 +683,7 @@ fn device(ui: Ui, w: f64) {
         }
     });
     files::profile(ui, w);
+    files::custom(ui, w, false);
 }
 
 fn effects(ui: Ui, w: f64) {
