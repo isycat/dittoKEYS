@@ -11,8 +11,8 @@ use crate::{
 };
 use alloc::{format, string::String, vec::Vec};
 
-const PAGE: usize = 512;
-const BLOCK: usize = 8192;
+pub(crate) const PAGE: usize = 512;
+pub(crate) const BLOCK: usize = 8192;
 const MAX_REPLY: usize = 500;
 const DEVICE: u32 = 0x6006_0006;
 
@@ -96,6 +96,10 @@ impl<'a> Probe<'a> {
 
     fn erase_len(&self) -> usize {
         self.candidate.len().next_multiple_of(BLOCK)
+    }
+
+    pub(crate) fn checked_images(&self) -> Option<(&[u8], &[u8], Preview)> {
+        Some((self.candidate, self.recovery, self.preview()?))
     }
     fn compare_len(&self) -> usize {
         self.recovery.len().max(self.erase_len())
