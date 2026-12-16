@@ -1,0 +1,197 @@
+//! A single user-selected Web Serial session. Only the read-only Probe
+//! generates outgoing bytes. The browser never grants us an arbitrary path.
+use super::{Result, reason};
+use firmware_image::{
+    Image,
+    samba::{Preview, Probe},
+};
+use js_sys::{Array, Date, Function, Object, Promise, Reflect, Uint8Array};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+
+const IDS: [(&str, u16); 2] = [("usbVendorId", 0x03eb), ("usbProductId", 0x6124)];
+
+fn error(e: JsValue) -> String {
+    format!("Web Serial error: {e:?}")
+}
+fn get(target: &JsValue, key: &str) -> Result<JsValue> {
+    Reflect::get(target, &key.into()).map_err(error)
+}
+fn call(target: &JsValue, key: &str, args: &Array) -> Result<JsValue> {
+    get(target, key)?
+        .dyn_into::<Function>()
+        .map_err(error)?
+        .apply(target, args)
+        .map_err(error)
+}
+fn options(fields: &[(&str, JsValue)]) -> Result<Object> {
+    let obj = Object::new();
+    for (name, value) in fields {
+        if !Reflect::set(&obj, &(*name).into(), value).map_err(error)? {
+            return Err(format!("Cannot set Web Serial option {name}."));
+        }
+    }
+    Ok(obj)
+}
+async fn select() -> Result<JsValue> {
+    let serial = get(&get(&js_sys::global(), "navigator")?, "serial")?;
+    if serial.is_undefined() || serial.is_null() {
+        return Err("Web Serial requires a supported browser on HTTPS or localhost.".into());
+    }
+    let filter = options(&IDS.map(|(key, value)| (key, value.into())))?;
+    let opts = options(&[("filters", Array::of1(&filter).into())])?;
+    // Keep requestPort within the click's transient user activation.
+    let request = call(&serial, "requestPort", &Array::of1(&opts))?;
+    let port = JsFuture::from(Promise::resolve(&request))
+        .await
+        .map_err(error)?;
+    let info = call(&port, "getInfo", &Array::new())?;
+    for (key, value) in IDS {
+        if get(&info, key)?.as_f64() != Some(value.into()) {
+            return Err("The selected port is not a SAM-BA loader.".into());
+        }
+    }
+    Ok(port)
+}
+
+// Serial operations resolve with undefined or a read result object. Only
+// the timer resolves to null. Clear it also when the operation rejects.
+async fn timed(operation: &JsValue, ms: i32) -> Result<Option<JsValue>> {
+    let global = js_sys::global();
+    let mut timer = None;
+    let timeout = Promise::new(&mut |resolve, reject| match call(
+        &global,
+        "setTimeout",
+        &Array::of3(&resolve, &ms.into(), &JsValue::NULL),
+    ) {
+        Ok(id) => timer = Some(id),
+        Err(e) => {
+            let _ = reject.call1(&JsValue::UNDEFINED, &e.into());
+        }
+    });
+    let settled = JsFuture::from(Promise::race(&Array::of2(operation, &timeout))).await;
+    if let Some(id) = timer {
+        let _ = call(&global, "clearTimeout", &Array::of1(&id));
+    }
+    let value = settled.map_err(error)?;
+    Ok((!value.is_null()).then_some(value))
+}
+
+async fn finish(target: &JsValue, action: &str) -> Result<()> {
+    let operation = call(target, action, &Array::new())?;
+    timed(&operation, 1000)
+        .await?
+        .ok_or_else(|| format!("Web Serial {action} timed out."))?;
+    Ok(())
+}
+
+async fn compare(mut probe: Probe<'_>, reader: &JsValue, writer: &JsValue) -> Result<Preview> {
+    let deadline = Date::now() + 60_000.;
+    let remaining = || {
+        let ms = (deadline - Date::now()).min(1000.) as i32;
+        if ms <= 0 {
+            Err("Bootloader check timed out.".to_owned())
+        } else {
+            Ok(ms)
+        }
+    };
+    let mut pending = None;
+    let mut buf = [0u8; 500];
+    while let Some(command) = probe.request() {
+        let ms = remaining()?;
+        let bytes = Uint8Array::from(command.as_bytes());
+        let write = call(writer, "write", &Array::of1(&bytes))?;
+        timed(&write, ms)
+            .await?
+            .ok_or("Bootloader request timed out.")?;
+        let expected = probe.reply_len();
+        let limit = expected.unwrap_or(127);
+        let mut used = 0;
+        while used < limit {
+            let ms = remaining()?;
+            let read = match pending.take() {
+                Some(read) => read,
+                None => call(reader, "read", &Array::new())?,
+            };
+            let Some(reply) = timed(&read, ms).await? else {
+                // Some loaders omit the version line terminator. The read
+                // remains outstanding, so reuse it for the next command.
+                if expected.is_none() && used > 0 {
+                    pending = Some(read);
+                    break;
+                }
+                return Err("Bootloader reply timed out.".into());
+            };
+            if get(&reply, "done")?.as_bool() != Some(false) {
+                return Err("Bootloader disconnected.".into());
+            }
+            let chunk = get(&reply, "value")?
+                .dyn_into::<Uint8Array>()
+                .map_err(error)?;
+            let n = chunk.length() as usize;
+            if n == 0 || n > limit - used {
+                return Err("Unexpected bootloader reply length.".into());
+            }
+            chunk.copy_to(&mut buf[used..used + n]);
+            used += n;
+            if expected.is_none()
+                && (buf[..used].ends_with(b"\n\r") || buf[..used].ends_with(b"\r\n"))
+            {
+                break;
+            }
+        }
+        probe.receive(&buf[..used], true).map_err(reason)?;
+    }
+    probe
+        .preview()
+        .ok_or_else(|| "Bootloader check incomplete.".into())
+}
+
+async fn session(port: &JsValue, probe: Probe<'_>) -> Result<Preview> {
+    let reader = call(&get(port, "readable")?, "getReader", &Array::new())?;
+    let result: Result<Preview> = async {
+        let writer = call(&get(port, "writable")?, "getWriter", &Array::new())?;
+        let checked = compare(probe, &reader, &writer).await;
+        if checked.is_err() {
+            let _ = finish(&writer, "abort").await;
+        }
+        let release = call(&writer, "releaseLock", &Array::new());
+        let preview = checked?;
+        release?;
+        Ok(preview)
+    }
+    .await;
+    let cancel = finish(&reader, "cancel").await;
+    let release = call(&reader, "releaseLock", &Array::new());
+    let preview = result?;
+    cancel?;
+    release?;
+    Ok(preview)
+}
+
+pub(super) async fn check(image: &Image, backup: &[u8]) -> Result<Preview> {
+    let probe = Probe::new(image, backup).map_err(reason)?;
+    let port = select().await?;
+    let opts = options(&[
+        ("baudRate", 115200.into()),
+        ("dataBits", 8.into()),
+        ("stopBits", 1.into()),
+        ("parity", "none".into()),
+        ("flowControl", "none".into()),
+    ])?;
+    let opening = call(&port, "open", &Array::of1(&opts))?;
+    if timed(&opening, 5000).await?.is_none() {
+        // Web Serial has no abort signal for open(). Close a late success.
+        spawn_local(async move {
+            if JsFuture::from(Promise::resolve(&opening)).await.is_ok() {
+                let _ = finish(&port, "close").await;
+            }
+        });
+        return Err("Opening the bootloader port timed out.".into());
+    }
+    let result = session(&port, probe).await;
+    let closed = finish(&port, "close").await;
+    let preview = result?;
+    closed?;
+    Ok(preview)
+}

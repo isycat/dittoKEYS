@@ -36,7 +36,11 @@ pollster = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # Common dialogs are provided by Windows. No external picker runtime.
-windows-sys = { version = "0.61.2", features = ["Win32_UI_Controls_Dialogs"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_UI_Controls_Dialogs", "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Communication", "Win32_System_Registry", "Win32_Foundation",
+    "Win32_System_Ioctl",
+] }
 
 [build-dependencies]
 firmware-image = { path = "../firmware-image" }

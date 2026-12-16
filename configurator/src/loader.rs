@@ -1,0 +1,319 @@
+//! Read-only Drop loader connection. Only Probe can supply commands.
+use super::*;
+use firmware_image::{Image, samba::Error as ProbeError};
+#[cfg(target_family = "wasm")]
+#[path = "loader_web.rs"]
+mod web;
+#[cfg(windows)]
+use firmware_image::samba::{Preview, Probe};
+#[cfg(windows)]
+use std::{
+    io::{Read, Write},
+    time::{Duration, Instant},
+};
+
+#[cfg(windows)]
+#[path = "loader_port.rs"]
+mod port;
+
+#[derive(Clone, Default)]
+pub(super) struct Check {
+    #[cfg(windows)]
+    ports: Vec<String>,
+    running: bool,
+    generation: u64,
+    status: Option<Result<String>>,
+}
+
+impl Check {
+    pub(super) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.status = None;
+    }
+}
+
+fn reason(e: ProbeError) -> String {
+    match e {
+        ProbeError::Mismatch(address) => {
+            format!("Recovery file or erased padding differs at 0x{address:08X}.")
+        }
+        ProbeError::Chip => "Unexpected chip. Expected a SAMD51J18A.".into(),
+        ProbeError::Version => "Unrecognized Drop bootloader version.".into(),
+        ProbeError::Geometry | ProbeError::Protection | ProbeError::Locked => {
+            "Flash layout or protection is incompatible.".into()
+        }
+        ProbeError::Busy => "Flash controller is busy.".into(),
+        ProbeError::Image | ProbeError::Recovery => "Invalid application or recovery file.".into(),
+        _ => "Invalid or incomplete bootloader reply.".into(),
+    }
+}
+
+#[cfg(windows)]
+fn compare(link: &mut (impl Read + Write), image: &Image, backup: &[u8]) -> Result<Preview> {
+    let mut probe = Probe::new(image, backup).map_err(reason)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut buf = [0u8; 500];
+    while let Some(command) = probe.request() {
+        if Instant::now() >= deadline {
+            return Err("Bootloader check timed out.".into());
+        }
+        link.write_all(command.as_bytes())
+            .map_err(|e| format!("Bootloader request failed. {e}"))?;
+        let expected = probe.reply_len();
+        let limit = expected.unwrap_or(127);
+        let mut used = 0;
+        while used < limit {
+            if Instant::now() >= deadline {
+                return Err("Bootloader check timed out.".into());
+            }
+            match link.read(&mut buf[used..limit]) {
+                Ok(0) => break,
+                Ok(n) => used += n,
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => break,
+                Err(e) => return Err(format!("Bootloader disconnected. {e}")),
+            }
+            if expected.is_none()
+                && (buf[..used].ends_with(b"\n\r") || buf[..used].ends_with(b"\r\n"))
+            {
+                break;
+            }
+        }
+        if used == 0 || expected.is_some_and(|len| len != used) {
+            return Err("Bootloader reply timed out or was truncated.".into());
+        }
+        probe.receive(&buf[..used], true).map_err(reason)?;
+    }
+    probe
+        .preview()
+        .ok_or_else(|| "Bootloader check incomplete.".into())
+}
+
+fn check(ui: Ui, name: String) {
+    let request = ui.with_mut(|s| {
+        let files = &mut s.files;
+        if files.loader.running || s.busy {
+            return None;
+        }
+        #[cfg(windows)]
+        if !files.loader.ports.contains(&name) {
+            return None;
+        }
+        files.sync(&s.config, s.device.as_deref());
+        let backup = files.simulation.backup.clone()?;
+        let bytes = files.bundled().ok()?.to_vec();
+        files.loader.invalidate();
+        files.loader.running = true;
+        Some((files.loader.generation, bytes, backup))
+    });
+    let Some((generation, bytes, backup)) = request else {
+        return;
+    };
+    let image = board::check_binary(&bytes)
+        .map(|vectors| Image {
+            address: board::APPLICATION.start,
+            bytes,
+            vectors,
+        })
+        .map_err(|e| e.to_string());
+    let finish = move |result: Result<firmware_image::samba::Preview>| {
+        let result = result.map(|p| {
+            format!(
+                "{:?} · {} recovery bytes matched. No flash writes.",
+                p.loader, p.backup_bytes
+            )
+        });
+        ui.with_mut(|s| {
+            let state = &mut s.files.loader;
+            state.running = false;
+            #[cfg(windows)]
+            state.ports.clear();
+            if state.generation == generation {
+                state.status = Some(result);
+            }
+        });
+    };
+    #[cfg(windows)]
+    run_file_action(move || {
+        finish(image.and_then(|image| compare(&mut port::open(&name)?, &image, &backup)))
+    });
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = name;
+        wasm_bindgen_futures::spawn_local(async move {
+            finish(match image {
+                Ok(image) => web::check(&image, &backup).await,
+                Err(e) => Err(e),
+            })
+        });
+    }
+}
+
+pub(super) fn panel(ui: Ui, width: f64) {
+    card(width, PANEL, move || {
+        heading("Drop CTRL bootloader", true);
+        note(
+            "Read-only check. Choose the installed application’s .bin and select its bootloader port.",
+            MUTED,
+        );
+        let (state, ready) = ui.with(|s| {
+            (
+                s.files.loader.clone(),
+                !s.busy && s.files.simulation.backup.is_some() && s.files.bundled().is_ok(),
+            )
+        });
+        if state.running {
+            note("Checking bootloader…", ACCENT);
+            return;
+        }
+        file_controls(ui, Kind::Recovery);
+        #[cfg(target_family = "wasm")]
+        button("Select bootloader and check", false, ready, move || {
+            check(ui, String::new())
+        });
+        #[cfg(windows)]
+        button("Find bootloader", false, true, move || {
+            ui.with_mut(|s| {
+                s.files.loader.running = true;
+                s.files.loader.invalidate();
+            });
+            run_file_action(move || {
+                let result = port::discover();
+                ui.with_mut(|s| {
+                    let state = &mut s.files.loader;
+                    state.running = false;
+                    state.ports.clear();
+                    match result {
+                        Ok(ports) if ports.is_empty() => {
+                            state.status = Some(Err("No SAM-BA bootloader found.".into()))
+                        }
+                        Ok(ports) => state.ports = ports,
+                        Err(e) => state.status = Some(Err(e)),
+                    }
+                });
+            });
+        });
+        #[cfg(windows)]
+        for port in &state.ports {
+            let name = port.clone();
+            button(format!("Check {name}"), false, ready, move || {
+                check(ui, name.clone())
+            });
+        }
+        match state.status.as_ref() {
+            Some(Ok(s)) => note(s, TEAL),
+            Some(Err(e)) => note(e, WARN),
+            None => {}
+        }
+    });
+}
+
+#[cfg(all(test, bundled, windows))]
+mod tests {
+    use super::*;
+    use std::io::{self, Cursor};
+    // An independent, fragmented serial peer. Fail on any command other
+    // than mode negotiation and the exact expected register/application reads.
+    struct Link {
+        flash: Vec<u8>,
+        step: usize,
+        offset: usize,
+        reply: Cursor<Vec<u8>>,
+        truncate: Option<usize>,
+    }
+    impl Link {
+        fn new(app: &[u8], len: usize) -> Self {
+            let mut flash = app.to_vec();
+            flash.resize(len.max(app.len()), 0xff);
+            Self {
+                flash,
+                step: 0,
+                offset: 0,
+                reply: Cursor::default(),
+                truncate: None,
+            }
+        }
+    }
+    impl Write for Link {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            assert_eq!(self.reply.position() as usize, self.reply.get_ref().len());
+            let commands: [(&str, &[u8]); 7] = [
+                ("N#", b"\n\r"),
+                ("w41002018,#", &0x6006_0306u32.to_le_bytes()),
+                ("V#", b"v2.18Sep  4 2018 16:48:28\n\r"),
+                ("w41004008,#", &0x8006_0200u32.to_le_bytes()),
+                ("h41004012,#", &0x0d11u16.to_le_bytes()),
+                ("w4100402c,#", &0x0003_0100u32.to_le_bytes()),
+                ("w41004018,#", &0xffff_fffcu32.to_le_bytes()),
+            ];
+            let mut reply = if let Some((cmd, response)) = commands.get(self.step) {
+                assert_eq!(data, cmd.as_bytes());
+                response.to_vec()
+            } else {
+                let n = 500.min(self.flash.len() - self.offset);
+                assert!(n > 0);
+                assert_eq!(
+                    data,
+                    format!("R{:08x},{n:08x}#", 0x4000 + self.offset).as_bytes()
+                );
+                self.offset += n;
+                self.flash[self.offset - n..self.offset].to_vec()
+            };
+            if self.truncate == Some(self.step) {
+                reply.pop();
+            }
+            self.step += 1;
+            self.reply = Cursor::new(reply);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Read for Link {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = buf.len().min(7);
+            self.reply.read(&mut buf[..n])
+        }
+    }
+    fn candidate(protocol: Protocol) -> Image {
+        let bytes = protocol.image().unwrap().0.to_vec();
+        Image {
+            address: 0x4000,
+            vectors: board::check_binary(&bytes).unwrap(),
+            bytes,
+        }
+    }
+    #[test]
+    fn short_response_and_dirty_padding_stop_comparison() {
+        let image = candidate(Protocol::Both);
+        let backup = candidate(Protocol::Via).bytes;
+        let len = image.bytes.len().next_multiple_of(8192);
+        for i in [0, 1, 3, 4, 5, 6, 7, 9] {
+            let mut link = Link::new(&backup, len);
+            link.truncate = Some(i);
+            assert!(compare(&mut link, &image, &backup).is_err());
+            assert_eq!(link.step, i + 1);
+        }
+        let mut link = Link::new(&backup, len);
+        *link.flash.last_mut().unwrap() = 0;
+        assert!(
+            compare(&mut link, &image, &backup)
+                .unwrap_err()
+                .contains(&format!("0x{:08X}", 0x4000 + len - 1))
+        );
+    }
+    #[test]
+    #[ignore = "requires DITTOKEYS_V12 pointing to owner's application"]
+    fn v12_serial_comparison_all_protocols() {
+        let backup = std::fs::read(std::env::var_os("DITTOKEYS_V12").unwrap()).unwrap();
+        for protocol in [Protocol::Native, Protocol::Both, Protocol::Via] {
+            let image = candidate(protocol);
+            let mut link = Link::new(&backup, image.bytes.len().next_multiple_of(8192));
+            assert_eq!(
+                compare(&mut link, &image, &backup).unwrap().backup_bytes,
+                backup.len()
+            );
+            assert_eq!(link.offset, link.flash.len());
+        }
+    }
+}
