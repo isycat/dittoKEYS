@@ -131,35 +131,15 @@ fn keyboard(ui: Ui, w: f64) {
 
 fn firmware(ui: Ui, w: f64) {
     card(w, PANEL, move || {
-        weighted("Update firmware", 17., INK, 600);
-        surface()
-            .shape(rounded(18.))
-            .style(fill(PANEL))
-            .modifier(Modifier::new().fill_max_width())
-            .child(move || {
-                column()
-                    .modifier(Modifier::new().fill_max_width().padding_all(Dp(16.)))
-                    .item_spacing(Dp(10.))
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .children(move || {
-                        note(
-                            "Inspect a .bin or Rust ELF, simulate firmware or export a build.",
-                            INK,
-                        );
-                        button("Open firmware tools", true, true, move || {
-                            ui.with_mut(|s| s.navigate(Page::Update))
-                        });
-                    });
-            });
+        weighted("Firmware", 17., INK, 600);
         files::protocol_picker(ui, w);
         note(
             "Connect with native HID to read and apply settings here. VIA-only builds use VIA.",
             MUTED,
         );
-        note(
-            "These tools check and export files. Flashing is unavailable.",
-            MUTED,
-        );
+        button("Open firmware tools", true, true, move || {
+            ui.with_mut(|s| s.navigate(Page::Update))
+        });
     });
 }
 

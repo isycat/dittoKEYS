@@ -935,16 +935,11 @@ pub fn profile(ui: Ui, width: f64) {
 pub fn firmware(ui: Ui, width: f64) {
     sync_bundle(ui);
     card(width, PANEL, move || {
-        heading("Firmware check", true);
+        heading("Firmware export", true);
         note(
-            "Inspect a Drop CTRL v1 application binary or Rust ELF locally. This check does not flash the keyboard.",
+            "This app can save a firmware file. It cannot flash the keyboard yet.",
             MUTED,
         );
-        file_controls(ui, Kind::Firmware);
-    });
-    simulation::panel(ui, width);
-    card(width, PANEL, move || {
-        heading("Firmware export", false);
         let protocol = ui.with(|s| s.files.protocol);
         select_protocol(ui, protocol, width < 500.);
         let Some((_, definition)) = protocol.image() else {
@@ -978,9 +973,12 @@ pub fn firmware(ui: Ui, width: f64) {
             MUTED,
         );
         #[cfg(not(any(windows, target_family = "wasm")))]
-        note("Enter a new export path in the file field above.", MUTED);
+        note(
+            "Enter a new export path in the firmware check field below.",
+            MUTED,
+        );
         wrap(move || {
-            button("Save firmware", true, true, move || save_firmware(ui));
+            button("Save firmware .bin", true, true, move || save_firmware(ui));
             if let Some(definition) = definition {
                 chip("Save VIA definition", false, move || {
                     save_bundle(
@@ -1002,6 +1000,16 @@ pub fn firmware(ui: Ui, width: f64) {
             }
         }
     });
+    let expanded = remember(|| false);
+    card(width, PANEL, move || {
+        heading("Firmware check", false);
+        file_controls(ui, Kind::Firmware);
+        let show = expanded.get();
+        chip("Offline simulation", show, move || expanded.set(!show));
+    });
+    if expanded.get() {
+        simulation::panel(ui, width);
+    }
 }
 fn save_bundle(ui: Ui, name: &'static str, data: &'static [u8]) {
     run_file_action(move || {

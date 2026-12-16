@@ -257,7 +257,9 @@ Shipping still requires prepared toolchain images, repeatable snapshots, runtime
 - Settings survive flashing (see storage). Show steps: restart into bootloader, erase, write, verify, restart and reconnect.
 - Before a first flash, warn about which stock firmware can be restored and where to get it.
 
-The current Device screen simulates updates offline with 256 KiB of synthetic flash and one SmartEEPROM block per sector. It uses a separately selected recovery file and lets the user interrupt, restore and compare the memory contents. The exact v12 backup is recognized by SHA-256. Candidate image checks cannot authenticate code. No device erase, write or restart command is issued by the simulator.
+Until hardware updating is available, label the entry **Firmware tools**. Lead with firmware export, offer file inspection and keep offline simulation collapsed by default. The simulator uses 256 KiB of synthetic flash and one SmartEEPROM block per sector. It uses a separately selected recovery file and lets the user interrupt, restore and compare the memory contents. The exact v12 backup is recognized by SHA-256. Candidate image checks cannot authenticate code. No device erase, write or restart command is issued by the simulator.
+
+Recovery must also work after the app closes during an update. Test reopening with a partially written application and a matching recovery file. The current offline check expects the original application bytes and blank padding, so its successful in-memory restore cannot establish recovery after a restart.
 
 ## 12. OPEN questions (decide, document, keep swappable)
 

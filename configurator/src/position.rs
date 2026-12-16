@@ -155,7 +155,7 @@ fn assert_alignment(r: &HeadlessRenderer) {
             .unwrap();
         (b.x + b.width / 2., b.y + b.height / 2.)
     };
-    let update = center("Update firmware");
+    let update = center("Firmware tools");
     let rail = center("Keymap");
     let device = center("Device settings");
     assert!(

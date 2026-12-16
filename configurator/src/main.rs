@@ -413,7 +413,7 @@ fn preview_snapshot() {
         ("device", "Device", "Load YAML"),
         ("macros", "Macros", "Add delay"),
         ("ide", "Firmware IDE", "Custom Rust"),
-        ("update", "Update firmware", "Firmware check"),
+        ("update", "Firmware tools", "Firmware check"),
         ("layout", "Device|Hardware layout", "Open hardware layout"),
         ("narrow", "Keymap", "a: FX −"),
         ("narrow-behaviour", "Behaviours", "Navigation remaps"),
@@ -431,6 +431,23 @@ fn preview_snapshot() {
         if page == "narrow" {
             renderer.resize(530, 840);
             renderer.render_frames(3);
+        }
+        if page == "update" {
+            let snapshot = renderer.inspect_components();
+            assert!(
+                snapshot
+                    .matching_label("Offline simulation")
+                    .next()
+                    .is_some()
+            );
+            assert!(snapshot.matching_label("Simulate update").next().is_none());
+            #[cfg(bundled)]
+            assert!(
+                snapshot
+                    .matching_label("Save firmware .bin")
+                    .next()
+                    .is_some()
+            );
         }
         if matches!(page, "altgr" | "behaviour" | "typing" | "layout") {
             let cases: &[(&str, usize, u32, &str)] = if page == "altgr" {
