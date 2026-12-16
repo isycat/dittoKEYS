@@ -232,10 +232,14 @@ fn start_dma(cpu: &mut Cpu, value: u32) {
             _ => panic!("invalid LED address"),
         };
         m.dma.pwm[chip] += 1;
-        if matches!(m.scenario, Scenario::Behavior | Scenario::Lighting) && m.epoch != 0 {
+        if matches!(
+            m.scenario,
+            Scenario::Behavior | Scenario::Lighting | Scenario::Bench
+        ) && m.epoch != 0
+        {
             m.pwm.record(us, chip, &payload[1..]);
         }
-        if m.epoch != 0 {
+        if m.epoch != 0 && (m.scenario != Scenario::Bench || us >= crate::lighting::SETUP_US) {
             m.dma.measured[chip] += 1;
         }
     }

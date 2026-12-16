@@ -1,11 +1,37 @@
 //! Compare VIA custom lighting through Rust endpoint banks and the v12
 //! class receive callback. Capture the full strip, including hidden zones.
 use crate::{Cpu, Machine, Reg, pwm};
-pub(super) const END_US: u64 = 2_260_000;
-pub(super) const TRACE: &[(u32, u64, u64)] = &[(25, 290, 315)]; // Paint A, no HID keystroke.
-pub(super) const SCROLL_ON: u64 = 220_000;
+pub(super) const SETUP_US: u64 = 100_000;
+pub(super) const SETUP_PACKETS: usize = 8;
+pub(super) const END_US: u64 = SETUP_US + 2_560_000;
+pub(super) const TRACE: &[(u32, u64, u64)] = &[
+    (25, 390, 415),  // Paint A, no HID keystroke.
+    (0, 2490, 2515), // Paint Esc with the owner's lavender.
+];
+pub(super) fn locks(us: u64) -> u8 {
+    if us >= SETUP_US + 2_460_000 {
+        5
+    } else if us >= SETUP_US + 220_000 {
+        4
+    } else {
+        0
+    }
+}
+pub(super) fn due(n: usize) -> u64 {
+    COMMANDS[n].0 + if n < SETUP_PACKETS { 0 } else { SETUP_US }
+}
 // Timestamp, meaningful bytes of the VIA packet and expected GET value.
 pub(super) const COMMANDS: &[(u64, [u8; 5], u8)] = &[
+    // The v12 binary starts with factory defaults, whereas the owner's
+    // profile is dark apart from Esc. Normalize both to the same gradient.
+    (5_000, [7, 0, 1, 0, 0], 0),   // all zones
+    (10_000, [7, 3, 2, 13, 0], 0), // cycle left/right
+    (15_000, [7, 3, 4, 0, 255], 0),
+    (20_000, [7, 3, 3, 127, 0], 0),
+    (25_000, [7, 3, 1, 255, 0], 0),
+    (30_000, [7, 0, 20, 1, 0], 0),   // clear paint
+    (35_000, [7, 0, 21, 0, 255], 0), // red brush
+    (40_000, [7, 0, 36, 255, 0], 0),
     (10_000, [8, 3, 3, 0, 0], 127),  // speed
     (20_000, [8, 0, 15, 0, 0], 128), // strip brightness
     (40_000, [7, 0, 1, 1, 0], 0),    // keys
@@ -26,6 +52,17 @@ pub(super) const COMMANDS: &[(u64, [u8; 5], u8)] = &[
     (1_240_000, [7, 0, 14, 170, 255], 0),
     (1_250_000, [7, 0, 15, 255, 0], 0),
     (1_260_000, [7, 0, 13, 2, 0], 0), // blue breathing, infer phase from keys
+    (2_260_000, [7, 0, 20, 1, 0], 0),
+    (2_270_000, [7, 0, 13, 0, 0], 0),
+    (2_280_000, [7, 3, 2, 1, 0], 0),
+    (2_290_000, [7, 3, 4, 251, 251], 0),
+    (2_300_000, [7, 3, 3, 0, 0], 0),
+    (2_310_000, [7, 3, 1, 0, 0], 0),
+    (2_320_000, [7, 0, 21, 176, 186], 0),
+    (2_330_000, [7, 0, 66, 147, 221], 0),
+    (2_340_000, [7, 0, 67, 255, 0], 0),
+    (2_350_000, [7, 0, 16, 1, 0], 0),
+    (2_430_000, [7, 0, 16, 0, 0], 0),
 ];
 pub(super) fn packet(n: usize) -> [u8; 32] {
     let mut p = [0; 32];
@@ -42,12 +79,13 @@ pub(super) fn reply(n: usize) -> [u8; 32] {
 pub(super) fn qmk(cpu: &mut Cpu) {
     let m = cpu.get_data_mut();
     let us = m.elapsed_us();
-    if us >= SCROLL_ON && m.usb.locks == 0 {
-        m.usb.locks = 4;
+    let benchmark = m.scenario == crate::Scenario::Bench;
+    if !benchmark && m.usb.locks != locks(us) {
+        m.usb.locks = locks(us);
         m.usb.due = Some(m.time_us());
     }
     let n = m.usb.raw_count;
-    if n == COMMANDS.len() || us < COMMANDS[n].0 {
+    if n == COMMANDS.len() || benchmark && n == SETUP_PACKETS || us < due(n) {
         return;
     }
     m.usb.raw_count += 1;
@@ -58,7 +96,16 @@ pub(super) fn qmk(cpu: &mut Cpu) {
         [0x20, 0xb9, 0x20, 0x29, 2, 0xd1, 2, 0x48]
     );
     assert_eq!(crate::word(cpu, 0xd05c), 0x200023a0);
-    cpu.mem_write(0x200023a0, &packet(n)).unwrap();
+    let mut request = packet(n);
+    let mut expected = reply(n);
+    // v12 starts at full intensity. A VIA write of 255 actually reduces
+    // brightness one step. Read back the factory value instead.
+    if n < SETUP_PACKETS && request[..3] == [7, 3, 1] {
+        request[0] = 8;
+        request[3] = 0;
+        expected[0] = 8;
+    }
+    cpu.mem_write(0x200023a0, &request).unwrap();
     let ctx = cpu.context_init().unwrap();
     cpu.get_data_mut().irq_deadline = cpu.get_data().count + 100_000;
     cpu.reg_write(Reg::R0, 0).unwrap();
@@ -67,7 +114,7 @@ pub(super) fn qmk(cpu: &mut Cpu) {
     cpu.reg_write(Reg::LR, 0x1001).unwrap();
     cpu.emu_start(0xd04d, 0x1000, 0, 0).unwrap();
     assert_eq!(cpu.reg_read(Reg::PC).unwrap(), 0x1000);
-    assert_eq!(cpu.mem_read_as_vec(0x200023a0, 32).unwrap(), reply(n));
+    assert_eq!(cpu.mem_read_as_vec(0x200023a0, 32).unwrap(), expected);
     cpu.context_restore(&ctx).unwrap();
     cpu.get_data_mut().irq_deadline = 0;
 }
@@ -104,21 +151,24 @@ pub(super) fn verify(m: &Machine) {
         (gap[0] - m.epoch) / m.rate
     );
     assert_eq!(m.usb.raw_count, COMMANDS.len());
-    assert_eq!(m.usb.lock_writes, 1);
+    assert_eq!(m.usb.lock_writes, 2);
     assert!(
         m.reports.is_empty() && m.consumer.is_empty(),
         "paint generated HID input"
     );
     let dark = [0; 3];
     let red = [255, 0, 0];
-    let mut verified = [0; 12];
-    for (us, colors) in m.pwm.frames() {
+    let mut verified = [0; 14];
+    for (timestamp, colors) in m.pwm.frames() {
+        let Some(us) = timestamp.checked_sub(SETUP_US) else {
+            continue;
+        };
         let (keys, strip) = colors.split_at(87);
         let all = |c| strip.iter().all(|&rgb| rgb == c);
         if us >= 245_000 {
             assert_eq!(keys[14], red, "Scroll Lock at {us}");
         }
-        if us >= 435_000 {
+        if (435_000..2_260_000).contains(&us) {
             assert_eq!(keys[51], red, "painted A at {us}");
         }
         // Skip transition frames, since each firmware renders in batches.
@@ -174,10 +224,24 @@ pub(super) fn verify(m: &Machine) {
                 assert!(all(dark) && keys.iter().all(|&c| c != dark));
                 10
             }
-            1300.. => {
+            1300..=2259 => {
                 let phase = pwm::phase(us, &colors);
                 assert!(all([0, 0, breathing(phase)]), "breathing at {us}");
                 11
+            }
+            2420..=2459 | 2490.. => {
+                let active = us >= 2_490_000;
+                assert_eq!(keys[0], pwm::ESC, "painted Esc at {us}");
+                assert_eq!(
+                    keys[1],
+                    if active { pwm::GAME } else { dark },
+                    "game indicator at {us}"
+                );
+                assert_eq!(
+                    colors.iter().filter(|&&c| c != dark).count(),
+                    2 + usize::from(active)
+                );
+                12 + usize::from(active)
             }
             _ => continue,
         };
@@ -188,7 +252,7 @@ pub(super) fn verify(m: &Machine) {
         "missing lighting steps {verified:?}"
     );
     println!(
-        "{} VIA transactions. Verified zones, Scroll Lock, active and hidden paint, strip colours and {} blue breathing frames",
+        "{} VIA transactions. Verified zones, Scroll Lock, active and hidden paint, personal Esc and F1, strip colours and {} blue breathing frames",
         COMMANDS.len(),
         verified[11]
     );

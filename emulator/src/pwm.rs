@@ -1,5 +1,8 @@
 //! Verify actual IS31FL3733 DMA data independently of the Rust renderer.
 use drop_ctrl_v1::LEDS;
+// Expected v12 PWM triplets for the owner's HSV [176,186,255] and [147,221,255].
+pub(super) const ESC: [u8; 3] = [95, 68, 255];
+pub(super) const GAME: [u8; 3] = [33, 153, 255];
 
 pub(super) fn check_positions(image: &[u8]) {
     // v12 g_led_config.point in flash at 0x101dc, after 88 matrix indices.
@@ -60,6 +63,31 @@ impl Capture {
                 (*us, colors)
             })
     }
+    pub(super) fn verify_benchmark(&self) {
+        let mut start = None;
+        let mut count = 0;
+        for (us, colors) in self
+            .frames()
+            .filter(|(us, _)| *us >= crate::lighting::SETUP_US)
+        {
+            let p = phase(us, &colors);
+            let (time, first) = *start.get_or_insert((us, p));
+            assert!(
+                u64::from(p.wrapping_sub(first)).abs_diff((us - time) / 8000) <= 2,
+                "wrong gradient speed at {us}"
+            );
+            for (led, c) in LEDS.iter().zip(colors) {
+                assert_eq!(
+                    c,
+                    wheel(led.x.wrapping_sub(p)),
+                    "benchmark lighting differs at {us}"
+                );
+            }
+            count += 1;
+        }
+        assert!(count >= 110);
+        println!("Verified full horizontal rainbow on all 119 LEDs in {count} benchmark frames");
+    }
     pub(super) fn verify(&self) {
         let [a, b] = &self.pages;
         assert!(
@@ -68,11 +96,26 @@ impl Capture {
                 .all(|(left, right)| right.0 - left.0 < 6_000),
             "delayed PWM page"
         );
+        let personal = self.frames().find(|(us, _)| *us >= 30_000).unwrap().1[2] == [0; 3];
         let mut game = 0;
         let mut start = None;
         let mut count = 0;
         for (us, colors) in self.frames() {
             count += 1;
+            if personal {
+                for (i, c) in colors.iter().enumerate() {
+                    if i == 1 && (480_000..590_000).contains(&us) && *c == GAME {
+                        game += 1;
+                    } else {
+                        assert_eq!(
+                            *c,
+                            if i == 0 { ESC } else { [0; 3] },
+                            "personal LED {i} at {us}"
+                        );
+                    }
+                }
+                continue;
+            }
             let phase = phase(us, &colors);
             if us >= 30_000 {
                 let (t, p) = *start.get_or_insert((us, phase));
@@ -103,7 +146,7 @@ impl Capture {
             "game indicator present in {game} frames"
         );
         println!(
-            "{} RGB triplets verified across {} complete frames, {game} green F1 frames",
+            "{} RGB triplets verified across {} complete frames, {game} F1 frames (personal profile: {personal})",
             count * LEDS.len(),
             count
         );
@@ -118,5 +161,5 @@ pub(super) fn phase(us: u64, colors: &[[u8; 3]]) -> u8 {
                 .into_iter()
                 .all(|i| colors[i] == wheel(LEDS[i].x.wrapping_sub(p)))
         })
-        .unwrap_or_else(|| panic!("no v12 phase for Esc/F2 at {us} µs"))
+        .unwrap_or_else(|| panic!("no v12 phase for Esc/F2 at {us} µs: {:?}", &colors[..6]))
 }
