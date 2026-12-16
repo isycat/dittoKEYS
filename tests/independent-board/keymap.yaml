@@ -1,0 +1,12 @@
+---
+layers:
+  base:
+    keys:
+      - [A, Enter]
+      - [Layer(altgr)]
+  altgr:
+    parent: base
+    unlisted_keys: with_right_alt
+    keys:
+      letter: { type: å, shift: Å }
+...

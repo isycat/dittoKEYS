@@ -1,0 +1,9 @@
+---
+name: Three key test board
+id: three-key-test-board
+matrix:
+  strobe: [R0, R1]
+  read: [C0, C1]
+# Synthetic IDs for host tests only.
+usb: { vid: 0xffff, pid: 0x0001, release: 1.0.0 }
+...

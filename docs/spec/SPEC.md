@@ -49,13 +49,15 @@ Dependency chain, bottom to top:
 | Board | `drop-ctrl-v1` | Generic, publishable, nothing personal. A library, does not build firmware on its own. Files: `board.yaml`, `hardware_layout.yaml`, `keymap.yaml` (stock keymap), `features.yaml`, small Rust for hardware the core doesn't drive (CTRL: `src/power.rs`). Holds capabilities every owner wants (lighting zones with a real off; optional Caps/Scroll Lock LEDs, off by default; USB port/power settings). |
 | Personal | `isycat` | The owner's keymap (replaces stock), `features.yaml` layered on the board's, custom Rust behaviours (`src/game_mode.rs`). `publish = false`. **This crate builds the firmware** (one `firmware!` call in `main.rs`). |
 
-Core traits used in the mockup (adjust as needed, OPEN in detail): `Matrix`, `Leds`, `Storage`, `HidLink`, `Clock`, `Bootloader` (implemented by MCU crate), `Behaviour` (hook for custom Rust code: board hardware, personal features).
+The CTRL uses a cooperative main loop entered through `cortex-m-rt`. Poll USB, matrix, lighting, power and pending storage work in bounded steps. Advance time from the wrapping DWT cycle counter. Keep queued reports until the endpoint accepts them. This keeps scheduling visible and saves executor overhead, but any blocking peripheral operation can delay scanning. Measure worst-case latency with lighting and configuration traffic active.
+
+Use the core's concrete `Keymap`, `Engine`, `Event` and `Report` types across boards. The board owns peripheral setup and physical wiring. The MCU owns the USB endpoint, nonvolatile storage and reset implementations. Keep personal policy and protocol dispatch in the personal crate. Introduce a hardware trait when a second implementation needs that boundary. The trait names in the mockup are illustrative.
 
 Cargo features: `via` and/or `native` (protocols, both may coexist, passed down core → MCU crate). Default both on in the mockup.
 
 **C drivers via FFI**: where a C driver exists and no Rust HAL does (e.g. Sonix SN32F29x for AK820 Pro, from SonixQMK/ChibiOS-Contrib), link the C through FFI first, then port to Rust module by module.
 
-OPEN: async runtime or not (e.g. Embassy vs RTIC vs plain loop), HAL choices beyond the ones named, exact trait signatures, macro design, crate versions.
+An independent board ships as a normal Cargo library with a versioned core dependency. Discover published crates through the crates.io keyword `dittokeys` or enter an exact package name. Also accept a Git URL with a resolved commit or a local crate directory. Local paths are for active development, Git supports unpublished revisions and crates.io provides versioned releases. A web user imports a local directory through a browser file picker. Record package, source and exact revision or version alongside the Cargo lockfile. Resolve the board's YAML from the selected package, show its source and require approval before running third-party build code. Never publish the personal crate or require a central list of boards.
 
 ## 4. Board definition (data)
 
@@ -185,7 +187,8 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 ### Platform (DECIDED)
 - One Rust codebase for desktop and browser.
 - UI: **compost-ui** (the owner's Compose-like Rust UI crate on crates.io; supports WASM).
-- Browser talks to keyboards over WebHID / WebUSB where the browser offers them; desktop uses native USB/HID. Library choices OPEN.
+- Connect opens the browser's WebHID chooser on HTTPS or localhost. Desktop uses `hidapi`. Select the configuration collection (usage page 0xFF60, usage 0x61) and verify the native protocol before accepting edits. Native-only and combined firmware support this connection. VIA-only builds use VIA. Keep offline editing and export available when the browser lacks hardware APIs or the user cancels.
+- Both desktop and web must support flashing. The Drop bootloader enumerates separately. Use Web Serial in the browser and the Windows serial interface through SetupAPI on Windows. Require an explicit selection. The shared SAM-BA USB ID alone cannot identify a CTRL. No CTRL operation requires WebUSB. Reserve WebUSB for bootloaders exposing a claimable USB interface such as DFU. Browser permissions for one interface do not grant access to another.
 - Native path: the app loads a keyboard from its crate's data / the firmware's self-description and configures it live (not only builds firmware). Generic UI is generated from the crate's YAML/config. VIA path: VIA JSON generated from the same YAML.
 
 ### Style (DECIDED)
@@ -259,14 +262,11 @@ Shipping still requires prepared toolchain images, repeatable snapshots, runtime
 
 Until hardware updating is available, label the entry **Firmware tools**. Lead with firmware export, offer file inspection and keep offline simulation collapsed by default. The simulator uses 256 KiB of synthetic flash and one SmartEEPROM block per sector. It uses a separately selected recovery file and lets the user interrupt, restore and compare the memory contents. The exact v12 backup is recognized by SHA-256. Candidate image checks cannot authenticate code. No device erase, write or restart command is issued by the simulator.
 
-Recovery must also work after the app closes during an update. Test reopening with a partially written application and a matching recovery file. The current offline check expects the original application bytes and blank padding, so its successful in-memory restore cannot establish recovery after a restart.
+Recovery must also work after the app closes during an update. Before erasing, persist the recovery record and verify its readback. On restart match the device's unique ID, storage geometry and protected contents before restoring. Do not require the damaged application to match the original. The offline restart test covers interrupted restoration. A checksum detects corruption but cannot authenticate a backup. Require a hardware recovery test before release.
 
 ## 12. OPEN questions (decide, document, keep swappable)
 
-- Embedded runtime model (async or not), exact trait set and signatures.
 - Migration between native settings schemas.
-- Desktop USB/HID libraries; WebHID vs WebUSB per feature.
 - VM technology and image for desktop builds; how the fallback emulator is bundled.
 - WASM component interface and runtime (future).
-- How board crates are discovered in the app (crates.io search, URL, local path).
 - Wireless (BT / 2.4 GHz) support model for the AK820 Pro radio link.
