@@ -264,7 +264,7 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
         Ok(())
     };
     for (mode, _) in MODES {
-        play(mode, "baseline", true, &[])?;
+        play(mode, "baseline", true, &[("CTRL_EXPECT_PROTOCOL", mode)])?;
     }
     play(
         "both",

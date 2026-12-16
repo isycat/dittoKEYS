@@ -24,6 +24,19 @@ The loader imports CheerpX from its CDN on demand.
 
 ## Scope and tests
 
+To exercise the actual Web Serial and WebHID Rust modules against simulated
+devices, use Node.js 20+, the `wasm32-unknown-unknown` target and cached Cargo
+dependencies. From the repository root run
+
+```powershell
+cargo test --locked --offline --manifest-path web-package/Cargo.toml --test browser -- --nocapture
+```
+
+The test substitutes both browser APIs in Node, including streams, composite
+HID devices and permission failures. It checks reply fragmentation, timeouts
+and cleanup without opening hardware or using the network. A real browser's
+permission prompts, USB drivers and hardware timing remain untested.
+
 The server opens only `index.html`, `configurator.js`,
 `configurator_bg.wasm` and the explicitly selected image. It rejects symlinks
 and Windows reparse points in those files and the output directories. Use
