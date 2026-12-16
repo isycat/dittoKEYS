@@ -529,6 +529,7 @@ mod via_tests {
     #[test]
     fn transparent_fn_escape_warns_and_focuses_the_affected_binding() {
         let mut editor = Editor::default();
+        editor.edit(|c| c.map.keys[2][0] = isycat::binding(0x7c00));
         let mut backup: serde_json::Value =
             serde_json::from_str(&crate::via_layout::test_layout()).unwrap();
         backup["layers"][1][0] = "KC_TRNS".into();

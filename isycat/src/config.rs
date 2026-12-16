@@ -74,14 +74,18 @@ impl Default for Config {
             settings: SETTINGS,
             timing: TIMING,
             game: GAME,
-            scroll_hsv: [0, 255, 255],
+            scroll_hsv: crate::SCROLL_HSV,
             light: Light {
-                scroll: Some([0, 255, 255]),
-                game: Some([85, 255, 255]),
+                effect: crate::EFFECT,
+                speed: crate::SPEED,
+                hsv: crate::EFFECT_HSV,
+                scroll: crate::SCROLL_ENABLED.then_some(crate::SCROLL_HSV),
+                game: Some(crate::GAME_HSV),
                 ..Light::default()
             },
-            paint: [None; 88],
-            paint_slots: [0; 88],
+            paint: crate::PAINT_SLOTS
+                .map(|slot| slot.checked_sub(1).map(|i| crate::PALETTE[i as usize])),
+            paint_slots: crate::PAINT_SLOTS,
             palette: crate::PALETTE,
             brush: 0,
             paint_mode: false,
@@ -378,7 +382,7 @@ impl Config {
             return None;
         }
         match r.byte()? {
-            0 => {}
+            0 => c.paint_slots.fill(0),
             1 => {
                 for colour in &mut c.palette {
                     *colour = r.rgb()?;

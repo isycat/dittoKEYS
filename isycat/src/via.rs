@@ -187,7 +187,7 @@ fn transfer(c: &mut Config, channel: u8, id: u8, v: &mut [u8], write: bool) -> b
         73 => flag(&mut c.power_limit, v),
         74 => flag(&mut c.nkro, v),
         66 | 67 => {
-            let mut hsv = l.game.unwrap_or([85, 255, 255]);
+            let mut hsv = l.game.unwrap_or(crate::GAME_HSV);
             if id == 66 {
                 colour(&mut hsv, v)
             } else {

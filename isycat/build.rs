@@ -8,6 +8,8 @@ fn main() {
     }
     keyboard_config::settings(
         drop_ctrl_v1::BOARD,
+        drop_ctrl_v1::LAYOUT,
+        drop_ctrl_v1::FEATURES,
         include_str!("features.yaml"),
         include_str!("keymap.yaml"),
     );

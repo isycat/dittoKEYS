@@ -183,11 +183,13 @@ mod tests {
                     })
             })
             .collect();
-        assert_eq!(
-            changes,
-            [(2, 0, 1, 0x7c00)],
-            "unexpected change against compiled v12 defaults"
-        );
+        assert!(changes.is_empty(), "VIA differences: {changes:?}");
+        assert_eq!(c, Config::default());
+        let yaml = crate::profiles::export(&c);
+        assert_eq!(crate::profiles::import(&yaml).unwrap(), c);
+        if let Some(path) = std::env::var_os("DITTOKEYS_PROFILE_EXPORT") {
+            std::fs::write(path, yaml).unwrap();
+        }
         assert_eq!(
             Config::decode(&c.encode().unwrap()).unwrap().encode(),
             c.encode()

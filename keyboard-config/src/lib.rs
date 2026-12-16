@@ -334,7 +334,7 @@ fn remap_schema(f: &Yaml) -> String {
     )
 }
 
-pub fn settings(board: &str, features: &str, keymap: &str) {
+pub fn settings(board: &str, layout: &str, board_features: &str, features: &str, keymap: &str) {
     let map = parse(keymap);
     let altgr = &map["layers"]["altgr"];
     let enabled = altgr["enabled"].as_bool().unwrap_or(true);
@@ -450,6 +450,80 @@ pub fn settings(board: &str, features: &str, keymap: &str) {
         })
         .collect();
     assert_eq!(palette.len(), index(&paint["size"]));
+    let layout = parse(layout);
+    let mut slots = vec![
+        0u8;
+        b["matrix"]["read"].as_vec().unwrap().len()
+            * b["matrix"]["strobe"].as_vec().unwrap().len()
+    ];
+    let painted = &f["lighting"]["paint"]["keys"];
+    if !painted.is_badvalue() {
+        for (name, slot) in painted
+            .as_hash()
+            .expect("paint.keys must map key ids to palette slots")
+        {
+            let id = string(name);
+            let m = &layout["keys"][id]["m"];
+            assert!(!m.is_badvalue(), "unknown painted key {id}");
+            let slot = index(slot);
+            assert!(
+                (1..=palette.len()).contains(&slot),
+                "invalid palette slot for {id}"
+            );
+            slots[index(&m[0]) * b["matrix"]["read"].as_vec().unwrap().len() + index(&m[1])] =
+                slot as u8;
+        }
+    }
+    let stock = parse(board_features);
+    let base = &stock["lighting"]["defaults"];
+    let personal = &f["lighting"]["defaults"];
+    let setting = |id: &str| {
+        if personal[id].is_badvalue() {
+            &base[id]
+        } else {
+            &personal[id]
+        }
+    };
+    let effect = match string(setting("effect")) {
+        "cycle_left_right" => 3,
+        name => [
+            "solid",
+            "breathing",
+            "cycle",
+            "horizontal",
+            "vertical",
+            "chevron",
+            "spiral",
+            "raindrops",
+            "reactive",
+            "splash",
+        ]
+        .iter()
+        .position(|v| v.eq_ignore_ascii_case(name))
+        .expect("invalid lighting effect"),
+    };
+    let hsv = |colour: &Yaml, brightness: &Yaml| {
+        [&colour["h"], &colour["s"], brightness]
+            .map(|v| u8::try_from(index(v)).expect("invalid HSV channel"))
+    };
+    let scroll = &f["lighting"]["indicators"]["scroll_lock"]["defaults"];
+    let out = out
+        + &format!(
+            "pub const PAINT_SLOTS:[u8;{}]={slots:?};
+        pub const GAME_HSV:[u8;3]={:?};
+        pub const SCROLL_HSV:[u8;3]={:?};
+        pub const SCROLL_ENABLED:bool={};
+        pub const EFFECT:u8={effect};pub const SPEED:u8={};pub const EFFECT_HSV:[u8;3]={:?};",
+            slots.len(),
+            hsv(
+                &game["led_colour"]["default"],
+                &game["led_brightness"]["default"]
+            ),
+            hsv(&scroll["colour"], &scroll["brightness"]),
+            scroll["enabled"].as_bool().unwrap(),
+            index(setting("speed")),
+            hsv(setting("color"), setting("brightness"))
+        );
     let out = out
         + &format!("pub const PALETTE:[[u8;3];{}]={palette:?};", palette.len())
         + &remap_schema(&f);

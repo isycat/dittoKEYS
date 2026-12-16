@@ -8,6 +8,7 @@ use compost_ui::{
 fn preview() {
     let ui = remember(|| {
         let mut e = Editor::default();
+        e.edit(|c| c.light.hsv = [0, 255, 255]);
         e.navigate(Page::Behaviour);
         e
     });
@@ -77,7 +78,7 @@ fn interactions() {
         ("end", "Done", "Breathing", 1, 1),
         ("game", "Game mode", "F1 colour", 1, 1),
         ("f1", "F1 colour", "F1 colour LED brightness", 1, 1),
-        ("f1-red", "F1 colour red", "#80FF00", 1, 1),
+        ("f1-red", "F1 colour red", "#8099FF", 1, 1),
         ("f1-dim", "F1 colour LED brightness", "A 128", 1, 1),
     ] {
         for _ in 0..clicks {

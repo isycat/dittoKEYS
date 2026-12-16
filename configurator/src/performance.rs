@@ -203,6 +203,16 @@ fn measure(scale_factor: f64) {
     }
     assert!(present(&r, "Play preview"));
     click(&mut r, "Horizontal");
+    // The personal effect starts at zero brightness. Make the rainbow visible
+    // through the normal editor before measuring changes to the A key.
+    click(&mut r, "Effect colour");
+    let p = PxPosition::from_f32_xy(pixels(112.), pixels(520.));
+    for _ in 0..16 {
+        r.pointer_scroll(MOUSE_POINTER_ID, p, 0., -18.);
+        r.step_frame();
+    }
+    r.render_frames(24);
+    click(&mut r, "Effect colour LED brightness");
     click(&mut r, "Keymap");
     const ROUTE: [(&str, &str); 11] = [
         ("Behaviours", "Navigation remaps"),
