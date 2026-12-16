@@ -112,7 +112,8 @@ Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Groupe
 - Changing an existing setting's meaning bumps the schema and adds a migration (rename/convert in YAML).
 - Live keymap + settings edited from the app are stored on the keyboard; YAML keymap is only the default.
 - Exported YAML profiles use the matrix and layer fingerprint so LED coordinate edits leave them usable. Remap switches are keyed by the names from the connected device. Earlier CTRL exports with numeric masks import using the original group order.
-- The CTRL storage record appends remap name keys and a matrix and layer fingerprint to the USB snapshot. Remap keys use the low 16 bits of FNV-1a over the UTF-8 group name. The generator rejects collisions within the declared names and rename history. Preserve historical names when renaming. Each migration in `settings.migrations` uses its destination schema number and a `rename` map from `remaps.groups.old` to `remaps.groups.new`. The loader accepts the original v1 order, starts new groups at their YAML defaults and leaves newer schemas or incompatible matrices read-only. General conversions and named storage for other settings remain open.
+- The CTRL storage record includes remap name keys and a matrix and layer fingerprint. Remap keys use the low 16 bits of FNV-1a over the UTF-8 group name. The generator rejects collisions within the declared names and rename history. Preserve historical names when renaming. The R2 record packs switches and colour presence bits to fit 48 named settings and up to 32 remap groups in the existing 2,032-byte slot. Keep the HID snapshot and VIA wire layouts unchanged. Keymaps, per-key paint, text and macros retain their structured encoding.
+- Each entry in `settings.migrations` names its destination schema number. Apply `rename` first, including `remaps.groups.old` to `remaps.groups.new`. Then apply `convert` by destination name, using an explicit `map` or integer `multiply` and `divide` with truncation. Load original v1 and R1 records, initialize missing fields from YAML defaults and leave incompatible records and future schemas read-only.
 
 ### Lighting
 - Effects (mock: solid, breathing, cycle all, cycle left→right, cycle up↓down, rainbow chevron, spiral, raindrops, reactive, splash), speed and colour.
@@ -266,7 +267,6 @@ Recovery must also work after the app closes during an update. Before erasing, p
 
 ## 12. OPEN questions (decide, document, keep swappable)
 
-- Migration between native settings schemas.
 - VM technology and image for desktop builds; how the fallback emulator is bundled.
 - WASM component interface and runtime (future).
 - Wireless (BT / 2.4 GHz) support model for the AK820 Pro radio link.
