@@ -221,15 +221,19 @@ fn matrix(run: &Path, cold_all: bool) -> Result<()> {
 }
 
 fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
-    let built = root
-        .join("emulator/target/debug")
-        .join(format!("ctrl-emulator{}", env::consts::EXE_SUFFIX));
-    if !built.is_file() {
-        return Err("build ctrl-emulator first using emulator/README.md".into());
-    }
     if !qmk.is_file() {
         return Err(format!("missing v12 reference {}", qmk.display()).into());
     }
+    // A previous executable silently treats new scenario flags as the
+    // baseline trace. Refresh the snapshot input before every replay.
+    checked(
+        Command::new(env!("CARGO"))
+            .current_dir(root.join("emulator"))
+            .args(["build", "--locked", "--offline", "--target-dir", "target"]),
+    )?;
+    let built = root
+        .join("emulator/target/debug")
+        .join(format!("ctrl-emulator{}", env::consts::EXE_SUFFIX));
     // Keep an identical emulator for every scenario and leave Cargo's
     // executable unlocked for concurrent Windows builds.
     let cache = root.join("target/build-check");
@@ -354,6 +358,21 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
         flags.push(("CTRL_VIA_SAVE", "1"));
         play("via", name, false, &flags)?;
     }
+    play(
+        "both",
+        "repeated navigation",
+        true,
+        &[("CTRL_NAVIGATION", "1")],
+    )?;
+    play(
+        "both",
+        "navigation recovery",
+        true,
+        &[("CTRL_NAV_RECOVERY", "1")],
+    )?;
+    play("both", "held modifiers", true, &[("CTRL_HELD", "1")])?;
+    play("both", "text overlap", true, &[("CTRL_TEXT_OVERLAP", "1")])?;
+    play("both", "text release", true, &[("CTRL_TEXT_RELEASE", "1")])?;
     // Independent Unicorn processes share only read-only inputs. Bound the
     // worker count and keep each trace together, even on assertion failures.
     let workers = std::thread::available_parallelism()

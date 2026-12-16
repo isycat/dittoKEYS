@@ -8,6 +8,20 @@ use isycat::{
 };
 use keyboard_core::engine::{Engine, Event, Report};
 
+// Preserve the board's LED order when several switches close together.
+// Empty matrix positions must never trigger paint or reactive lighting.
+const KEY_LED: [u8; 88] = {
+    let mut map = [u8::MAX; 88];
+    let mut i = 0;
+    while i < isycat::LEDS.len() {
+        if let Some(key) = isycat::LEDS[i].key {
+            map[key] = i as u8;
+        }
+        i += 1;
+    }
+    map
+};
+
 #[inline(never)]
 fn restore(storage: &isycat::board::mcu::storage::Storage, live: &mut Config) -> bool {
     let mut bytes = [0; isycat::persistence::CAPACITY];
@@ -53,6 +67,7 @@ fn main() -> ! {
     let mut engine = Engine::new(config.settings);
     let mut queue = [Event::Hid(Report::default()); 64];
     let mut typing = isycat::typing::Typing::new(config.timing);
+    let mut text_base = Report::default();
     let mut player = keyboard_core::macros::Player::default();
     let mut resume = None;
     let mut game = config.game;
@@ -60,6 +75,7 @@ fn main() -> ! {
     let mut toggle_num = false;
     let (mut head, mut len) = (0usize, 0usize);
     let mut last = Report::default();
+    let mut boot_slots = [0; 8];
     let mut last_write = 0u32;
     let mut cycles = DWT::cycle_count();
     let mut now = 0u32;
@@ -87,6 +103,7 @@ fn main() -> ! {
             if !configured {
                 configured = true;
                 last = Report::default();
+                boot_slots = [0; 8];
                 use_nkro = config.nkro && !keyboard.boot_protocol();
             }
             if !online {
@@ -249,9 +266,17 @@ fn main() -> ! {
                 config.paint_mode = false;
             }
             if rows != previous {
-                for led in &isycat::LEDS[..87] {
-                    let k = led.key.unwrap();
-                    if (rows[k / 8] & !previous[k / 8]) & (1 << (k % 8)) != 0 {
+                let mut hit = None;
+                for (row, (&bits, &old)) in rows.iter().zip(&previous).enumerate() {
+                    let mut pressed = bits & !old;
+                    while pressed != 0 {
+                        let k = row * COLS + pressed.trailing_zeros() as usize;
+                        pressed &= pressed - 1;
+                        let index = KEY_LED[k];
+                        if index == u8::MAX {
+                            continue;
+                        }
+                        hit = hit.max(Some(index));
                         if online && config.paint_mode {
                             painted[k / 8] |= 1 << (k % 8);
                             config.paint_slots[k] = config.brush;
@@ -263,12 +288,15 @@ fn main() -> ! {
                             paint_at = now;
                             dirty = Some(now);
                         }
-                        hw.leds.hit = Some(isycat::lighting::Hit {
-                            at: now,
-                            x: led.x,
-                            y: led.y,
-                        })
                     }
+                }
+                if let Some(index) = hit {
+                    let led = &isycat::LEDS[usize::from(index)];
+                    hw.leds.hit = Some(isycat::lighting::Hit {
+                        at: now,
+                        x: led.x,
+                        y: led.y,
+                    });
                 }
                 previous = rows;
             }
@@ -276,13 +304,16 @@ fn main() -> ! {
                 *blocked &= *row;
                 *row &= !*blocked;
             }
-            let mods = engine.report().mods;
+            let mut mods = engine.report().mods;
             engine.scan_micros(&config.map, &rows, COLS, now, micros, |event| match event {
                 _ if !online => {}
                 event @ (Event::Hid(_)
                 | Event::Text(..)
                 | Event::TapDelay
                 | Event::Action(0x7700..=0x7707)) => {
+                    if let Event::Hid(report) = event {
+                        mods = report.mods;
+                    }
                     // When a burst exceeds capacity, retain the final key state.
                     if len == queue.len() && !matches!(event, Event::Hid(_)) {
                         return;
@@ -323,6 +354,7 @@ fn main() -> ! {
                 // BIOS and pre-boot hosts read only the boot keyboard interface.
                 if nkro.report(now, &[0; 29]) {
                     use_nkro = false;
+                    boot_slots = [0; 8];
                     last.keys.fill(0);
                     last.mods = 0;
                     if len == 0 && !typing.busy() {
@@ -343,7 +375,12 @@ fn main() -> ! {
                         bytes[1..].copy_from_slice(&r.keys);
                         nkro.report(now, &bytes)
                     } else {
-                        keyboard.report(now, &r.boot())
+                        let packet = r.boot_after(boot_slots);
+                        let sent = keyboard.report(now, &packet);
+                        if sent {
+                            boot_slots = packet;
+                        }
+                        sent
                     };
                     if sent {
                         last.mods = r.mods;
@@ -359,7 +396,13 @@ fn main() -> ! {
                     resume = None;
                 }
             } else if typing.busy() || len == 0 {
-                typing.poll(now, locks, engine.report(), &mut send);
+                // Later physical changes are already queued. Restoring the
+                // latest scan here would send them twice and out of order.
+                if !typing.busy() {
+                    // A delayed Num Lock restore starts its own transaction.
+                    text_base = engine.report();
+                }
+                typing.poll(now, locks, text_base, &mut send);
             }
             if !typing.busy() && resume.is_none() && len > 0 {
                 let done = match queue[head] {
@@ -381,7 +424,8 @@ fn main() -> ! {
                         };
                         if text.is_empty() {
                             true
-                        } else if send(Report::default()) {
+                        } else if send(Report { mods: 0, ..before }) {
+                            text_base = before;
                             typing.start_after_release(text);
                             true
                         } else {
