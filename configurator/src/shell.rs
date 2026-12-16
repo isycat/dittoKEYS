@@ -130,7 +130,7 @@ fn update(ui: Ui, wide: bool) {
         } else {
             fill(ACCENT)
         })
-        .accessibility_label("Update firmware")
+        .accessibility_label("Firmware tools")
         .content_alignment(Alignment::Center)
         .on_click(move || ui.with_mut(|s| s.navigate(Page::Update)))
         .child(move || {
@@ -140,15 +140,15 @@ fn update(ui: Ui, wide: bool) {
                     .shape(rounded(12.))
                     .style(fill(ACCENT_BG))
                     .content_alignment(Alignment::Center)
-                    .child(|| symbol(round::SYSTEM_UPDATE_ALT_SVG, ON_SECONDARY, 20.));
+                    .child(|| symbol(round::MEMORY_SVG, ON_SECONDARY, 20.));
                 return;
             }
             row()
                 .item_spacing(Dp(8.))
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .children(move || {
-                    symbol(round::SYSTEM_UPDATE_ALT_SVG, DARK, 22.);
-                    weighted("Update firmware", 15., DARK, 600);
+                    symbol(round::MEMORY_SVG, DARK, 22.);
+                    weighted("Firmware tools", 15., DARK, 600);
                 });
         });
 }

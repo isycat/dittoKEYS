@@ -205,7 +205,7 @@ mod desktop {
                     (Page::Device, "Device"),
                     (Page::Layout, "Hardware layout"),
                     (Page::Ide, "Firmware IDE"),
-                    (Page::Update, "Update firmware"),
+                    (Page::Update, "Firmware tools"),
                 ] {
                     menu_item()
                         .menu(menu)
