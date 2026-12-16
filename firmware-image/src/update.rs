@@ -2,6 +2,8 @@
 //! commands or boot simulation. Erasing vectors first and writing them last
 //! is a model, not an atomic switch or a guarantee of physical recovery.
 mod fingerprint;
+mod recovery;
+pub use recovery::MAX_RECORD_BYTES;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +45,8 @@ pub struct Progress {
 pub enum Error {
     Candidate,
     Recovery,
+    Record,
+    Device,
     Geometry,
     Probe,
     BackupMismatch(u32),
@@ -56,6 +60,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Candidate => "expected a dittoKEYS CTRL v1 application",
+            Self::Record => "missing, damaged or incompatible recovery record",
+            Self::Device => "missing or mismatched unique device identifier",
             Self::Recovery => {
                 "expected the known QMK v12 backup or a dittoKEYS CTRL v1 application"
             }
@@ -88,6 +94,7 @@ pub struct Simulator {
     original: Vec<u8>,
     flash: Vec<u8>,
     candidate: Vec<u8>,
+    sblk: u8,
     backup_len: usize,
     v12: bool,
     progress: Progress,
@@ -142,6 +149,7 @@ impl Simulator {
             original: flash.to_vec(),
             flash: flash.to_vec(),
             candidate: candidate.to_vec(),
+            sblk,
             backup_len: recovery.len(),
             v12,
             progress: Self::plan(span, candidate.len(), false),
