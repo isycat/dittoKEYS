@@ -22,6 +22,10 @@ pub(crate) fn motion_enabled() -> bool {
 }
 #[cfg(windows)]
 pub(crate) fn motion_enabled() -> bool {
+    #[cfg(test)]
+    if std::env::var_os("DITTOKEYS_TEST_REDUCED_MOTION").is_some() {
+        return false;
+    }
     #[link(name = "user32")]
     unsafe extern "system" {
         fn SystemParametersInfoW(action: u32, param: u32, value: *mut i32, flags: u32) -> i32;

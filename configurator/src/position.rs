@@ -54,15 +54,22 @@ fn bounds(r: &HeadlessRenderer, view: &str, width: u32) -> Vec<[f32; 4]> {
 #[test]
 #[ignore = "Requires a graphics adapter"]
 fn keyboard_position() {
+    check_position(1.);
+}
+
+fn check_position(scale_factor: f64) {
+    let pixels = |dp: f64| (dp * scale_factor) as u32;
     let mut r = super::entry()
         .into_headless(HeadlessConfig {
-            width: 1280,
-            height: 900,
+            width: pixels(1280.),
+            height: pixels(900.),
+            scale_factor,
             ..Default::default()
         })
         .unwrap();
     let mut differences = Vec::new();
-    for (width, height) in [(1280, 900), (660, 840)] {
+    for (w, h) in [(1280., 900.), (660., 840.)] {
+        let (width, height) = (pixels(w), pixels(h));
         r.resize(width, height);
         r.render_frames(4);
         assert!(
@@ -71,9 +78,38 @@ fn keyboard_position() {
                 .next()
                 .is_some()
         );
-        if width >= 900 {
+        if w >= 900. {
             assert_alignment(&r);
+        } else {
+            for label in [
+                "Keymap",
+                "Behaviours",
+                "Typing",
+                "Lighting",
+                "Game mode",
+                "Device",
+                "Firmware IDE",
+            ] {
+                let snapshot = r.inspect_components();
+                let b = snapshot
+                    .matching_label(label)
+                    .filter_map(|n| n.bounds())
+                    .min_by(|a, b| a.y.total_cmp(&b.y))
+                    .unwrap();
+                assert!(
+                    b.x >= 0. && b.x + b.width <= width as f32,
+                    "Clipped {label} at {width}px"
+                );
+            }
         }
+        compost_ui::headless::write_png_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../target/keyboard-{w}-{}.png", pixels(100.))),
+            width,
+            height,
+            &r.read_pixels().unwrap(),
+        )
+        .unwrap();
         let base = bounds(&r, "Base", width);
         assert_eq!(base.len(), 87);
         for (control, marker) in [
@@ -111,18 +147,21 @@ fn keyboard_position() {
                         .min_by(|a, b| a.y.total_cmp(&b.y))
                         .unwrap();
                     let rgba = r.read_pixels().unwrap();
-                    let i =
-                        ((b.y as usize + 8) * width as usize + (b.x + b.width / 2.) as usize) * 4;
+                    let i = ((b.y as usize + (8. * scale_factor) as usize) * width as usize
+                        + (b.x + b.width / 2.) as usize)
+                        * 4;
                     rgba[i..i + 3].to_vec()
                 };
                 let start = pixels(&r);
                 r.render_frames(36);
                 assert_eq!(bounds(&r, control, width), actual);
+                let end = pixels(&r);
                 if super::editor::motion_enabled() {
-                    let end = pixels(&r);
                     assert_ne!(start, end, "Layer selection snapped");
-                    assert!(end[0] < 80, "Base highlight did not settle: {end:?}");
+                } else {
+                    assert_eq!(start, end, "Reduced motion should apply immediately");
                 }
+                assert!(end[0] < 80, "Base highlight did not settle: {end:?}");
             }
             let mut changed = base
                 .iter()
@@ -167,14 +206,5 @@ fn assert_alignment(r: &HeadlessRenderer) {
 #[test]
 #[ignore = "Requires a graphics adapter"]
 fn rail_at_150_percent() {
-    let mut r = super::entry()
-        .into_headless(HeadlessConfig {
-            width: 1920,
-            height: 1350,
-            scale_factor: 1.5,
-            ..Default::default()
-        })
-        .unwrap();
-    r.render_frames(4);
-    assert_alignment(&r);
+    check_position(1.5);
 }
