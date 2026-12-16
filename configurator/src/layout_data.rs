@@ -88,7 +88,7 @@ fn id(node: &Yaml) -> Result<&str> {
         })
         .ok_or_else(|| "Expected a name of 1–80 bytes. Quote numeric IDs.".into())
 }
-fn parse(input: &str) -> Result<Yaml> {
+pub(super) fn parse(input: &str) -> Result<Yaml> {
     let doc = crate::descriptor::document(input)?;
     // yaml-rust overwrites duplicate mapping keys. Refuse a lossy import.
     fn count(doc: &Yaml) -> usize {
@@ -181,6 +181,18 @@ fn lighting(
     }
     Ok(())
 }
+pub(super) fn export(root: &Yaml) -> Result<String> {
+    let mut out = String::new();
+    YamlEmitter::new(&mut out)
+        .dump(root)
+        .map_err(|e| e.to_string())?;
+    out.push_str("\n...\n");
+    if parse(&out)? != *root {
+        return Err("YAML round trip changed the data. Export cancelled.".into());
+    }
+    Ok(out)
+}
+
 impl Plan {
     pub fn load(input: &str) -> Result<Self> {
         Self::load_with_board(input, None)
@@ -192,15 +204,7 @@ impl Plan {
         Self::validate(self.root.clone(), board)
     }
     pub fn export(&self) -> Result<String> {
-        let mut out = String::new();
-        YamlEmitter::new(&mut out)
-            .dump(&self.root)
-            .map_err(|e| e.to_string())?;
-        out.push_str("\n...\n");
-        if parse(&out)? != self.root {
-            return Err("YAML round trip changed the data. Export cancelled.".into());
-        }
-        Ok(out)
+        export(&self.root)
     }
     fn validate(root: Yaml, board: Option<Arc<Board>>) -> Result<Self> {
         if root["units"].as_str() != Some("key") && !root["units"].is_badvalue() {

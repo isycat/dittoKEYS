@@ -492,6 +492,9 @@ fn custom_keys(map: &Yaml, features: &Yaml, personal: &Yaml) -> Result<Vec<Custo
 }
 #[derive(Debug)]
 pub struct Device {
+    // Keep the declarative inputs available to the offline editor. Unknown
+    // custom groups can be edited locally without inventing HID commands.
+    pub sources: [String; 5],
     pub custom_keys: Vec<CustomKey>,
     pub behaviour: Behaviour,
     pub defaults: Defaults,
@@ -601,6 +604,7 @@ impl Device {
         }
         let usb = &board["usb"];
         Ok(Self {
+            sources: documents.clone(),
             custom_keys: custom_keys(&map, &features, &personal)?,
             behaviour: Behaviour::parse(&personal)?,
             defaults: Defaults::parse(&features, &personal, &board["leds"]),
