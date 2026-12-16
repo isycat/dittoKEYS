@@ -10,6 +10,7 @@ use core::ops::Range;
 
 pub mod drop_ctrl_v1;
 pub mod samba;
+pub mod uf2;
 pub mod update;
 
 #[derive(Debug, PartialEq, Eq)]
