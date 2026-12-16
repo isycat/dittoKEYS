@@ -7,11 +7,14 @@ use compost_components::{
 use compost_foundation::{alignment::Alignment as ContentAlignment, modifier::ClickableArgs};
 #[path = "layout_data.rs"]
 mod data;
+#[path = "source_editor.rs"]
+mod source;
 use data::{Board, Fields, LABELS, Plan};
 use std::sync::OnceLock;
 
 #[derive(Clone)]
 pub(super) struct Workspace {
+    project: source::Project,
     plan: Arc<Plan>,
     undo: Vec<Arc<Plan>>,
     redo: Vec<Arc<Plan>>,
@@ -36,6 +39,7 @@ fn template() -> Arc<Workspace> {
 impl Workspace {
     fn new(plan: Plan) -> Self {
         Self {
+            project: source::Project::default(),
             fields: plan.keys[0].fields.clone(),
             plan: Arc::new(plan),
             undo: Vec::new(),
@@ -152,6 +156,9 @@ fn current(ui: Ui) -> Arc<Workspace> {
 pub(super) fn load(ui: Ui, kind: Kind, name: &str, data: &[u8]) -> Result<String> {
     let input = std::str::from_utf8(data).map_err(|_| "Expected UTF-8 YAML.")?;
     let previous = current(ui);
+    if kind == Kind::Board && previous.project.open {
+        return source::load(ui, name, input);
+    }
     let next = if kind == Kind::Board {
         previous.plan.check(Some(Arc::new(Board::parse(input)?)))?
     } else {
@@ -191,10 +198,18 @@ fn export(ui: Ui) {
     });
 }
 pub fn history(ui: Ui, undo: bool) {
-    edit(ui, |s| s.history(undo))
+    if current(ui).project.open {
+        source::history(ui, undo)
+    } else {
+        edit(ui, |s| s.history(undo))
+    }
 }
 pub fn header(ui: Ui) {
     let w = current(ui);
+    if w.project.open {
+        source::header(ui);
+        return;
+    }
     let dirty = w.dirty();
     let (back, forward) = (!w.undo.is_empty(), !w.redo.is_empty());
     wrap(move || {
@@ -210,6 +225,7 @@ pub fn header(ui: Ui) {
             });
         }
         button("Export layout YAML", true, !dirty, move || export(ui));
+        button("Edit source files", false, !dirty, move || source::open(ui));
     });
 }
 fn preview(ui: Ui, width: f64) {
@@ -458,6 +474,10 @@ fn sources(ui: Ui, width: f64) {
     });
 }
 pub fn show(ui: Ui, width: f64) {
+    if current(ui).project.open {
+        source::show(ui, width);
+        return;
+    }
     preview(ui, width);
     if width > 860. {
         let w = (width - 14.) / 2.;
