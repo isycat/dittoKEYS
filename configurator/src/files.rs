@@ -5,6 +5,9 @@ use firmware_image::drop_ctrl_v1 as board;
 use std::sync::Arc;
 #[path = "layout.rs"]
 pub mod layout;
+#[cfg(any(windows, target_family = "wasm"))]
+#[path = "loader.rs"]
+mod loader;
 #[path = "simulation.rs"]
 mod simulation;
 
@@ -29,6 +32,8 @@ impl Kind {
 }
 #[derive(Clone, Default)]
 pub struct Files {
+    #[cfg(any(windows, target_family = "wasm"))]
+    loader: loader::Check,
     layout: Option<Arc<layout::Workspace>>,
     simulation: simulation::Simulation,
     build: Build,
@@ -50,6 +55,8 @@ struct Prepared {
 }
 impl Files {
     fn prepare(&mut self, config: Option<&Arc<Config>>, device: Option<&Device>) {
+        #[cfg(any(windows, target_family = "wasm"))]
+        self.loader.invalidate();
         self.simulation.bundle_changed();
         self.exported = None;
         self.defaults = config.map(|config| {
@@ -579,7 +586,13 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
             Kind::ViaLayout => ui.with_mut(|s| stage_via(s, &name, &data)),
             Kind::Firmware | Kind::Recovery => {
                 let (bytes, facts) = inspect(kind, data)?;
-                ui.with_mut(|s| s.files.simulation.load(kind, bytes));
+                ui.with_mut(|s| {
+                    #[cfg(any(windows, target_family = "wasm"))]
+                    if kind == Kind::Recovery {
+                        s.files.loader.invalidate();
+                    }
+                    s.files.simulation.load(kind, bytes)
+                });
                 Ok(format!("{name}\n{facts}"))
             }
             Kind::Profile => {
@@ -602,6 +615,10 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
     });
     ui.with_mut(|s| {
         if result.is_err() {
+            #[cfg(any(windows, target_family = "wasm"))]
+            if kind == Kind::Recovery {
+                s.files.loader.invalidate();
+            }
             s.files.simulation.clear(kind);
         }
         s.files.result[kind as usize] = Some(result)
@@ -1001,6 +1018,10 @@ pub fn firmware(ui: Ui, width: f64) {
         }
     });
     let expanded = remember(|| false);
+    #[cfg(any(windows, target_family = "wasm"))]
+    if !expanded.get() {
+        loader::panel(ui, width);
+    }
     card(width, PANEL, move || {
         heading("Firmware check", false);
         file_controls(ui, Kind::Firmware);

@@ -1,4 +1,4 @@
-//! Offline Drop SAM-BA transcript checker. No port, applet, jump, erase,
+//! Read-only Drop SAM-BA protocol checker. No port, applet, jump, erase,
 //! program or arbitrary-address interface. A transcript cannot prove that
 //! a physical keyboard can enter recovery, even when every check passes.
 //!
@@ -128,16 +128,23 @@ impl<'a> Probe<'a> {
         })
     }
 
+    /// Exact reply size for binary requests. Version is a short text response.
+    pub fn reply_len(&self) -> Option<usize> {
+        match self.step {
+            Step::Normal | Step::Status => Some(2),
+            Step::Version | Step::Done | Step::Failed(_) => None,
+            Step::Compare(offset) => Some(self.chunk(offset)),
+            _ => Some(4),
+        }
+    }
+
     /// Append a response fragment. Set end on the last fragment for this
     /// command. Any short, surplus, or unexpected reply ends the transcript.
     pub fn receive(&mut self, bytes: &[u8], end: bool) -> Result<(), Error> {
         let limit = match self.step {
-            Step::Normal | Step::Status => 2,
-            Step::Version => 127,
-            Step::Compare(offset) => self.chunk(offset),
             Step::Done => return self.fail(Error::Protocol),
             Step::Failed(e) => return Err(e),
-            _ => 4,
+            _ => self.reply_len().unwrap_or(127),
         };
         if bytes.len() > limit - self.reply.len() {
             return self.fail(Error::Protocol);
@@ -195,6 +202,8 @@ impl<'a> Probe<'a> {
                 let version = bytes
                     .strip_suffix(b"\n\r")
                     .or_else(|| bytes.strip_suffix(b"\r\n"))
+                    .or_else(|| bytes.strip_suffix(b"\r"))
+                    .or_else(|| bytes.strip_suffix(b"\n"))
                     .unwrap_or(bytes);
                 self.loader = Some(match version {
                     b"v2.18Jun 22 2018 17:28:08" => Loader::June2018,
