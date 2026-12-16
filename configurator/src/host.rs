@@ -1,6 +1,10 @@
 //! Desktop title bar. Compost owns the native frame, edge resize and shutdown.
 use super::*;
 
+#[cfg(not(target_family = "wasm"))]
+#[path = "keyboard_icon.rs"]
+mod keyboard_icon;
+
 pub fn configure(config: &mut CompostConfig) {
     config.window_title = "dittoKEYS".into();
     #[cfg(not(target_family = "wasm"))]
@@ -31,27 +35,7 @@ mod desktop {
     // A plain keyboard silhouette for the desktop task switcher.
     pub(super) fn keyboard_icon() -> Option<Icon> {
         const SIZE: u32 = 32;
-        let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
-        for y in 6..26 {
-            for x in 1..31 {
-                let corner = (x == 1 || x == 30) && (y == 6 || y == 25);
-                if corner {
-                    continue;
-                }
-                let border = !(3..29).contains(&x) || !(8..24).contains(&y);
-                let keys = (5..27).contains(&x)
-                    && (9..19).contains(&y)
-                    && (x - 5) % 4 < 2
-                    && (y - 9) % 4 < 2;
-                let space = (9..23).contains(&x) && (21..23).contains(&y);
-                let i = ((y * SIZE + x) * 4) as usize;
-                pixels[i..i + 4].copy_from_slice(if border || keys || space {
-                    &[188, 177, 241, 255]
-                } else {
-                    &[32, 33, 39, 255]
-                });
-            }
-        }
+        let pixels = super::keyboard_icon::rgba(SIZE);
         Icon::from_rgba(pixels, SIZE, SIZE).ok()
     }
 

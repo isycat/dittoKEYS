@@ -59,7 +59,14 @@ fn check_sources(staged: &Path) {
         );
     }
 }
+mod windows_icon;
+
 fn main() {
+    println!("cargo:rerun-if-changed=src/keyboard_icon.rs");
+    println!("cargo:rerun-if-changed=windows_icon.rs");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        windows_icon::embed();
+    }
     println!("cargo:rerun-if-env-changed=DITTOKEYS_BUNDLE");
     println!("cargo:rustc-check-cfg=cfg(bundled)");
     let Some(run) = env::var_os("DITTOKEYS_BUNDLE") else {
