@@ -1028,10 +1028,10 @@ mod tests {
                 column().children(move || {
                     stage(ui, 498.);
                     let count = ui.with(|s| {
-                        s.config
-                            .paint_slots
-                            .iter()
-                            .filter(|&&slot| slot == 1)
+                        KEYS.iter()
+                            .filter(|k| {
+                                matches!(k.id, "a" | "s") && s.config.paint_slots[k.index] == 1
+                            })
                             .count()
                     });
                     title(format!("Painted {count}"), 13., INK);

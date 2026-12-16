@@ -357,8 +357,17 @@ impl Defaults {
         };
         let light = &board["lighting"];
         let defaults = &light["defaults"];
+        let options = &personal["lighting"];
+        let overrides = &options["defaults"];
+        let setting = |id: &str| {
+            if overrides[id].is_badvalue() {
+                &defaults[id]
+            } else {
+                &overrides[id]
+            }
+        };
         let base = isycat::lighting::Light::default();
-        let effect = match defaults["effect"].as_str() {
+        let effect = match setting("effect").as_str() {
             Some("cycle_left_right") => 3,
             Some(name) => EFFECTS
                 .iter()
@@ -366,7 +375,6 @@ impl Defaults {
                 .map_or(base.effect, |i| i as u8),
             None => base.effect,
         };
-        let options = &personal["lighting"];
         let underglow = &options["underglow"];
         let choices = &underglow["setting"];
         let paint = &options["paint"];
@@ -406,9 +414,9 @@ impl Defaults {
             methods,
             timing,
             effect,
-            speed: byte(&defaults["speed"], base.speed),
+            speed: byte(setting("speed"), base.speed),
             fps: byte(&leds["fps"], isycat::board::LED_FPS).clamp(10, 100),
-            hsv: hsv(&defaults["color"], &defaults["brightness"], base.hsv),
+            hsv: hsv(setting("color"), setting("brightness"), base.hsv),
             under_name: title_or(&choices["label"], "Underglow"),
             under: under(&choices["default"]).unwrap_or(base.under),
             under_choices: choices["options"]
@@ -626,15 +634,42 @@ mod tests {
         std::array::from_fn(|i| isycat::descriptor(i as u8).unwrap().to_string())
     }
     #[test]
+    fn personal_lighting_matches_the_firmware() {
+        let d = Device::parse(&docs()).unwrap();
+        let config = isycat::Config::default();
+        assert_eq!(d.defaults.effect, 0);
+        assert_eq!(d.defaults.speed, 0);
+        assert_eq!(d.defaults.hsv, [251, 251, 0]);
+        assert_eq!(d.defaults.game_colour, [147, 221, 255]);
+        assert_eq!(d.defaults.effect, config.light.effect);
+        assert_eq!(d.defaults.speed, config.light.speed);
+        assert_eq!(d.defaults.hsv, config.light.hsv);
+        assert_eq!(Some(d.defaults.game_colour), config.light.game);
+        assert_eq!(config.paint_slots[key("esc").unwrap()], 1);
+    }
+    #[test]
+    fn unset_lighting_defaults_inherit_board_values() {
+        let board = document("lighting:\n  defaults: { effect: cycle_left_right, speed: 17, color: { h: 12, s: 34 }, brightness: 56 }\n...").unwrap();
+        let empty = document("{}\n...").unwrap();
+        let stock = Defaults::parse(&board, &empty, &empty);
+        assert_eq!(stock.effect, 3);
+        assert_eq!(stock.speed, 17);
+        assert_eq!(stock.hsv, [12, 34, 56]);
+
+        let personal = document("lighting:\n  defaults: { brightness: 0 }\n...").unwrap();
+        let partial = Defaults::parse(&board, &personal, &empty);
+        assert_eq!(partial.effect, 3);
+        assert_eq!(partial.speed, 17);
+        assert_eq!(partial.hsv, [12, 34, 0]);
+    }
+    #[test]
     fn defaults_come_from_both_feature_documents() {
         let mut docs = docs();
         docs[0] = docs[0].replace(&format!("fps: {}", isycat::board::LED_FPS), "fps: 55");
-        docs[3] = docs[3].replace("speed: 127", "speed: 17");
         docs[4] = docs[4]
             .replace("key_delay: 5ms", "key_delay: 12ms")
             .replace("170, s: 255", "42, s: 255");
         let d = Device::parse(&docs).unwrap();
-        assert_eq!(d.defaults.speed, 17);
         assert_eq!(d.defaults.fps, 55);
         assert_eq!(d.defaults.timing.key_ms, 12);
         assert_eq!(d.defaults.under_hsv, [42, 255, 128]);

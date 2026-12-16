@@ -23,8 +23,8 @@ pub const fn descriptor(section: u8) -> Option<&'static str> {
 mod tests {
     use super::*;
     #[test]
-    fn v12_defaults() {
-        // Word-wise FNV over 352 little-endian keycodes at offset 47524 in v12_emdash.
+    fn live_v12_via_keymap() {
+        // Word-wise FNV over 352 little-endian keycodes read from the live VIA matrix.
         let mut hash = 2166136261u32;
         for l in [0, 2, 3, 4] {
             for b in DEFAULT.keys[l] {
@@ -36,7 +36,9 @@ mod tests {
                 hash = (hash ^ u32::from(old)).wrapping_mul(16777619);
             }
         }
-        assert_eq!(hash, 558629470);
+        assert_eq!(hash, 3780272035);
+        assert_eq!(DEFAULT.keys[2][0].code, 1);
+        assert_eq!(DEFAULT.keys[2][37].code, 0x7e06);
     }
     #[test]
     fn layers() {

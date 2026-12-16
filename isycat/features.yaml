@@ -83,6 +83,7 @@ tap_hold:
 
 # --- Lighting: my choices on top of the board's zones and indicators -------
 lighting:
+  defaults: { effect: solid, brightness: 0, speed: 0, color: { h: 251, s: 251 } }
   underglow:
     setting:
       label: Underglow
@@ -92,9 +93,10 @@ lighting:
     colour:     { setting: { type: colour, default: { h: 170, s: 255 }, show_if: "underglow in [own_colour, own_colour_breathing]" } }
     brightness: { setting: { type: range, default: 128, show_if: "underglow not in [same_as_keys, off]" } }
   paint:                           # per-key colours on top of the effect
+    keys: { esc: 1 }             # one-based palette slots
     palette:
       size: 15                     # each colour has its own brightness; 0 = dark
-      defaults: [[0,255,255], [21,255,255], [43,255,255], [64,255,255], [85,255,255],
+      defaults: [[176,186,255], [21,255,255], [43,255,255], [64,255,255], [85,255,255],
                  [106,255,255], [128,255,255], [149,255,255], [170,255,255], [191,255,255],
                  [213,255,255], [234,255,255], [0,0,255], [28,96,255], [0,0,0]]
     on_keyboard: { timeout: 60s }  # pick a brush in the app, then press keys to paint them
@@ -102,7 +104,7 @@ lighting:
   indicators:
     scroll_lock:                   # mic mute state, set by the PC
       draw_over_zone_off: true
-      defaults: { enabled: true, colour: { h: 0, s: 255 } }   # on, red
+      defaults: { enabled: true, colour: { h: 0, s: 255 }, brightness: 255 }   # on, red
 
 # --- Custom behaviour in Rust (src/) ------------------------------------------
 # Declared here so the app and VIA know about them; implemented in src/game_mode.rs.
@@ -119,7 +121,7 @@ custom:
         f1_target:       { type: keycode, default: Alt+F23, label: F1 key outside game mode, show_if: f1_swap }
         bypass:          { type: toggle, default: false, label: Game mode turns off remaps and the AltGr layer }
         led:             { type: toggle, default: true, label: Light F1 in game mode }
-        led_colour:      { type: colour, default: { h: 85, s: 255 }, show_if: led }
+        led_colour:      { type: colour, default: { h: 147, s: 221 }, show_if: led }
         led_brightness:  { type: range, default: 255, show_if: led }
 
 # Added to the board's menus (Lighting, USB).
