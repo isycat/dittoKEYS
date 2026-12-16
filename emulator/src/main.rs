@@ -3,10 +3,12 @@ mod altgr;
 mod behavior;
 mod bench;
 mod elf;
+mod held;
 mod hid;
 mod led;
 mod lighting;
 mod matrix;
+mod navigation;
 mod peripherals;
 mod power;
 mod pwm;
@@ -14,6 +16,7 @@ mod remote;
 mod storage;
 mod suspend;
 mod symbols;
+mod text_overlap;
 mod transfer;
 mod usb;
 mod via_macro;
@@ -54,6 +57,11 @@ enum Scenario {
     Basic,
     Extended,
     Behavior,
+    Navigation,
+    Recovery,
+    Held,
+    TextOverlap,
+    TextRelease,
     Bench,
     Symbols,
     BootHold,
@@ -71,6 +79,11 @@ impl Scenario {
         for (flag, scenario) in [
             ("CTRL_EXTENDED", Self::Extended),
             ("CTRL_BEHAVIOR", Self::Behavior),
+            ("CTRL_NAVIGATION", Self::Navigation),
+            ("CTRL_NAV_RECOVERY", Self::Recovery),
+            ("CTRL_HELD", Self::Held),
+            ("CTRL_TEXT_OVERLAP", Self::TextOverlap),
+            ("CTRL_TEXT_RELEASE", Self::TextRelease),
             ("CTRL_BENCH", Self::Bench),
             ("CTRL_BOOT_HOLD", Self::BootHold),
             ("CTRL_SYMBOLS", Self::Symbols),
@@ -97,6 +110,10 @@ impl Scenario {
             Self::Basic => 345_000,
             Self::Extended => 1_020_000,
             Self::Behavior => behavior::END_US,
+            Self::Navigation => navigation::END_US,
+            Self::Recovery => navigation::RECOVERY_US,
+            Self::Held => held::END_US,
+            Self::TextOverlap | Self::TextRelease => text_overlap::END_US,
             Self::Bench => bench::END_US,
             Self::BootHold => 1_200_000,
             Self::Symbols => symbols::END_US,
@@ -112,6 +129,11 @@ impl Scenario {
     fn inputs(self) -> impl Iterator<Item = &'static (u32, u64, u64)> {
         let trace = match self {
             Self::Behavior => behavior::TRACE,
+            Self::Navigation => navigation::TRACE,
+            Self::Recovery => navigation::RECOVERY,
+            Self::Held => held::TRACE,
+            Self::TextOverlap => text_overlap::TRACE,
+            Self::TextRelease => text_overlap::RELEASE_TRACE,
             // Fn+Esc falls through. A short Fn+B must not arm a later reset.
             Self::BootHold => &[(45, 10, 1200), (0, 30, 60), (37, 90, 560), (37, 620, 1200)],
             Self::Symbols => symbols::TRACE,
@@ -262,6 +284,26 @@ fn main() {
                 eprintln!("report {i}: {:?} vs {:?}", first.get(i), second.get(i));
                 same = false;
             }
+        }
+        if Scenario::selected() == Scenario::TextRelease {
+            // The blocking v12 sender can observe the AltGr release after
+            // the next physical press. Keep every packet difference visible.
+            for (image, trace) in [(&path, &first), (&other, &second)] {
+                let mut held = false;
+                let mut edges = Vec::new();
+                for &(us, packet) in trace {
+                    if held != (packet[0] & 0x40 != 0) {
+                        held = !held;
+                        edges.push((us, if held { "down" } else { "up" }));
+                    }
+                }
+                println!("{image:?} RAlt transitions (µs) {edges:?}");
+            }
+            println!(
+                "AltGr release matched each image's expected reports. Keyboard packet streams differ: {}",
+                !same
+            );
+            return;
         }
         assert!(same, "HID traces differ");
         println!("{} identical keyboard reports", first.len());
@@ -561,6 +603,10 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
     match m.scenario {
         Scenario::Bench => return (m.reports.clone(), Some(bench::verify(m, &scans))),
         Scenario::Behavior => behavior::verify(m),
+        Scenario::Navigation => navigation::verify(m),
+        Scenario::Recovery => navigation::verify_recovery(m),
+        Scenario::Held => held::verify(m),
+        Scenario::TextOverlap | Scenario::TextRelease => text_overlap::verify(m),
         Scenario::BootHold => {
             assert_eq!(
                 m.reports.iter().map(|p| p.1).collect::<Vec<_>>(),

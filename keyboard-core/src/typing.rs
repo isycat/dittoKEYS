@@ -133,7 +133,7 @@ impl Typing {
         self.end_text = text.len();
         self.text[..text.len()].copy_from_slice(text.as_bytes());
     }
-    /// Call only after the empty HID report was accepted. Physical Ctrl can
+    /// Call only after the modifier-free report was accepted. Physical Ctrl can
     /// remain held while keystrokes are queued and the host sees no Ctrl.
     pub fn start_after_release(&mut self, text: &str) {
         self.start(text);
@@ -241,8 +241,16 @@ impl Typing {
     ) {
         let num = locks & 1 != 0;
         let elapsed = now.wrapping_sub(self.since);
+        let held = if self.host_clear && self.busy() {
+            Report {
+                mods: 0,
+                ..physical
+            }
+        } else {
+            Report::default()
+        };
         let mut key = |code| {
-            let mut r = Report::default();
+            let mut r = held;
             r.add(code);
             send(r)
         };

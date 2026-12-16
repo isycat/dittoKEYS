@@ -75,12 +75,32 @@ impl Report {
         }
     }
     pub fn boot(self) -> [u8; 8] {
+        self.boot_after([0; 8])
+    }
+
+    /// Keep surviving keys in their previous 6KRO slots, including when
+    /// the first key is released while the second one is still down.
+    pub fn boot_after(mut self, previous: [u8; 8]) -> [u8; 8] {
         let mut b = [0; 8];
         b[0] = self.mods;
+        for i in 2..8 {
+            let key = previous[i];
+            if (4..=0xdf).contains(&key) {
+                let byte = &mut self.keys[usize::from(key / 8)];
+                let bit = 1 << (key % 8);
+                if *byte & bit != 0 {
+                    b[i] = key;
+                    *byte &= !bit;
+                }
+            }
+        }
         let mut n = 2;
         for (i, &byte) in self.keys.iter().enumerate() {
             let mut bits = byte;
             while bits != 0 {
+                while n < 8 && b[n] != 0 {
+                    n += 1;
+                }
                 if n == 8 {
                     b[2..].fill(1);
                     return b;
@@ -118,6 +138,8 @@ pub struct Engine<const N: usize> {
     timed: bool,
     changed: [u32; N],
     hidden: u8,
+    navigation: Option<usize>,
+    weak: Option<usize>,
     pub settings: Settings,
     pub layer: usize,
     toggled: u32,
@@ -143,6 +165,8 @@ impl<const N: usize> Engine<N> {
             timed: false,
             changed: [0; N],
             hidden: 0,
+            navigation: None,
+            weak: None,
             settings,
             layer: 0,
             toggled: 0,
@@ -195,6 +219,10 @@ impl<const N: usize> Engine<N> {
         self.emit(saved, out)
     }
     fn refresh(&mut self, out: &mut impl FnMut(Event)) {
+        let report = self.snapshot();
+        self.emit(report, out);
+    }
+    fn snapshot(&mut self) -> Report {
         let mut report = Report::default();
         let mut remove = 0;
         let mut layers = self.toggled;
@@ -214,7 +242,13 @@ impl<const N: usize> Engine<N> {
         self.layer = 31 - layers.max(1).leading_zeros() as usize;
         self.hidden &= report.mods;
         report.mods &= !(remove | self.hidden);
-        self.emit(report, out);
+        report
+    }
+    fn restore_navigation(&mut self) {
+        self.hidden = 0;
+        if let Some(active) = self.navigation {
+            self.held[active].remove = 0;
+        }
     }
     pub fn tick(&mut self, now: u32, interrupt: bool, out: &mut impl FnMut(Event)) {
         if self
@@ -268,6 +302,12 @@ impl<const N: usize> Engine<N> {
         self.tick(now, down, out);
         if !down {
             let h = core::mem::take(&mut self.held[i]);
+            if self.navigation == Some(i) {
+                self.navigation = None;
+            }
+            if self.weak == Some(i) {
+                self.weak = None;
+            }
             if self.altgr_tap == Some(i) {
                 self.altgr_tap = None;
                 if self.settings.tap_ralt {
@@ -281,6 +321,12 @@ impl<const N: usize> Engine<N> {
             return;
         }
         self.altgr_tap = None;
+        if let Some(index) = self.weak.take() {
+            // QMK clears weak modifiers on the next press, in the same
+            // report as that key. Keep the underlying usage held.
+            self.held[index].code &= 0xff;
+            self.last = self.snapshot();
+        }
         let Some(mut action) = self.settings.resolve(map, self.layer, i) else {
             return;
         };
@@ -308,8 +354,21 @@ impl<const N: usize> Engine<N> {
         }
         if let Some((from, to)) = self.substitute
             && code == from
+            && to != 0
         {
-            code = to
+            // F1 is handled before the Right Alt fallback. Its synthetic
+            // Alt must neither latch AltGr nor qualify as physical Alt.
+            if (0x100..0x2000).contains(&to) && (4..0xe0).contains(&(to as u8)) {
+                self.weak = Some(i);
+            }
+            self.held[i] = Held {
+                code: to,
+                down: true,
+                since: now,
+                ..Held::default()
+            };
+            self.refresh(out);
+            return;
         }
         let mut h = Held {
             code,
@@ -318,7 +377,7 @@ impl<const N: usize> Engine<N> {
             down: true,
             remove: 0,
         };
-        let mods = self.last.mods;
+        let mut mods = self.last.mods;
         if (0xe0..=0xe7).contains(&code) && self.layer == 1 {
             h.mods &= !64;
         } else if action.mods & 64 != 0 {
@@ -331,6 +390,13 @@ impl<const N: usize> Engine<N> {
                     h.mods &= !64;
                 }
             }
+            if h.mods & 64 == 0 && (mods | self.hidden) & 64 == 0 {
+                self.refresh(out);
+                mods = self.last.mods;
+            }
+        }
+        if matches!(code, 0x5200..=0x527f) && code != 0x5221 {
+            self.restore_navigation();
         }
         if (0x7e10..=0x7e1f).contains(&code) {
             h.mods = 0;
@@ -370,30 +436,52 @@ impl<const N: usize> Engine<N> {
             if !matches!(code, 0x7e06 | 0x7e0a..=0x7e0d) {
                 out(Event::Action(code))
             }
-        } else if !self.bypass && code < 0x100 && action.mods == 0 {
-            let base = (mods | mods >> 4) & 15;
-            for rule in self.settings.rules {
-                if rule.key as u16 != code
-                    || self.settings.groups & (1 << rule.group) == 0
-                    || base & rule.need != rule.need
-                    || base & rule.forbid != 0
-                {
-                    continue;
-                }
+        } else if !(0xe0..=0xe7).contains(&code) {
+            // A suppressed modifier is still physically down. Match the next
+            // chord against that state, but mask Alt only when visible.
+            let held = mods | self.hidden;
+            let base = (held | held >> 4) & 15;
+            let rule = self.settings.rules.iter().find(|rule| {
+                !self.bypass
+                    && self.navigation.is_none()
+                    && h.mods == 0
+                    && rule.key as u16 == code
+                    && self.settings.groups & (1 << rule.group) != 0
+                    && base & rule.need == rule.need
+                    && base & rule.forbid == 0
+            });
+            if let Some(rule) = rule {
+                self.navigation = Some(i);
                 h.code = rule.send;
-                h.remove = rule.remove | (rule.remove << 4);
+                h.remove = held & (rule.remove | (rule.remove << 4));
+                let restore = self.hidden & !h.remove;
+                self.hidden &= h.remove;
                 if h.remove & mods & 0x44 != 0 {
-                    self.tap(self.settings.mask as u16, out)
+                    // v12 restores Ctrl in the F22 packet itself when
+                    // Ctrl+Left is followed by Ctrl+Alt+Right.
+                    let mut restored = self.last;
+                    restored.mods |= restore;
+                    let mut masked = restored;
+                    masked.add(self.settings.mask as u16);
+                    if masked != restored {
+                        out(Event::Hid(masked));
+                        out(Event::TapDelay);
+                        out(Event::Hid(restored));
+                        self.last = restored;
+                    }
                 }
                 if h.remove != 0 && self.settings.add_first {
                     let mut r = self.last;
-                    r.mods |= (rule.send >> 8) as u8;
+                    r.mods |= restore | (rule.send >> 8) as u8;
                     self.emit(r, out)
                 }
                 if self.settings.hide {
                     self.hidden |= mods & h.remove
                 }
-                break;
+            } else {
+                // v12 passes a second overlapping trigger through unchanged.
+                // Restore suppressed modifiers before that key goes down.
+                self.restore_navigation();
             }
         }
         self.timed |= h.down && matches!(h.code, 0x7e06 | 0x7e0a..=0x7e0d);

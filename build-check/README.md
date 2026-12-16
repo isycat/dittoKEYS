@@ -55,7 +55,7 @@ The table uses the zero-offset USB poll. At each of the four offsets the paired 
 
 Six more traces exercise [synthetic storage delays](../emulator/README.md#storage-stalls-and-recovery). During journal rollover with a 12 ms erase and 500 µs per page, the longest scan gap was 12,189 µs with native settings and 12,178 µs with VIA. Both recovered the previous binding after each incomplete page sequence. Outside rollover, native upload processing still produced a 7,566 µs gap. The warm typing numbers above exclude configuration saves.
 
-Build the [emulator](../emulator/README.md) first. Use `-- --emulate` to run the suite after a build, or replay an existing run. A local v12 reference is expected under the sibling `keyboard-firmware/isycat` directory. Override that path with `--reference`.
+Prepare the [emulator prerequisites](../emulator/README.md) first. Every replay builds the emulator offline before copying it so new scenarios cannot silently run an old baseline. Use `-- --emulate` to run the suite after a build, or replay an existing run. A local v12 reference is expected under the sibling `keyboard-firmware/isycat` directory. Override that path with `--reference`.
 
 ```powershell
 cargo run --offline --locked --manifest-path build-check/Cargo.toml -- --replay target/build-check/<run> --reference path/to/massdrop_ctrl_isycat_v12_emdash.bin

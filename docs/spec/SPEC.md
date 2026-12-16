@@ -97,7 +97,9 @@ The CTRL supports eight key sequences on VIA keycodes `0x7700` through `0x7707`.
 - Ship presets/packs: Swedish (å ä ö / Å Ä Ö), dashes and quotes (— – … “ ” ‘ ’), inverted punctuation (¿ ¡), plus more in the mock (German, Spanish, French, Danish/Norwegian, symbols).
 
 ### Remaps (key + modifier condition → other output)
-Rule fields: `on` key, `need` mods, `forbid` mods, `remove` mods, `send`. Grouped; each group toggled by a setting. Options: `alt_mask_key` (default F22, tapped before Alt is hidden so Windows never sees a lone Alt: no menu bar, access keys, or Alt+Shift layout switch), `hide_until_released` (removed mods stay hidden until physically released), `add_before_remove` (add Ctrl before removing Alt).
+Rules use `on`, `need`, `forbid`, `remove` and `send`. Each group has an enable switch. Match every press against the held modifiers, including any hidden from the host. With `hide_until_released` enabled, keep removed modifiers hidden across repeated matching presses. Restore them when another chord needs them or an ordinary key is pressed. A physical release clears the hidden state. An overlapping second trigger passes through with the physical modifiers restored.
+
+Tap `alt_mask_key` (F22 by default) once when hiding visible Alt so Windows does not activate the menu or switch input languages. With `add_before_remove`, add Ctrl before removing Alt. Preserve the active key's 6KRO slot when another key is released.
 
 ### Tap dance, tap/hold
 - Tap dance: list of actions by tap count; `fire_at_last` (fire immediately on the last defined count); configurable window (100–2550 ms, 10 ms step).
@@ -173,6 +175,10 @@ On 2026-12-16 the live CTRL reported VIA v12, four layers, 16 empty macro slots 
 ### Firmware parity and performance
 
 Treat the firmware actually running on the owner's keyboard as the baseline. Record the reference binary and distinguish compiled defaults from live settings. Compare HID output for identical timed matrix transitions, host LED replies and configuration traffic. Exercise both ARM images under emulation and document peripheral coverage and gaps.
+
+F1 replacement runs before AltGr fallback. Its synthetic Alt clears on the next key press while a physically held modifier remains active. Fn restores suppressed navigation modifiers as soon as the layer is entered. During text playback keep previously held non-modifier keys in their HID slots, restore the report from the start of playback, then deliver later physical changes in order. A delayed Num Lock restore uses the current key state.
+
+One timing difference is tracked separately. If Right Alt is released during an Alt code before S and D go down, the v12 sender blocks scanning and reports Right Alt briefly with those letters. The Rust scanner observes the earlier release. The emulator checks both exact sequences separately and reports the discrepancy.
 
 Beat the owner's QMK firmware on the same board. Measure scan time and input-to-report latency including tail latency, with lighting active and under configuration traffic. Keep debounce conditions and USB polling equivalent. Emulator instruction counts can guide optimization. Confirm timing on hardware before claiming a speedup.
 
