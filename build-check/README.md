@@ -37,6 +37,8 @@ The paired benchmark sweeps USB poll offsets of 0, 250, 500 and 750 µs. At each
 
 The three first-boot checks populate the in-memory image with a C binding on the physical A key. The host reads it through the selected protocol, changes it to B, and checks for B again after a simulated cold boot with the same application and retained storage. No test writes to hardware or modifies the input image.
 
+The current suite adds a 36th scenario. `CTRL_BOOT_HOLD` runs the Rust image against a simulated legacy loader version string. It checks that Fn+Esc sends Esc, releasing Fn+B after 470 ms cancels the hold, and a fresh 500 ms hold produces the reset cookie and system reset request. Execution stops at the request. The test does not run the physical bootloader.
+
 ### Measured CTRL run at 6a2b883
 
 All 35 scenarios passed with rustc 1.100.1. The reference was the owner's `massdrop_ctrl_isycat_v12_emdash.bin` (SHA-256 `114113b7976badf759cdf2b97841aa05dc3ff5cca75ca3179ff0ff7263cc78e3`). The 127,620-byte combined image had SHA-256 `13fc16efbb9348ef20586351dca897e496a66761b6c9d3e488a5ab953803b277`. The smallest observed gap from static RAM to the stack across Rust traces was 42,512 bytes. This is path coverage only.

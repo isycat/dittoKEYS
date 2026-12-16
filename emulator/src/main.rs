@@ -56,6 +56,7 @@ enum Scenario {
     Behavior,
     Bench,
     Symbols,
+    BootHold,
     Matrix,
     AltGr,
     Power,
@@ -71,6 +72,7 @@ impl Scenario {
             ("CTRL_EXTENDED", Self::Extended),
             ("CTRL_BEHAVIOR", Self::Behavior),
             ("CTRL_BENCH", Self::Bench),
+            ("CTRL_BOOT_HOLD", Self::BootHold),
             ("CTRL_SYMBOLS", Self::Symbols),
             ("CTRL_MATRIX", Self::Matrix),
             ("CTRL_ALTGR", Self::AltGr),
@@ -96,6 +98,7 @@ impl Scenario {
             Self::Extended => 1_020_000,
             Self::Behavior => behavior::END_US,
             Self::Bench => bench::END_US,
+            Self::BootHold => 1_200_000,
             Self::Symbols => symbols::END_US,
             Self::Matrix => matrix::END_US,
             Self::AltGr => altgr::END_US,
@@ -109,6 +112,8 @@ impl Scenario {
     fn inputs(self) -> impl Iterator<Item = &'static (u32, u64, u64)> {
         let trace = match self {
             Self::Behavior => behavior::TRACE,
+            // Fn+Esc falls through. A short Fn+B must not arm a later reset.
+            Self::BootHold => &[(45, 10, 1200), (0, 30, 60), (37, 90, 560), (37, 620, 1200)],
             Self::Symbols => symbols::TRACE,
             Self::Matrix => matrix::TRACE,
             Self::AltGr => altgr::TRACE,
@@ -302,6 +307,11 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
     cpu.mem_map(0, 0x40000, Permission::READ | Permission::EXEC)
         .unwrap();
     cpu.mem_write(0x4000, &image).unwrap();
+    if cpu.get_data().scenario == Scenario::BootHold {
+        assert!(elf, "CTRL_BOOT_HOLD expects the Rust ELF");
+        // Only the version string is modeled. Stop before executing any loader.
+        cpu.mem_write(0x21a0, b"v2.18Jun 22 2018 17:28:08").unwrap();
+    }
     cpu.mem_map(0x20000000, 128 * 1024, rw).unwrap();
     cpu.mem_map(0x00800000, 0x10000, Permission::READ).unwrap();
     for (base, len) in [
@@ -433,6 +443,15 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         0x40000000,
         0xffffffff,
         |cpu, kind, address, _, value| {
+            if cpu.get_data().scenario == Scenario::BootHold
+                && kind == MemType::WRITE
+                && address == 0xe000_ed0c
+                && value & 4 != 0
+            {
+                assert_eq!(value >> 16, 0x05fa);
+                let m = cpu.get_data_mut();
+                m.stop_at = m.count;
+            }
             peripherals::access(cpu, kind == MemType::WRITE, address, value as u32);
             true
         },
@@ -460,7 +479,12 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         }
         assert!(cpu.get_data().dma.due != 0, "unexpected stop at {pc:08x}");
         peripherals::complete_dma(&mut cpu, word(188));
-        if qmk && cpu.get_data().scenario == Scenario::Lighting {
+        if qmk
+            && matches!(
+                cpu.get_data().scenario,
+                Scenario::Lighting | Scenario::Bench
+            )
+        {
             lighting::qmk(&mut cpu);
         }
     }
@@ -494,7 +518,14 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         m.dma.pwm.iter().all(|n| *n > 1),
         "lighting workload incomplete"
     );
-    let mut scans: Vec<_> = m.scans.windows(2).map(|p| p[1] - p[0]).collect();
+    let mut scans: Vec<_> = m
+        .scans
+        .windows(2)
+        .filter(|p| {
+            m.scenario != Scenario::Bench || p[0] >= m.epoch + crate::lighting::SETUP_US * m.rate
+        })
+        .map(|p| p[1] - p[0])
+        .collect();
     assert!(!scans.is_empty(), "no complete scan");
     scans.sort_unstable();
     println!(
@@ -530,6 +561,25 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
     match m.scenario {
         Scenario::Bench => return (m.reports.clone(), Some(bench::verify(m, &scans))),
         Scenario::Behavior => behavior::verify(m),
+        Scenario::BootHold => {
+            assert_eq!(
+                m.reports.iter().map(|p| p.1).collect::<Vec<_>>(),
+                [[0, 0, 0x29, 0, 0, 0, 0, 0], [0; 8]]
+            );
+            let us = m.elapsed_us();
+            assert!(
+                (1_120_000..1_135_000).contains(&us),
+                "unexpected reset time {us} us"
+            );
+            assert_eq!(
+                cpu.mem_read_as_vec(0x2001_fffc, 4).unwrap(),
+                0x3b9aca00u32.to_le_bytes()
+            );
+            println!(
+                "Fn+Esc sent Esc, short Fn+B released, long Fn+B requested loader reset after {} us",
+                us - 620_000
+            );
+        }
         Scenario::Symbols => symbols::verify(m),
         Scenario::Matrix => matrix::verify(m),
         Scenario::AltGr => altgr::verify(m),

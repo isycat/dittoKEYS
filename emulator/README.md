@@ -76,7 +76,7 @@ $env:CTRL_HID = "1"
 & $emu $elf
 Remove-Item Env:CTRL_HID
 
-# 64 presses of A with 9 ms hold and 18,137 µs between presses
+# 64 presses of A with 9 ms hold and 18,137 µs between presses (requires VIA)
 $env:CTRL_BENCH = "1"
 & $emu $elf $qmk
 $env:CTRL_TRAFFIC = "1"
@@ -102,8 +102,10 @@ Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
 ```
 
 - The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
-- `CTRL_BEHAVIOR` checks the startup horizontal gradient on all 119 LEDs and the green F1 game indicator. The emulator reads the LED positions from the v12 binary to validate the board description. Each image starts its animation at a different time, so the test infers the phase from Esc and F2, checks the speed and compares every complete pair of PWM pages to the expected RGB values. Set `CTRL_TRACE=1` to print the timestamp, driver index and 192 PWM bytes per page.
-- `CTRL_LIGHTING` delivers 20 VIA reports through the Rust endpoint banks and the v12 raw HID receive callback. The v12 path checks the response buffer before USB transmission. It does not model USB acknowledgements. The test checks the default speed and strip brightness, all four zones, red Scroll Lock over Off, painting A without typing, paint visibility and the underglow modes. Set `CTRL_TRACE=1` for raw PWM bytes.
+- `CTRL_BEHAVIOR` checks all 119 LEDs against the personal dark profile with lavender Esc and blue F1 in game mode, or the factory horizontal gradient with green F1. The emulator reads the LED positions from the v12 binary to validate the board description. Set `CTRL_TRACE=1` to print the timestamp, driver index and 192 PWM bytes per page.
+- `CTRL_BENCH` and `CTRL_LIGHTING` use the first 100 ms for eight VIA setup packets to select the full-brightness horizontal gradient and clear paint. A brightness write of 255 on v12 yields a peak PWM value of 253. The v12 script therefore reads and verifies the factory brightness of 255 while Rust receives a write of 255. The benchmark excludes setup from scan and page counts. It infers phase from Esc and F2, checks speed and verifies all 119 RGB triplets in every complete measured frame.
+- `CTRL_LIGHTING` delivers 39 VIA reports through the Rust endpoint banks and the v12 raw HID receive callback. The v12 path checks the response buffer before USB transmission. It does not model USB acknowledgements. Tests cover all four zones, Scroll Lock over Off, painting A without typing, paint visibility and underglow modes. The final sequence sets the owner's solid effect at zero brightness, paints Esc and asserts exact RGB values for Esc, Scroll Lock and the F1 indicator after the host enables Num Lock.
+- `CTRL_SYMBOLS` checks the Swedish letter presets, their bracket, semicolon and quote aliases, both dashes, and Right Alt fallbacks. Together with `CTRL_EXTENDED` it covers all seven AltGr text bindings with and without Shift.
 - The behavior trace checks keyboard reports and 14 consumer usages. It decodes the v12 extra-key report ID 4 and the Rust dedicated consumer interface separately. The timestamps reflect firmware submission to each class.
 - The HID trace switches to NKRO with Fn+N, holds Shift and eight letter keys, and checks the bitmap through both the interrupt endpoint and GET_REPORT. It requests boot protocol while A is down and verifies that the NKRO report clears before A is sent on the boot interface. It then returns to report protocol and checks another press and release.
 - `CTRL_PORT_TWO` exchanges the ADC readings for CC1 and CC2. The test decodes the GPIO or SPI shift register, checks the port selection, hub reset, final power state and all 272 hub writes.
@@ -113,7 +115,7 @@ Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
 - Native and VIA settings tests require the corresponding firmware feature. The simulated flash layouts use zero or one reserved SmartEEPROM block per sector. The `see` layout maps an 8 KiB virtual window and guards the first 1 KiB. Writes are checked for destination, sequence and command. Delays default to zero. The reboot reuses only the resulting storage bytes.
 - The native replay compares the document directory, hashes, start and end chunks against the five YAML files in the emulator checkout. Build both artifacts from the same revision. It requests status during each staged upload, checks rejection of a stale settings digest, then resends against the original snapshot.
 - The VIA macro replay checks that guarded multi-packet writes stay hidden until committed, reads back both slots, then verifies Ctrl+C, a 17 ms delay and the text `Ab` from the physical A switch.
-- The Rust USB model exercises endpoint banks, enumeration, host lock output, raw HID and per-frame IN completion. The v12 path supplies the same polling delay via its class busy flag and updates the class lock bytes. Its USB stack itself is outside the comparison. The traffic run sends 644 raw HID requests to the Rust image. The firmware in v12 has no equivalent configurator traffic.
+- The Rust USB model exercises endpoint banks, enumeration, host lock output, raw HID and per-frame IN completion. The v12 path supplies the same polling delay via its class busy flag and updates the class lock bytes. Its USB stack itself is outside the comparison. The traffic run sends 644 raw HID requests to the Rust image after lighting setup. The firmware in v12 has no equivalent configurator traffic.
 
 ### Storage stalls and recovery
 

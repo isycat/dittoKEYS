@@ -72,14 +72,17 @@ impl Bus {
             [0xfeb7, 0xffff, 0xffff, 0xfbff],
             [0x7fff, 0x7fff, 0x7bff, 0x7fff],
         ];
+        // A profile may light only Esc, leaving the other driver completely dark.
+        // Require PWM pages on both and actual output somewhere on the board.
+        assert!(
+            self.chips.iter().any(|c| c.lit.iter().any(|&v| v != 0)),
+            "no active PWM data"
+        );
         for (i, c) in self.chips.iter().enumerate() {
             assert_eq!(c.rejected, 0, "locked LED page change");
             assert_eq!(c.mode, 1, "expected normal PWM mode");
             assert!((1..=165).contains(&c.peak), "invalid global current");
-            assert!(
-                c.pages > 1 && c.lit.iter().any(|&v| v != 0),
-                "no active PWM data"
-            );
+            assert!(c.pages > 1, "missing PWM data on chip {i}");
             for (row, &bytes) in c.enabled.as_chunks::<2>().0.iter().enumerate() {
                 assert_eq!(
                     u16::from_le_bytes(bytes),

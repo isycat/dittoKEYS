@@ -274,6 +274,7 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
     )?;
     play("both", "behavior", true, &[("CTRL_BEHAVIOR", "1")])?;
     play("both", "symbols", true, &[("CTRL_SYMBOLS", "1")])?;
+    play("both", "bootloader hold", false, &[("CTRL_BOOT_HOLD", "1")])?;
     play("both", "matrix", true, &[("CTRL_MATRIX", "1")])?;
     play("both", "AltGr", true, &[("CTRL_ALTGR", "1")])?;
     play("both", "power", true, &[("CTRL_POWER", "1")])?;

@@ -2,7 +2,7 @@
 //! matrix stimulus for both images, including the release half of each cycle.
 use crate::Machine;
 const COUNT: u64 = 64;
-const START: u64 = 10_000;
+const START: u64 = crate::lighting::SETUP_US + 10_000;
 const PERIOD: u64 = 18_137;
 const HOLD: u64 = 9_000;
 pub(super) const END_US: u64 = START + COUNT * PERIOD;
@@ -44,10 +44,12 @@ impl Metrics {
     }
 }
 pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
+    m.pwm.verify_benchmark();
     let frames = m.dma.measured;
+    let duration = END_US - crate::lighting::SETUP_US;
     println!(
-        "Post-warmup PWM pages {frames:?} in {END_US} µs ({:.1} frames/s averaged over the two drivers)",
-        (frames[0] + frames[1]) as f64 * 500_000.0 / END_US as f64
+        "Post-setup PWM pages {frames:?} in {duration} µs ({:.1} frames/s averaged over the two drivers)",
+        (frames[0] + frames[1]) as f64 * 500_000.0 / duration as f64
     );
     assert_eq!(
         m.reports.len() as u64,
