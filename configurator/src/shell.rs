@@ -282,20 +282,10 @@ pub(super) fn nav(ui: Ui, wide: bool) {
                 spacer().modifier(size(1., 8.));
             }
             let interaction = remember(InteractionState::new);
-            let button = if wide {
-                size(84., 54.)
-            } else {
-                motion::indicator(
-                    Modifier::new().height(Dp(44.)),
-                    selected,
-                    interaction,
-                    SECONDARY,
-                    BG,
-                    22.,
-                )
-            };
+            // Seven 84 dp destinations and six 4 dp gaps fit the 660 dp
+            // desktop minimum. Keep scrolling available for smaller browsers.
             surface()
-                .modifier(button)
+                .modifier(size(84., 54.))
                 .interaction_state(interaction)
                 .shape(rounded(22.))
                 .style(SurfaceStyle::default())
@@ -303,36 +293,25 @@ pub(super) fn nav(ui: Ui, wide: bool) {
                 .content_alignment(Alignment::Center)
                 .on_click(move || ui.with_mut(|s| s.navigate(page)))
                 .child(move || {
-                    if wide {
-                        column()
-                            .item_spacing(Dp(4.))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(move || {
-                                surface()
-                                    .modifier(motion::indicator(
-                                        size(56., 32.),
-                                        selected,
-                                        interaction,
-                                        SECONDARY,
-                                        BG,
-                                        16.,
-                                    ))
-                                    .shape(rounded(16.))
-                                    .style(SurfaceStyle::default())
-                                    .content_alignment(Alignment::Center)
-                                    .child(move || symbol(asset, ink, 22.));
-                                weighted(name, 12., if selected { INK } else { MUTED }, 600);
-                            });
-                    } else {
-                        row()
-                            .modifier(Modifier::new().padding_symmetric(Dp(14.), Dp(0.)))
-                            .item_spacing(Dp(8.))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(move || {
-                                symbol(asset, ink, 22.);
-                                weighted(name, 14., ink, 600);
-                            });
-                    }
+                    column()
+                        .item_spacing(Dp(4.))
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .children(move || {
+                            surface()
+                                .modifier(motion::indicator(
+                                    size(56., 32.),
+                                    selected,
+                                    interaction,
+                                    SECONDARY,
+                                    BG,
+                                    16.,
+                                ))
+                                .shape(rounded(16.))
+                                .style(SurfaceStyle::default())
+                                .content_alignment(Alignment::Center)
+                                .child(move || symbol(asset, ink, 22.));
+                            weighted(name, 12., if selected { INK } else { MUTED }, 600);
+                        });
                 });
         }
     };
@@ -349,9 +328,14 @@ pub(super) fn nav(ui: Ui, wide: bool) {
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(items);
     } else {
-        row()
-            .modifier(Modifier::new().fill_max_width().horizontal_scroll(scroll))
-            .item_spacing(Dp(4.))
-            .children(items);
+        boxed()
+            .modifier(Modifier::new().fill_max_width())
+            .alignment(Alignment::Center)
+            .children(move || {
+                row()
+                    .modifier(Modifier::new().horizontal_scroll(scroll))
+                    .item_spacing(Dp(4.))
+                    .children(items);
+            });
     }
 }
