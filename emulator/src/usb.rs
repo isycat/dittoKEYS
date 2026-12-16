@@ -52,11 +52,25 @@ pub(super) struct Host {
     reconnected: bool,
     pub(super) via: bool,
     pub(super) native: bool,
+    expected: Option<(bool, bool)>,
     prev_num: bool,
 }
 impl Host {
     pub(super) fn new(frame: u64, traffic: bool, scenario: Scenario) -> Self {
+        let expected = std::env::var_os("CTRL_EXPECT_PROTOCOL").map(|mode| {
+            assert!(
+                scenario == Scenario::Basic && std::env::var_os("CTRL_STORAGE").is_none(),
+                "CTRL_EXPECT_PROTOCOL requires a baseline replay"
+            );
+            match mode.to_str() {
+                Some("native") => (false, true),
+                Some("via") => (true, false),
+                Some("both") => (true, true),
+                _ => panic!("expected CTRL_EXPECT_PROTOCOL=native, via or both"),
+            }
+        });
         Self {
+            expected,
             frame,
             fsm: 2,
             hid: scenario == Scenario::Hid,
@@ -67,7 +81,11 @@ impl Host {
             } else {
                 0
             },
-            raw_limit: if scenario == Scenario::Lighting {
+            raw_limit: if let Some((via, native)) = expected {
+                // Add the app handshake, then try the disabled protocol's
+                // write command on single-protocol images.
+                5 + usize::from(!via || !native)
+            } else if scenario == Scenario::Lighting {
                 crate::lighting::COMMANDS.len()
             } else if traffic {
                 644 + crate::lighting::SETUP_PACKETS
@@ -135,6 +153,13 @@ impl Host {
         assert_eq!(self.raw_count, self.raw_limit, "missing raw HID replies");
         println!("{} raw HID replies", self.raw_count);
         assert!(self.via || self.native, "no recognized protocol");
+        if let Some(expected) = self.expected {
+            assert_eq!(
+                (self.via, self.native),
+                expected,
+                "wrong protocol flags (VIA, native)"
+            );
+        }
         println!(
             "USB device configured, VIA {}, native {}, {} lock updates",
             self.via, self.native, self.lock_writes
@@ -265,7 +290,11 @@ fn input(cpu: &mut Cpu, ep: usize) {
             h.raw_count += 1;
             return;
         }
-        match (h.raw_count - h.setup_packets) % 4 {
+        match if h.expected.is_some() {
+            h.raw_count
+        } else {
+            (h.raw_count - h.setup_packets) % 4
+        } {
             0 => {
                 h.via = bytes[0] == 1;
                 if h.via {
@@ -285,13 +314,26 @@ fn input(cpu: &mut Cpu, ep: usize) {
             2 => {
                 if h.via {
                     assert_eq!(&bytes[0..2], &[0x11, 5])
+                } else {
+                    assert_eq!(bytes[0], 0xff)
                 }
             }
             3 => {
                 if h.via {
                     assert_eq!(&bytes[..6], &[4, 0, 3, 1, 0, 4])
+                } else {
+                    assert_eq!(bytes[0], 0xff)
                 }
             }
+            4 if h.native => {
+                assert_eq!(bytes[0], 0xd0);
+                assert_eq!(&bytes[1..13], isycat::protocol::SIGNATURE);
+                assert_eq!(bytes[13], isycat::VERSION);
+                assert_eq!(bytes[18..20], (isycat::SIZE as u16).to_le_bytes());
+                assert_eq!(bytes[20..24], isycat::protocol::LAYOUT_ID.to_le_bytes());
+                assert_eq!(bytes[28] & 3, 3);
+            }
+            4 | 5 => assert_eq!(bytes[0], 0xff, "disabled protocol accepted a request"),
             _ => panic!("extra raw HID reply"),
         }
         h.raw_count += 1;
@@ -393,10 +435,18 @@ fn poll(cpu: &mut Cpu) {
             {
                 h.next_raw = timed + 1000;
                 let mut packet = [0; 32];
-                packet[..4].copy_from_slice(
-                    &[[1, 0, 0, 0], [0xd1, 0, 0, 0], [0x11, 0, 0, 0], [4, 0, 3, 1]]
-                        [(h.raw_sent - h.setup_packets) % 4],
-                );
+                match (h.expected, h.raw_sent) {
+                    (Some(_), 4) => packet[0] = 0xd0,
+                    (Some((false, true)), 5) => packet[..6].copy_from_slice(&[5, 0, 3, 1, 0, 5]),
+                    (Some((true, false)), 5) => {
+                        packet[..2].copy_from_slice(&[0xd2, 1]);
+                        packet[2..14].copy_from_slice(isycat::protocol::SIGNATURE);
+                    }
+                    _ => packet[..4].copy_from_slice(
+                        &[[1, 0, 0, 0], [0xd1, 0, 0, 0], [0x11, 0, 0, 0], [4, 0, 3, 1]]
+                            [(h.raw_sent - h.setup_packets) % 4],
+                    ),
+                }
                 h.raw_sent += 1;
                 let ep = h.raw_out as usize;
                 out(cpu, ep, &packet, false);
