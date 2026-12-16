@@ -163,3 +163,138 @@ fn faults_prevent_activation_even_after_last_verify_step() {
     assert!(!sim.protected_unchanged());
     assert_eq!(sim.recover(), Err(Error::Protected));
 }
+
+const UID: [u8; 16] = *b"offline-ctrl-001";
+
+#[test]
+fn cold_recovery_requires_pristine_save_and_exact_readback() {
+    assert_eq!(
+        setup().persist_recovery(UID, |_| Err(Error::Record)).err(),
+        Some(Error::Record)
+    );
+    assert_eq!(
+        setup()
+            .persist_recovery(UID, |bytes| Ok(bytes[1..].to_vec()))
+            .err(),
+        Some(Error::Record)
+    );
+    let mut sim = setup();
+    for invalid in [[0; 16], [0xff; 16]] {
+        assert_eq!(sim.recovery_record(invalid), Err(Error::Device));
+    }
+    sim.step().unwrap();
+    assert_eq!(sim.recovery_record(UID), Err(Error::State));
+}
+
+#[test]
+fn cold_recovery_rejects_bad_record_device_geometry_and_protected_changes() {
+    let sim = Simulator::new(&image(997, 0x33), &image(BLOCK * 2 + 71, 0x22), 2).unwrap();
+    let record = sim.recovery_record(UID).unwrap();
+    let restore = |bytes: &[u8]| Simulator::cold_recover(bytes, UID, 2, sim.flash()).err();
+    for i in [0, 7, 9, 25, 30, 39, 68, 99, record.len() - 1] {
+        let mut damaged = record.clone();
+        damaged[i] ^= 1;
+        assert_eq!(restore(&damaged), Some(Error::Record));
+    }
+    for n in [0, 1, 80, 127, 128, record.len() - 1] {
+        assert_eq!(restore(&record[..n]), Some(Error::Record));
+    }
+    assert_eq!(restore(&vec![0; MAX_RECORD_BYTES + 1]), Some(Error::Record));
+    assert_eq!(
+        Simulator::cold_recover(&record, [3; 16], 2, sim.flash()).err(),
+        Some(Error::Device)
+    );
+    assert_eq!(
+        Simulator::cold_recover(&record, UID, 1, sim.flash()).err(),
+        Some(Error::Geometry)
+    );
+    assert_eq!(
+        Simulator::cold_recover(&record, UID, 2, &sim.flash()[1..]).err(),
+        Some(Error::Geometry)
+    );
+    for index in [0, BASE - 1, BASE + BLOCK, BASE + 3 * BLOCK, SIZE - 1] {
+        let mut flash = sim.flash.clone();
+        flash[index] ^= 1;
+        assert_eq!(
+            Simulator::cold_recover(&record, UID, 2, &flash).err(),
+            Some(Error::Protected)
+        );
+    }
+    let mut damaged = sim.flash.clone();
+    damaged[BASE..BASE + BLOCK].fill(0);
+    let mut restore = Simulator::cold_recover(&record, UID, 2, &damaged).unwrap();
+    assert_eq!(restore.recovery_record(UID), Err(Error::State));
+    restore.run().unwrap();
+    assert_eq!(restore.flash(), sim.flash());
+}
+
+#[test]
+fn cold_recovery_from_each_interrupted_phase() {
+    let record = setup().recovery_record(UID).unwrap();
+    for phase in [Erase, Program, Verify, Activate] {
+        let mut sim = setup();
+        while sim.progress().phase != phase {
+            sim.step().unwrap();
+        }
+        sim.interrupt_after(if phase == Verify { 0 } else { 17 })
+            .unwrap();
+        let mut recovery = Simulator::cold_recover(&record, UID, 1, sim.flash()).unwrap();
+        drop(sim);
+        while recovery.progress().phase != phase {
+            recovery.step().unwrap();
+        }
+        recovery
+            .interrupt_after(if phase == Verify { 0 } else { 33 })
+            .unwrap();
+        let mut final_pass = Simulator::cold_recover(&record, UID, 1, recovery.flash()).unwrap();
+        drop(recovery);
+        assert!(final_pass.run().unwrap().recovering);
+        assert_eq!(final_pass.flash(), setup().flash());
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn cold_recovery_after_process_exit() {
+    extern crate std;
+    use std::{env, fs, io::Write, process};
+    const CHILD: &str = "DITTOKEYS_COLD_RECOVERY_TEST_PATH";
+    if let Some(dir) = env::var_os(CHILD) {
+        let dir = std::path::PathBuf::from(dir);
+        let mut sim = setup()
+            .persist_recovery(UID, |record| {
+                let path = dir.join("backup");
+                let mut file = fs::File::create_new(&path).unwrap();
+                file.write_all(record).unwrap();
+                file.sync_all().unwrap();
+                drop(file);
+                Ok(fs::read(path).unwrap())
+            })
+            .unwrap();
+        while sim.progress().phase != Activate {
+            sim.step().unwrap();
+        }
+        sim.interrupt_after(11).unwrap();
+        let mut file = fs::File::create_new(dir.join("flash")).unwrap();
+        file.write_all(sim.flash()).unwrap();
+        file.sync_all().unwrap();
+        return;
+    }
+    let dir = env::temp_dir().join(std::format!("ditto-recovery-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    let status = process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", "update::tests::cold_recovery_after_process_exit"])
+        .env(CHILD, &dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let record = fs::read(dir.join("backup")).unwrap();
+    let flash = fs::read(dir.join("flash")).unwrap();
+    fs::remove_file(dir.join("backup")).unwrap();
+    fs::remove_file(dir.join("flash")).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert_ne!(flash, setup().flash);
+    let mut sim = Simulator::cold_recover(&record, UID, 1, &flash).unwrap();
+    assert_eq!(sim.run().unwrap().phase, Complete);
+    assert_eq!(sim.flash(), setup().flash());
+}

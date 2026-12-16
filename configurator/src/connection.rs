@@ -3,6 +3,8 @@ use isycat::{
     protocol::{CHUNK, SIGNATURE, digest},
 };
 type Packet = [u8; 32];
+const RAW_USAGE_PAGE: u16 = 0xff60;
+const RAW_USAGE: u16 = 0x61;
 type Result<T> = std::result::Result<T, String>;
 type Snapshot = (Config, u8, u16);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -66,6 +68,11 @@ async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool
     let mut request = [0; 32];
     request[0] = command;
     let hello = link.exchange(request).await?;
+    if hello[0] == 0xff && command == 0xd0 {
+        return Err(
+            "The keyboard rejected the dittoKEYS handshake. Use VIA for VIA-only firmware, or connect a keyboard with native HID enabled.".into()
+        );
+    }
     if hello[0] != command
         || &hello[1..13] != SIGNATURE
         || hello[13] != VERSION
@@ -73,8 +80,7 @@ async fn status(link: &mut impl Transport, command: u8) -> Result<(u8, u16, bool
         || hello[20..24] != isycat::protocol::LAYOUT_ID.to_le_bytes()
     {
         return Err(
-            "This keyboard does not speak the expected dittoKEYS protocol. No changes were sent."
-                .into(),
+            "The keyboard's dittoKEYS protocol or layout does not match this configurator.".into(),
         );
     }
     Ok((
@@ -290,6 +296,11 @@ pub fn start(
     apply: Option<Config>,
     complete: impl FnOnce(Result<Read>) + Send + 'static,
 ) {
+    // The user has already answered the unsent-edits prompt. Do not
+    // leave Connect disabled when a chooser or read fails.
+    if ui.with(|e| e.request_read) {
+        ui.with_mut(|e| e.request_read = false);
+    }
     let first: Request = (apply.map(Box::new), Box::new(complete));
     let link = ui.with(|e| e.link.clone());
     if let Some(link) = link {
@@ -309,15 +320,27 @@ pub fn start(
         Err(error) => first.1(Err(error)),
     });
     #[cfg(target_family = "wasm")]
-    wasm_bindgen_futures::spawn_local(async move {
-        match web::open().await {
-            Ok(mut device) => {
-                serve(ui, &mut device, first).await;
-                device.close().await;
+    {
+        // Invoke the chooser in the Connect click, before yielding to the
+        // executor. Opening and reading can wait for the user's permission.
+        let selection = match web::request() {
+            Ok(selection) => selection,
+            Err(error) => return first.1(Err(error)),
+        };
+        ui.with_mut(|e| {
+            e.status = "Choose your Drop CTRL in the browser and select Connect.".into()
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            match web::open(selection).await {
+                Ok(mut device) => {
+                    ui.with_mut(|e| e.status = "Reading keyboard…".into());
+                    serve(ui, &mut device, first).await;
+                    device.close().await;
+                }
+                Err(error) => first.1(Err(error)),
             }
-            Err(error) => first.1(Err(error)),
-        }
-    });
+        });
+    }
 }
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
@@ -328,8 +351,8 @@ mod desktop {
         let mut matches = api.device_list().filter(|d| {
             d.vendor_id() == isycat::board::VID
                 && d.product_id() == isycat::board::PID
-                && d.usage_page() == 0xff60
-                && d.usage() == 0x61
+                && d.usage_page() == RAW_USAGE_PAGE
+                && d.usage() == RAW_USAGE
         });
         let info = matches
             .next()
@@ -431,6 +454,22 @@ mod tests {
         link.corrupt = true;
         assert!(pollster::block_on(documents(&mut link)).is_err());
     }
+    #[test]
+    fn via_only_interface_stops_at_native_handshake() {
+        struct ViaOnly;
+        impl Transport for ViaOnly {
+            async fn exchange(&mut self, mut p: Packet) -> Result<Packet> {
+                assert_eq!(p[0], 0xd0, "attempted a transfer on VIA-only firmware");
+                p[0] = 0xff;
+                Ok(p)
+            }
+        }
+        let err = pollster::block_on(documents(&mut ViaOnly)).unwrap_err();
+        assert!(err.contains("VIA-only"));
+        let result = pollster::block_on(transfer(&mut ViaOnly, Some(Config::default()), Some(1)));
+        assert!(result.unwrap_err().contains("VIA-only"));
+    }
+
     #[test]
     fn refuses_writes_to_other_layouts() {
         struct Mismatch;
