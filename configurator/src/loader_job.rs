@@ -9,6 +9,8 @@ use firmware_image::update::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Install,
+    Fallback,
+    Backup,
     Restore,
 }
 
@@ -33,13 +35,34 @@ pub(super) struct Job {
     port: String,
     approved: Option<Approval>,
     candidate: Vec<u8>,
-    recovery: Option<Arc<[u8]>>,
     protocol: Protocol,
     image_protocol: Option<Protocol>,
 }
 
-#[cfg(windows)]
+use super::ram::{Ram, Wire};
 use firmware_image::update::Error;
+#[cfg(windows)]
+impl Wire for Serial {
+    async fn send(&mut self, data: &[u8]) -> std::result::Result<(), Error> {
+        if self.0.write(data).map_err(|_| Error::Transport)? != data.len() {
+            return Err(Error::Transport);
+        }
+        Ok(())
+    }
+    async fn pause(&mut self, ms: u32) -> std::result::Result<(), Error> {
+        std::thread::sleep(Duration::from_millis(ms.into()));
+        Ok(())
+    }
+}
+#[cfg(target_family = "wasm")]
+impl Wire for web::Port {
+    async fn send(&mut self, data: &[u8]) -> std::result::Result<(), Error> {
+        self.send_bytes(data).await.map_err(|_| Error::Transport)
+    }
+    async fn pause(&mut self, ms: u32) -> std::result::Result<(), Error> {
+        self.pause_ms(ms).await.map_err(|_| Error::Transport)
+    }
+}
 #[cfg(windows)]
 struct Serial(std::fs::File, Instant);
 #[cfg(windows)]
@@ -87,7 +110,13 @@ fn status(ui: Ui, message: String) {
     ui.with_mut(|s| s.files.loader.status = Some(Ok(message)));
 }
 
-pub(super) async fn execute(link: &mut impl Link, job: Job) -> Result<String> {
+pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
+    let mut ram = if job.approved.is_some() && job.mode != Mode::Backup {
+        Ram::confirmed(wire)
+    } else {
+        Ram::new(wire)
+    };
+    let link = &mut ram;
     let id = device::identify(link).await.map_err(|e| e.to_string())?;
     if job
         .approved
@@ -100,10 +129,16 @@ pub(super) async fn execute(link: &mut impl Link, job: Job) -> Result<String> {
     status(ui, "Checking application and protected flash…".into());
     let mut prepared = None;
     let record: Arc<[u8]> = match job.mode {
-        Mode::Install => {
-            let plan = match job.recovery.as_deref() {
-                Some(backup) => device::prepare(link, id, &job.candidate, backup).await,
-                None => device::prepare_auto(link, id, &job.candidate).await,
+        Mode::Backup => {
+            let bytes = device::backup(link, id).await.map_err(|e| e.to_string())?;
+            ui.with_mut(|s| s.files.loader.export = Some(Arc::from(bytes)));
+            return Ok("Firmware read and verified.".into());
+        }
+        Mode::Install | Mode::Fallback => {
+            let plan = if job.mode == Mode::Fallback {
+                device::prepare_fallback(link, id, &job.candidate).await
+            } else {
+                device::prepare_auto(link, id, &job.candidate).await
             }
             .map_err(|e| e.to_string())?;
             let record = Arc::from(plan.record());
@@ -171,7 +206,8 @@ pub(super) async fn execute(link: &mut impl Link, job: Job) -> Result<String> {
     ui.with_mut(|s| {
         s.files.loader.verified = Some(match job.mode {
             Mode::Install => Verified::Installed(job.image_protocol),
-            Mode::Restore => Verified::Restored,
+            Mode::Restore | Mode::Fallback => Verified::Restored,
+            Mode::Backup => unreachable!(),
         })
     });
     // Massdrop mdloader CMD_LOAD_APP. A successful send only requests a
@@ -179,7 +215,7 @@ pub(super) async fn execute(link: &mut impl Link, job: Job) -> Result<String> {
     if link.exchange("X#", &mut []).await.is_err() {
         return Ok("Flash verified. Restart could not be confirmed. Check USB enumeration.".into());
     }
-    Ok(if job.mode == Mode::Restore {
+    Ok(if matches!(job.mode, Mode::Restore | Mode::Fallback) {
         "Recovery verified. Restart requested. Check the restored keyboard."
     } else if job.image_protocol.is_none() {
         "Flash verified. Restart requested. Check the keyboard in its companion app."
@@ -207,13 +243,10 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
         } else {
             None
         };
-        let candidate = if mode == Mode::Install {
-            if matches!(f.result[Kind::Recovery as usize], Some(Err(_))) {
-                return None;
-            }
-            f.flash_image().ok()?.to_vec()
-        } else {
-            Vec::new()
+        let candidate = match mode {
+            Mode::Install => f.flash_image().ok()?.to_vec(),
+            Mode::Fallback => f.simulation.backup.as_deref()?.to_vec(),
+            Mode::Restore | Mode::Backup => Vec::new(),
         };
         f.loader.invalidate();
         f.loader.running = true;
@@ -226,13 +259,18 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
             approved,
             candidate,
             generation: f.loader.generation,
-            recovery: f.simulation.backup.clone(),
             protocol: f.protocol,
             image_protocol: f.flash_protocol(),
         })
     });
     let Some(job) = job else { return };
     let finish = move |result: Result<String>| {
+        // The serial session is closed before showing a save dialog.
+        let export = ui.with_mut(|s| s.files.loader.export.take());
+        let result = match (result, export) {
+            (Ok(_), Some(bytes)) => platform::save(ui, "Drop-CTRL-v1-backup.bin", &bytes),
+            (r, _) => r,
+        };
         ui.with_mut(|s| {
             let loader = &mut s.files.loader;
             if result.is_err() {
@@ -273,6 +311,12 @@ pub(super) fn review(ui: Ui, port: String, restore: bool) {
         false,
     )
 }
+pub(super) fn fallback(ui: Ui, port: String) {
+    start(ui, Mode::Fallback, port, false)
+}
+pub(super) fn export(ui: Ui, port: String) {
+    start(ui, Mode::Backup, port, false)
+}
 
 pub(super) fn controls(ui: Ui, state: &Check) {
     if ui.with(|s| s.connected || s.busy) {
@@ -289,6 +333,12 @@ pub(super) fn controls(ui: Ui, state: &Check) {
         let name = a.port.clone();
         let label = if mode == Mode::Restore {
             "Restore saved application".into()
+        } else if mode == Mode::Fallback {
+            format!(
+                "Install fallback · {}",
+                ui.with(|s| s.files.selected_name(Kind::Recovery))
+                    .unwrap_or_default()
+            )
         } else {
             ui.with(|s| {
                 if let Some(name) = s.files.selected_name(Kind::Firmware) {
@@ -314,13 +364,9 @@ pub(super) fn controls(ui: Ui, state: &Check) {
             ),
             MUTED,
         );
-        if mode == Mode::Install {
-            let source = ui
-                .with(|s| s.files.selected_name(Kind::Recovery))
-                .unwrap_or_else(|| "Automatic copy from this keyboard".into());
-            note(format!("Backup · {source}"), MUTED);
+        if mode != Mode::Restore {
             note(
-                "Restore supports QMK v12 and dittoKEYS. Keep your original .bin.",
+                "The current firmware will be backed up before flashing.",
                 MUTED,
             );
         }

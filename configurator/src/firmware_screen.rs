@@ -83,38 +83,64 @@ fn check(w: u32, h: u32, scale: u32) {
         &r.read_pixels().unwrap(),
     )
     .unwrap();
-    let heading = visible(&r, "Update firmware", width, height);
-    let new = visible(&r, "New firmware", width, height);
-    visible(&r, "Waiting for update mode", width, height);
-    for label in ["Find bootloader", "Search again", "Review flash"] {
+    check_state(&r, width, height, false);
+    click(&mut r, "Advanced options", width, height);
+    write_png_file(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../target/firmware-screen-advanced-{suffix}{scale}.png"
+        )),
+        width,
+        height,
+        &r.read_pixels().unwrap(),
+    )
+    .unwrap();
+    check_state(&r, width, height, true);
+    click(&mut r, "Hide advanced options", width, height);
+    check_state(&r, width, height, false);
+}
+
+fn check_state(r: &HeadlessRenderer, width: u32, height: u32, advanced: bool) {
+    let heading = visible(r, "Update firmware", width, height);
+    let new = visible(r, "New firmware", width, height);
+    let fallback = visible(r, "Fallback", width, height);
+    let waiting = visible(r, "Waiting for update mode", width, height);
+    let tree = r.inspect_components();
+    for label in [
+        "Find bootloader",
+        "Search again",
+        "Review flash",
+        "Use included firmware",
+        "Use automatic backup",
+        "Use automatic fallback",
+    ] {
         assert!(
-            r.inspect_components()
-                .matching_label(label)
-                .next()
-                .is_none()
+            tree.matching_label(label).next().is_none(),
+            "Unexpected {label}"
         );
     }
-    if cfg!(feature = "loader-test") {
-        assert!(
-            r.inspect_components()
-                .matching_label("Choose backup .bin")
-                .next()
-                .is_none()
+    for label in ["Recovery", "Export firmware", "Offline simulation"] {
+        assert_eq!(
+            tree.matching_label(label).next().is_some(),
+            advanced,
+            "Unexpected {label} state at {width}×{height}, advanced={advanced}"
         );
     }
     assert!(
-        heading.y + heading.height <= new.y,
-        "Update firmware must sit above New firmware"
+        heading.y + heading.height <= new.y
+            && new.y + new.height <= fallback.y
+            && fallback.y + fallback.height <= waiting.y,
+        "Update heading, new firmware, fallback and device status must remain in order"
     );
     let actions = [
         "Choose new firmware .bin",
+        "Choose fallback .bin",
         if cfg!(feature = "loader-test") {
             "Flash firmware"
         } else {
             "Check keyboard"
         },
     ]
-    .map(|label| visible(&r, label, width, height));
+    .map(|label| visible(r, label, width, height));
     let right = actions.each_ref().map(|b| b.x + b.width);
     let min = right.into_iter().fold(f32::INFINITY, f32::min);
     let max = right.into_iter().fold(f32::NEG_INFINITY, f32::max);
@@ -123,31 +149,7 @@ fn check(w: u32, h: u32, scale: u32) {
         "Misaligned action edges {right:?} at {width}×{height}"
     );
     assert_eq!(actions[0].height, actions[1].height);
-    let simulation = |r: &HeadlessRenderer| {
-        r.inspect_components()
-            .matching_label("Offline simulation")
-            .next()
-            .is_some()
-    };
-    assert!(!simulation(&r));
-    click(&mut r, "Advanced options", width, height);
-    let backup = visible(&r, "Choose backup .bin", width, height);
-    assert_eq!(backup.height, actions[0].height);
-    assert!((backup.x + backup.width - right[0]).abs() <= 2.);
-    assert!(simulation(&r), "Advanced options did not expand");
-    let hide = if r
-        .inspect_components()
-        .matching_label("Hide advanced options")
-        .next()
-        .is_some()
-    {
-        "Hide advanced options"
-    } else {
-        "Advanced options"
-    };
-    click(&mut r, hide, width, height);
-    assert!(!simulation(&r), "Advanced options did not collapse");
-    visible(&r, "Advanced options", width, height);
+    assert_eq!(actions[0].height, actions[2].height);
 }
 
 #[test]

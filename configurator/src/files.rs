@@ -699,18 +699,151 @@ mod platform {
         path::PathBuf,
     };
     #[cfg(not(windows))]
-    fn path(ui: Ui, kind: Kind, _filename: Option<&str>) -> Result<PathBuf> {
+    fn path(ui: Ui, kind: Kind, _filename: Option<&str>) -> Result<Option<PathBuf>> {
         let path =
             ui.with(|s| PathBuf::from(s.files.paths[kind as usize].trim().trim_matches('"')));
         if !path.is_absolute() {
             return Err("Enter the full path to a file.".into());
         }
-        Ok(path)
+        Ok(Some(path))
     }
     #[cfg(windows)]
-    fn path(_: Ui, kind: Kind, filename: Option<&str>) -> Result<PathBuf> {
+    mod firmware_picker {
+        use super::*;
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        use windows::{
+            Win32::{
+                Foundation::ERROR_CANCELLED,
+                System::Com::*,
+                UI::Shell::{Common::COMDLG_FILTERSPEC, *},
+            },
+            core::{GUID, HRESULT, PCWSTR, w},
+        };
+
+        struct Picker {
+            id: GUID,
+            title: PCWSTR,
+            filter: PCWSTR,
+            all_files: bool,
+        }
+
+        // Stable shell identities isolate Windows' last visited folder for
+        // each picker. No path, file handle or filename in app preferences.
+        fn picker(kind: Kind) -> Option<Picker> {
+            match kind {
+                Kind::Firmware => Some(Picker {
+                    id: GUID::from_u128(0xa652eb94_4ca8_46cf_9b6c_2749283e8779),
+                    title: w!("New firmware"),
+                    filter: w!("*.bin;*.elf"),
+                    all_files: true,
+                }),
+                Kind::Recovery => Some(Picker {
+                    id: GUID::from_u128(0xdcd4d324_adf2_4ae4_8728_c2b75e1e4d73),
+                    title: w!("Fallback"),
+                    filter: w!("*.bin"),
+                    all_files: false,
+                }),
+                _ => None,
+            }
+        }
+
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                // SAFETY: constructed only after successful STA initialization.
+                unsafe { CoUninitialize() };
+            }
+        }
+
+        fn accepted(result: windows::core::Result<()>) -> windows::core::Result<bool> {
+            match result {
+                Ok(()) => Ok(true),
+                Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(false),
+                Err(e) => Err(e),
+            }
+        }
+
+        fn choose(picker: Picker) -> windows::core::Result<Option<PathBuf>> {
+            // SAFETY: this synchronous dialog runs in a dedicated file-action
+            // worker. All COM objects drop before the apartment, string inputs
+            // are static and the shell-allocated result is copied then freed.
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+                let _apartment = Apartment;
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                dialog.SetClientGuid(&picker.id)?;
+                dialog.SetTitle(picker.title)?;
+                dialog.SetOptions(
+                    dialog.GetOptions()?
+                        | FOS_DONTADDTORECENT
+                        | FOS_FORCEFILESYSTEM
+                        | FOS_FILEMUSTEXIST
+                        | FOS_PATHMUSTEXIST
+                        | FOS_NOCHANGEDIR,
+                )?;
+                let filters = [
+                    COMDLG_FILTERSPEC {
+                        pszName: picker.title,
+                        pszSpec: picker.filter,
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files"),
+                        pszSpec: w!("*.*"),
+                    },
+                ];
+                dialog.SetFileTypes(&filters[..if picker.all_files { 2 } else { 1 }])?;
+                if !accepted(dialog.Show(None))? {
+                    return Ok(None);
+                }
+                let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let path = OsString::from_wide(name.as_wide());
+                CoTaskMemFree(Some(name.0.cast()));
+                Ok(Some(PathBuf::from(path)))
+            }
+        }
+
+        pub(super) fn open(kind: Kind) -> Option<Result<Option<PathBuf>>> {
+            picker(kind).map(|p| {
+                choose(p).map_err(|e| format!("Windows dialog failed ({:#010X}).", e.code().0))
+            })
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn separate_folder_history_for_firmware_and_fallback() {
+                assert_ne!(
+                    picker(Kind::Firmware).unwrap().id,
+                    picker(Kind::Recovery).unwrap().id
+                );
+                assert!(picker(Kind::Profile).is_none());
+            }
+            #[test]
+            fn cancellation_is_distinct_from_picker_failure() {
+                use windows::core::Error;
+                assert!(accepted(Ok(())).unwrap());
+                assert!(
+                    !accepted(Err(Error::from_hresult(HRESULT::from_win32(
+                        ERROR_CANCELLED.0
+                    ))))
+                    .unwrap()
+                );
+                assert!(accepted(Err(Error::from_hresult(HRESULT::from_win32(5)))).is_err());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn path(_: Ui, kind: Kind, filename: Option<&str>) -> Result<Option<PathBuf>> {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt};
         use windows_sys::Win32::UI::Controls::Dialogs::*;
+        if filename.is_none()
+            && let Some(result) = firmware_picker::open(kind)
+        {
+            return result;
+        }
         let mut path = vec![0u16; 32768];
         let save = filename.is_some();
         let extension = filename
@@ -727,7 +860,7 @@ mod platform {
             (Kind::ViaLayout, _) => {
                 "VIA layout (*.layout.json)\0*.layout.json\0JSON files (*.json)\0*.json\0\0"
             }
-            (Kind::Recovery, _) => "Recovery application (*.bin)\0*.bin\0\0",
+            (Kind::Recovery, _) => "Fallback (*.bin)\0*.bin\0\0",
             (_, Some("json")) => "VIA definition (*.json)\0*.json\0\0",
             (_, Some("bin")) => "Firmware (*.bin)\0*.bin\0\0",
             _ => "Firmware (*.bin, *.elf)\0*.bin;*.elf\0All files\0*.*\0\0",
@@ -770,20 +903,23 @@ mod platform {
         if chosen == 0 {
             // SAFETY: no preconditions, reads this thread's most recent common-dialog error.
             let code = unsafe { CommDlgExtendedError() };
-            return Err(if code == 0 {
-                "No file selected.".into()
+            return if code == 0 {
+                Ok(None)
             } else {
-                format!("Windows dialog failed (0x{code:X}).")
-            });
+                Err(format!("Windows dialog failed (0x{code:X})."))
+            };
         }
         let len = path
             .iter()
             .position(|&v| v == 0)
             .ok_or("Path is too long.")?;
-        Ok(PathBuf::from(OsString::from_wide(&path[..len])))
+        Ok(Some(PathBuf::from(OsString::from_wide(&path[..len]))))
     }
     pub fn open(ui: Ui, kind: Kind) {
-        let data = path(ui, kind, None).and_then(|path| {
+        let Some(selection) = path(ui, kind, None).transpose() else {
+            return;
+        };
+        let data = selection.and_then(|path| {
             let file = File::open(&path).map_err(|e| e.to_string())?;
             if !file.metadata().is_ok_and(|m| m.is_file()) {
                 return Err("Select a regular file.".into());
@@ -814,7 +950,8 @@ mod platform {
                 Kind::Firmware
             },
             Some(filename),
-        )?;
+        )?
+        .ok_or("No file selected.")?;
         if path
             .extension()
             .is_none_or(|s| !s.eq_ignore_ascii_case(ext))
@@ -832,8 +969,9 @@ mod platform {
 #[cfg(target_family = "wasm")]
 mod platform {
     use super::*;
+    use js_sys::{Array, Function, Object, Promise, Reflect};
     use std::{cell::RefCell, rc::Rc};
-    use wasm_bindgen::{JsCast, closure::Closure};
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
     use wasm_bindgen_futures::{JsFuture, spawn_local};
     use web_sys::{Blob, HtmlAnchorElement, HtmlInputElement, Url};
     fn create<T: JsCast>(tag: &str) -> Result<T> {
@@ -843,7 +981,95 @@ mod platform {
             .and_then(|e| e.dyn_into().ok())
             .ok_or_else(|| "File access is unavailable in this browser.".into())
     }
+    // Let the browser retain the directory per ID. Never persist a file
+    // handle or request permission to read the directory itself.
+    fn picker(kind: Kind) -> std::result::Result<Option<Promise>, JsValue> {
+        let (id, description, extensions) = match kind {
+            Kind::Firmware => (
+                "dittokeys-firmware",
+                "New firmware",
+                Array::of2(&".bin".into(), &".elf".into()),
+            ),
+            Kind::Recovery => ("dittokeys-fallback", "Fallback", Array::of1(&".bin".into())),
+            _ => return Ok(None),
+        };
+        let window = js_sys::global();
+        let show = Reflect::get(&window, &"showOpenFilePicker".into())?;
+        if show.is_undefined() {
+            return Ok(None);
+        }
+        let accept = Object::new();
+        Reflect::set(&accept, &"application/octet-stream".into(), &extensions)?;
+        let filter = Object::new();
+        Reflect::set(&filter, &"description".into(), &description.into())?;
+        Reflect::set(&filter, &"accept".into(), &accept)?;
+        let options = Object::new();
+        Reflect::set(&options, &"id".into(), &id.into())?;
+        Reflect::set(&options, &"types".into(), &Array::of1(&filter))?;
+        let request = show.dyn_into::<Function>()?.call1(&window, &options)?;
+        Ok(Some(request.dyn_into()?))
+    }
+
+    async fn selected(request: Promise) -> Result<Option<web_sys::File>> {
+        let handles = match JsFuture::from(request).await {
+            Ok(value) => value,
+            Err(error) => {
+                let name = Reflect::get(&error, &"name".into())
+                    .ok()
+                    .and_then(|v| v.as_string());
+                if name.as_deref() == Some("AbortError") {
+                    return Ok(None);
+                }
+                return Err("The browser could not open the file picker.".into());
+            }
+        };
+        let error = "Unable to open the selected file.";
+        let handle = handles.dyn_into::<Array>().map_err(|_| error)?.get(0);
+        let request = Reflect::get(&handle, &"getFile".into())
+            .and_then(|f| f.dyn_into::<Function>())
+            .and_then(|f| f.call0(&handle))
+            .and_then(|v| v.dyn_into::<Promise>())
+            .map_err(|_| error)?;
+        JsFuture::from(request)
+            .await
+            .and_then(|v| v.dyn_into::<web_sys::File>())
+            .map(Some)
+            .map_err(|_| error.into())
+    }
+
+    async fn read(ui: Ui, kind: Kind, file: web_sys::File) {
+        if file.size() > kind.limit() as f64 {
+            return stage(ui, kind, Err("File is too large.".into()));
+        }
+        let bytes = JsFuture::from(file.array_buffer())
+            .await
+            .map(|b| (file.name(), js_sys::Uint8Array::new(&b).to_vec()))
+            .map_err(|_| "Unable to read the selected file.".into());
+        stage(ui, kind, bytes);
+    }
+
     pub fn open(ui: Ui, kind: Kind) {
+        // Start synchronously during user activation. Only use the ordinary
+        // input when the API is absent, never retry a failed or cancelled pick.
+        match picker(kind) {
+            Ok(Some(request)) => {
+                return spawn_local(async move {
+                    match selected(request).await {
+                        Ok(Some(file)) => read(ui, kind, file).await,
+                        Ok(None) => {}
+                        Err(error) => stage(ui, kind, Err(error)),
+                    }
+                });
+            }
+            Err(_) => {
+                return stage(
+                    ui,
+                    kind,
+                    Err("The browser could not open the file picker.".into()),
+                );
+            }
+            Ok(None) => {}
+        }
         let input: HtmlInputElement = match create("input") {
             Ok(input) => input,
             Err(e) => return stage(ui, kind, Err(e)),
@@ -878,14 +1104,7 @@ mod platform {
             let Some(file) = input.files().and_then(|list| list.item(0)) else {
                 return;
             };
-            if file.size() > kind.limit() as f64 {
-                return stage(ui, kind, Err("File is too large.".into()));
-            }
-            let bytes = JsFuture::from(file.array_buffer())
-                .await
-                .map(|b| (file.name(), js_sys::Uint8Array::new(&b).to_vec()))
-                .map_err(|_| "Unable to read the selected file.".into());
-            stage(ui, kind, bytes);
+            read(ui, kind, file).await;
         });
     }
     pub fn save(_: Ui, filename: &str, data: &[u8]) -> Result<String> {
@@ -1091,8 +1310,8 @@ fn firmware_content(ui: Ui, width: f64) {
             return;
         }
     }
+    weighted("Export firmware", 18., INK, 500);
     card(width, PANEL, move || {
-        weighted("Export firmware", 17., INK, 600);
         let protocol = ui.with(|s| s.files.protocol);
         select_protocol(ui, protocol, width < 500.);
         let Some((_, definition)) = protocol.image() else {
@@ -1129,12 +1348,33 @@ fn firmware_content(ui: Ui, width: f64) {
             }
         }
     });
+    #[cfg(not(any(windows, target_family = "wasm")))]
+    card(width, PANEL, move || file_controls(ui, Kind::Firmware));
+    weighted("Tools", 18., INK, 500);
     card(width, PANEL, move || {
-        weighted("Firmware check", 17., INK, 600);
-        file_controls(ui, Kind::Firmware);
-        chip("Offline simulation", expanded.get(), move || {
-            expanded.set(!expanded.get())
-        });
+        row()
+            .modifier(Modifier::new().fill_max_width())
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .item_spacing(Dp(16.))
+            .children(move || {
+                column()
+                    .modifier(Modifier::new().weight(1.))
+                    .item_spacing(Dp(4.))
+                    .children(|| {
+                        weighted("Offline simulation", 16., INK, 500);
+                        note("Test an update without changing the keyboard.", MUTED);
+                    });
+                button(
+                    if expanded.get() {
+                        "Hide simulation"
+                    } else {
+                        "Open simulation"
+                    },
+                    false,
+                    true,
+                    move || expanded.set(!expanded.get()),
+                );
+            });
     });
     if expanded.get() {
         simulation::panel(ui, width);

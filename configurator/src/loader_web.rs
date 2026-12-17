@@ -84,13 +84,40 @@ async fn finish(target: &JsValue, action: &str) -> Result<()> {
     Ok(())
 }
 
-struct Port {
+pub(super) struct Port {
     reader: JsValue,
     writer: JsValue,
     pending: Option<JsValue>,
 }
 
 impl Port {
+    #[cfg(feature = "loader-test")]
+    #[allow(dead_code)]
+    pub(super) async fn send_bytes(&mut self, data: &[u8]) -> Result<()> {
+        let bytes = Uint8Array::from(data);
+        let operation = call(&self.writer, "write", &Array::of1(&bytes))?;
+        timed(&operation, 1000)
+            .await?
+            .ok_or("Firmware transfer timed out.")?;
+        Ok(())
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[allow(dead_code)]
+    pub(super) async fn pause_ms(&mut self, ms: u32) -> Result<()> {
+        let timer = Promise::new(&mut |resolve, reject| {
+            if let Err(e) = call(
+                &js_sys::global(),
+                "setTimeout",
+                &Array::of2(&resolve, &ms.into()),
+            ) {
+                let _ = reject.call1(&JsValue::UNDEFINED, &e.into());
+            }
+        });
+        JsFuture::from(timer).await.map_err(error)?;
+        Ok(())
+    }
+
     async fn transfer(
         &mut self,
         command: &str,
