@@ -54,6 +54,13 @@ struct Prepared {
     bytes: Result<Arc<[u8]>>,
 }
 impl Files {
+    pub(crate) fn loader_running(&self) -> bool {
+        #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
+        return self.loader.running();
+        #[cfg(not(all(feature = "loader-test", any(windows, target_family = "wasm"))))]
+        false
+    }
+
     fn prepare(&mut self, config: Option<&Arc<Config>>, device: Option<&Device>) {
         #[cfg(any(windows, target_family = "wasm"))]
         self.loader.invalidate();
@@ -950,9 +957,15 @@ pub fn profile(ui: Ui, width: f64) {
 }
 
 pub fn firmware(ui: Ui, width: f64) {
+    #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
+    if ui.with(|s| s.files.loader_running()) {
+        loader::panel(ui, width);
+        return;
+    }
     sync_bundle(ui);
     card(width, PANEL, move || {
         heading("Firmware export", true);
+        #[cfg(not(feature = "loader-test"))]
         note(
             "This app can save a firmware file. It cannot flash the keyboard yet.",
             MUTED,

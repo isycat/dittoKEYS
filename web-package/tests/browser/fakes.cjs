@@ -9,6 +9,7 @@ let mode, opened, closed, reports, listener;
 const serial = {
     async requestPort(options) {
         assert.deepEqual(options, {filters: [usb]});
+        assert(!opened, 'A job must use a single port session');
         let reader;
         return {
             getInfo() { return mode === 'wrong' ? {} : usb; },
@@ -19,8 +20,10 @@ const serial = {
                 this.writable = new WritableStream({
                     write(data) {
                         reports++;
+                        if (mode === 'reject') throw new DOMException('Disconnected', 'NetworkError');
                         if (mode === 'pending_write') return stalled();
                         if (mode === 'no_reply') return;
+                        if (mode === 'disconnect' && reports === 2) return reader.close();
                         const bytes = fixture.reply(new TextDecoder().decode(data), mode);
                         for (let i = 0; i < bytes.length; i += 3) reader.enqueue(bytes.slice(i, i + 3));
                     }
@@ -95,4 +98,4 @@ globalThis.verify = (expected, count) => {
 
 // An unresolved Promise alone does not keep Node alive. Detect hangs explicitly.
 const watchdog = setTimeout(() => { throw Error('Transport test stalled'); }, 30000);
-fixture.exercise().finally(() => clearTimeout(watchdog));
+fixture.exercise().then(() => require('./backup.cjs')(fixture)).finally(() => clearTimeout(watchdog));

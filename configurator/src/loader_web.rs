@@ -1,5 +1,5 @@
-//! A single user-selected Web Serial session. Only the read-only Probe
-//! generates outgoing bytes. The browser never grants us an arbitrary path.
+//! A single user-selected Web Serial session. The normal build only issues
+//! read-only Probe requests. The optional updater reuses the same stream locks.
 use super::{Result, reason};
 use firmware_image::{
     Image,
@@ -85,39 +85,47 @@ async fn finish(target: &JsValue, action: &str) -> Result<()> {
     Ok(())
 }
 
-async fn compare(mut probe: Probe<'_>, reader: &JsValue, writer: &JsValue) -> Result<Preview> {
-    let deadline = Date::now() + 60_000.;
-    let remaining = || {
-        let ms = (deadline - Date::now()).min(1000.) as i32;
-        if ms <= 0 {
-            Err("Bootloader check timed out.".to_owned())
-        } else {
-            Ok(ms)
-        }
-    };
-    let mut pending = None;
-    let mut buf = [0u8; 500];
-    while let Some(command) = probe.request() {
+struct Port {
+    reader: JsValue,
+    writer: JsValue,
+    pending: Option<JsValue>,
+}
+
+impl Port {
+    async fn transfer(
+        &mut self,
+        command: &str,
+        buf: &mut [u8],
+        version: bool,
+        deadline: f64,
+    ) -> Result<usize> {
+        let remaining = || {
+            let ms = (deadline - Date::now()).min(1000.) as i32;
+            if ms <= 0 {
+                Err("Bootloader exchange timed out.".to_owned())
+            } else {
+                Ok(ms)
+            }
+        };
         let ms = remaining()?;
         let bytes = Uint8Array::from(command.as_bytes());
-        let write = call(writer, "write", &Array::of1(&bytes))?;
+        let write = call(&self.writer, "write", &Array::of1(&bytes))?;
         timed(&write, ms)
             .await?
             .ok_or("Bootloader request timed out.")?;
-        let expected = probe.reply_len();
-        let limit = expected.unwrap_or(127);
+        let limit = buf.len();
         let mut used = 0;
         while used < limit {
             let ms = remaining()?;
-            let read = match pending.take() {
+            let read = match self.pending.take() {
                 Some(read) => read,
-                None => call(reader, "read", &Array::new())?,
+                None => call(&self.reader, "read", &Array::new())?,
             };
             let Some(reply) = timed(&read, ms).await? else {
                 // Some loaders omit the version line terminator. The read
                 // remains outstanding, so reuse it for the next command.
-                if expected.is_none() && used > 0 {
-                    pending = Some(read);
+                if version && used > 0 {
+                    self.pending = Some(read);
                     break;
                 }
                 return Err("Bootloader reply timed out.".into());
@@ -134,12 +142,49 @@ async fn compare(mut probe: Probe<'_>, reader: &JsValue, writer: &JsValue) -> Re
             }
             chunk.copy_to(&mut buf[used..used + n]);
             used += n;
-            if expected.is_none()
-                && (buf[..used].ends_with(b"\n\r") || buf[..used].ends_with(b"\r\n"))
-            {
+            if version && (buf[..used].ends_with(b"\n\r") || buf[..used].ends_with(b"\r\n")) {
                 break;
             }
         }
+        Ok(used)
+    }
+}
+
+#[cfg(feature = "loader-test")]
+impl firmware_image::update::device::Link for Port {
+    async fn exchange(
+        &mut self,
+        command: &str,
+        reply: &mut [u8],
+    ) -> std::result::Result<(), firmware_image::update::Error> {
+        // A zero-length buffer deliberately skips reading. The deadline is
+        // per command so a stream of tiny fragments cannot extend it forever.
+        self.transfer(command, reply, false, Date::now() + 2000.)
+            .await
+            .map(|_| ())
+            .map_err(|_| firmware_image::update::Error::Transport)
+    }
+
+    async fn version(&mut self) -> std::result::Result<Vec<u8>, firmware_image::update::Error> {
+        let mut bytes = vec![0; 127];
+        let n = self
+            .transfer("V#", &mut bytes, true, Date::now() + 3000.)
+            .await
+            .map_err(|_| firmware_image::update::Error::Transport)?;
+        bytes.truncate(n);
+        Ok(bytes)
+    }
+}
+
+async fn compare(mut probe: Probe<'_>, link: &mut Port) -> Result<Preview> {
+    let deadline = Date::now() + 60_000.;
+    let mut buf = [0u8; 500];
+    while let Some(command) = probe.request() {
+        let expected = probe.reply_len();
+        let limit = expected.unwrap_or(127);
+        let used = link
+            .transfer(&command, &mut buf[..limit], expected.is_none(), deadline)
+            .await?;
         probe.receive(&buf[..used], true).map_err(reason)?;
     }
     probe
@@ -147,30 +192,34 @@ async fn compare(mut probe: Probe<'_>, reader: &JsValue, writer: &JsValue) -> Re
         .ok_or_else(|| "Bootloader check incomplete.".into())
 }
 
-async fn session(port: &JsValue, probe: Probe<'_>) -> Result<Preview> {
+async fn session<T>(port: &JsValue, action: impl AsyncFnOnce(&mut Port) -> Result<T>) -> Result<T> {
     let reader = call(&get(port, "readable")?, "getReader", &Array::new())?;
-    let result: Result<Preview> = async {
+    let result: Result<T> = async {
         let writer = call(&get(port, "writable")?, "getWriter", &Array::new())?;
-        let checked = compare(probe, &reader, &writer).await;
+        let mut link = Port {
+            reader: reader.clone(),
+            writer,
+            pending: None,
+        };
+        let checked = action(&mut link).await;
         if checked.is_err() {
-            let _ = finish(&writer, "abort").await;
+            let _ = finish(&link.writer, "abort").await;
         }
-        let release = call(&writer, "releaseLock", &Array::new());
-        let preview = checked?;
+        let release = call(&link.writer, "releaseLock", &Array::new());
+        let value = checked?;
         release?;
-        Ok(preview)
+        Ok(value)
     }
     .await;
     let cancel = finish(&reader, "cancel").await;
     let release = call(&reader, "releaseLock", &Array::new());
-    let preview = result?;
+    let value = result?;
     cancel?;
     release?;
-    Ok(preview)
+    Ok(value)
 }
 
-pub(super) async fn check(image: &Image, backup: &[u8]) -> Result<Preview> {
-    let probe = Probe::new(image, backup).map_err(reason)?;
+async fn with_port<T>(action: impl AsyncFnOnce(&mut Port) -> Result<T>) -> Result<T> {
     let port = select().await?;
     let opts = options(&[
         ("baudRate", 115200.into()),
@@ -189,9 +238,19 @@ pub(super) async fn check(image: &Image, backup: &[u8]) -> Result<Preview> {
         });
         return Err("Opening the bootloader port timed out.".into());
     }
-    let result = session(&port, probe).await;
+    let result = session(&port, action).await;
     let closed = finish(&port, "close").await;
-    let preview = result?;
+    let value = result?;
     closed?;
-    Ok(preview)
+    Ok(value)
+}
+
+pub(super) async fn check(image: &Image, backup: &[u8]) -> Result<Preview> {
+    let probe = Probe::new(image, backup).map_err(reason)?;
+    with_port(async move |link| compare(probe, link).await).await
+}
+
+#[cfg(feature = "loader-test")]
+pub(super) async fn update(job: super::Job) -> Result<String> {
+    with_port(async move |link| super::execute(link, job).await).await
 }
