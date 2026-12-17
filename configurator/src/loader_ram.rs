@@ -9,6 +9,9 @@ use firmware_image::update::{
 const BASE: usize = 0x20018000;
 const MAIL: usize = BASE + 0x40;
 const BUFFER: usize = BASE + 0x1000;
+// Match the Windows mdloader serial packet limit. Keep the smaller
+// transfers on Web Serial, where the underlying driver is unknown.
+const PACKET: usize = if cfg!(windows) { 500 } else { 240 };
 const READ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ctrl-read.bin"));
 const WRITE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ctrl-write.bin"));
 
@@ -30,6 +33,17 @@ fn checksum(bytes: &[u8]) -> u32 {
         .iter()
         .fold(0u32, |sum, w| sum.rotate_left(5) ^ u32::from_le_bytes(*w))
 }
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
 impl<'a, L: Wire> Ram<'a, L> {
     pub(super) fn new(wire: &'a mut L) -> Self {
         Self {
@@ -46,10 +60,10 @@ impl<'a, L: Wire> Ram<'a, L> {
         }
     }
     async fn send_bytes(&mut self, addr: usize, data: &[u8]) -> Result<(), Error> {
-        for (i, b) in data.chunks(240).enumerate() {
+        for (i, b) in data.chunks(PACKET).enumerate() {
             self.wire
                 .exchange(
-                    &format!("S{:08x},{:08x}#", addr + i * 240, b.len()),
+                    &format!("S{:08x},{:08x}#", addr + i * PACKET, b.len()),
                     &mut [],
                 )
                 .await?;
@@ -60,7 +74,7 @@ impl<'a, L: Wire> Ram<'a, L> {
     async fn receive(&mut self, addr: usize, out: &mut [u8]) -> Result<(), Error> {
         let mut off = 0;
         while off < out.len() {
-            let mut n = (out.len() - off).min(240);
+            let mut n = (out.len() - off).min(PACKET);
             if n.is_multiple_of(64) {
                 n -= 4
             }
@@ -87,14 +101,7 @@ impl<'a, L: Wire> Ram<'a, L> {
         self.loaded = true;
         Ok(())
     }
-    async fn word(&mut self, index: usize) -> Result<u32, Error> {
-        let mut bytes = [0; 4];
-        self.wire
-            .exchange(&format!("w{:08x},#", MAIL + 4 * index), &mut bytes)
-            .await?;
-        Ok(u32::from_le_bytes(bytes))
-    }
-    async fn run(&mut self, cmd: u32, addr: usize, n: usize, sum: u32) -> Result<(), Error> {
+    fn validate(&self, cmd: u32, addr: usize, n: usize) -> Result<(), Error> {
         let end = addr.checked_add(n).ok_or(Error::Geometry)?;
         if n == 0 || n > 8192 || end > 0x40000 || (addr | n) & 3 != 0 {
             return Err(Error::Geometry);
@@ -103,11 +110,21 @@ impl<'a, L: Wire> Ram<'a, L> {
             && (self.image != WRITE
                 || addr < 0x4000
                 || end > 0x38000
-                || !matches!((cmd, n), (2, 512) | (0x13, 8192))
-                || !addr.is_multiple_of(n))
+                || !match cmd {
+                    2 => addr == 0x4000 && n == 512,
+                    0x13 => n == 8192 && addr.is_multiple_of(8192),
+                    0x20 => {
+                        addr >= 0x4200 && (addr | n).is_multiple_of(512) && addr % 8192 + n <= 8192
+                    }
+                    _ => false,
+                })
         {
             return Err(Error::Protected);
         }
+        Ok(())
+    }
+    async fn run(&mut self, cmd: u32, addr: usize, n: usize, sum: u32) -> Result<u32, Error> {
+        self.validate(cmd, addr, n)?;
         self.load().await?;
         let fields = [
             cmd,
@@ -134,14 +151,22 @@ impl<'a, L: Wire> Ram<'a, L> {
         }
         self.wire.exchange("G20018000#", &mut []).await?;
         let start = self.now_ms();
-        for _ in 0..100 {
-            self.wire.pause(if cmd == 0x13 { 10 } else { 1 }).await?;
-            let result = self.word(0).await?;
+        for attempt in 0..100 {
+            if cmd != 3 || attempt > 0 {
+                self.wire
+                    .pause(if matches!(cmd, 0x13 | 0x20) { 10 } else { 1 })
+                    .await?;
+            }
+            // Read status, byte count and checksum in one round trip.
+            let mut reply = [0; 36];
+            self.receive(MAIL, &mut reply).await?;
+            let word = |i: usize| u32::from_le_bytes(reply.as_chunks::<4>().0[i]);
+            let result = word(0);
             if result == !cmd {
-                if self.word(1).await? != 0 || self.word(2).await? != n as u32 {
+                if word(1) != 0 || word(2) != n as u32 || reply[12..32] != bytes[12..32] {
                     return Err(Error::Applet("keyboard rejected the transfer"));
                 }
-                return Ok(());
+                return Ok(word(8));
             }
             if result != cmd || self.now_ms().saturating_sub(start) > 500 {
                 break;
@@ -163,8 +188,7 @@ impl<L: Wire> Link for Ram<'_, L> {
     async fn read_flash(&mut self, start: usize, out: &mut [u8]) -> Result<(), Error> {
         for (i, b) in out.chunks_mut(8192).enumerate() {
             let addr = start + i * 8192;
-            self.run(3, addr, b.len(), 0).await?;
-            let sum = self.word(8).await?;
+            let sum = self.run(3, addr, b.len(), 0).await?;
             self.receive(BUFFER, b).await?;
             if checksum(b) != sum {
                 return Err(Error::ReadConflict(addr as u32));
@@ -178,6 +202,7 @@ impl<L: Wire> Link for Ram<'_, L> {
         addr: usize,
         page: &[u8; 512],
     ) -> Result<(), Error> {
+        self.validate(2, addr, 512)?;
         self.load().await?;
         self.send_bytes(BUFFER, page).await?;
         let mut check = [0; 512];
@@ -185,10 +210,25 @@ impl<L: Wire> Link for Ram<'_, L> {
         if check != *page {
             return Err(Error::Applet("page transfer did not verify"));
         }
-        self.run(2, addr, 512, checksum(page)).await
+        self.run(2, addr, 512, checksum(page)).await.map(|_| ())
+    }
+    async fn program_pages(
+        &mut self,
+        _id: Identity,
+        addr: usize,
+        pages: &[u8],
+    ) -> Result<(), Error> {
+        self.validate(0x20, addr, pages.len())?;
+        self.load().await?;
+        self.send_bytes(BUFFER, pages).await?;
+        // The helper checks the entire CRC before touching the page buffer.
+        // The host reads back each batch before advancing to the next block.
+        self.run(0x20, addr, pages.len(), crc32(pages))
+            .await
+            .map(|_| ())
     }
     async fn erase_block(&mut self, _id: Identity, addr: usize) -> Result<(), Error> {
-        self.run(0x13, addr, 8192, 0).await
+        self.run(0x13, addr, 8192, 0).await.map(|_| ())
     }
 }
 
