@@ -235,7 +235,7 @@ fn matrix(run: &Path, cold_all: bool) -> Result<()> {
     Ok(())
 }
 
-fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
+fn replay(root: &Path, run: &Path, qmk: &Path, compare_remaps: bool) -> Result<()> {
     if !qmk.is_file() {
         return Err(format!("missing v12 reference {}", qmk.display()).into());
     }
@@ -330,6 +330,20 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
         &[("CTRL_STORAGE", "shared"), ("CTRL_VIA_MACRO", "1")],
     )?;
     play("both", "lighting", true, &[("CTRL_LIGHTING", "1")])?;
+    for (from, to) in [("native", "via"), ("via", "native")] {
+        let next = run.join(to).join("isycat.elf");
+        let mut flags = vec![
+            ("CTRL_STORAGE", "shared"),
+            (
+                "CTRL_REBOOT_ELF",
+                next.to_str().ok_or("invalid reboot ELF path")?,
+            ),
+        ];
+        if from == "via" {
+            flags.push(("CTRL_VIA_SAVE", "1"));
+        }
+        play(from, "protocol switch", false, &flags)?;
+    }
     for phase in ["0", "250", "500", "750"] {
         play(
             "both",
@@ -341,6 +355,19 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
                 ("CTRL_COMPARE", "1"),
             ],
         )?;
+        // The remap trace also checks intermediate F22 and modifier reports.
+        // Keep the normal latency gate above independent of this longer trace.
+        let mut flags = vec![
+            ("CTRL_BENCH", "1"),
+            ("CTRL_BENCH_REMAP", "1"),
+            ("CTRL_FRAME_US", phase),
+        ];
+        if compare_remaps {
+            flags.push(("CTRL_COMPARE", "1"));
+        }
+        for mode in ["both", "via"] {
+            play(mode, "held navigation benchmark", true, &flags)?;
+        }
     }
     play(
         "both",
@@ -453,6 +480,7 @@ fn run() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut cold_all = false;
     let mut emulate = false;
+    let mut compare_remaps = false;
     let mut existing = None;
     let mut qmk = root.join("../keyboard-firmware/isycat/massdrop_ctrl_isycat_v12_emdash.bin");
     let mut args = env::args_os().skip(1);
@@ -476,6 +504,10 @@ fn run() -> Result<()> {
                 return timing::check(&fs::read_to_string(path)?, cold, warm);
             }
             "--emulate" => emulate = true,
+            "--compare-remaps" => {
+                emulate = true;
+                compare_remaps = true;
+            }
             "--reference" => {
                 qmk = PathBuf::from(args.next().ok_or("expected v12 path")?);
                 emulate = true;
@@ -488,7 +520,7 @@ fn run() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "build-check [--cold-all] [--emulate] [--reference v12.bin] [--replay existing-run]\nbuild-check --check-times timings.csv cold_seconds warm_seconds"
+                    "build-check [--cold-all] [--emulate] [--compare-remaps] [--reference v12.bin] [--replay existing-run]\nbuild-check --check-times timings.csv cold_seconds warm_seconds"
                 );
                 return Ok(());
             }
@@ -507,7 +539,7 @@ fn run() -> Result<()> {
         run
     };
     if emulate {
-        replay(root, &run, &qmk)?;
+        replay(root, &run, &qmk, compare_remaps)?;
     }
     Ok(())
 }

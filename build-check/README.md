@@ -35,6 +35,10 @@ The runner starts up to six independent emulator processes. Each trace uses the 
 
 The paired benchmark sweeps USB poll offsets of 0, 250, 500 and 750 µs. At each offset it checks for identical reports, comparable LED traffic on both drivers, lower median and p99 scan instruction counts, and lower median and p95 modeled host latency on both press and release. A separate Rust-only trace adds sustained raw HID traffic.
 
+The same sweep also compares every keyboard report from 64 repeated arrow taps with held modifiers against v12 for both the combined and VIA-only builds. Add `--compare-remaps` to enforce the same timing thresholds on these longer traces. This option also enables emulation. To repeat the comparison on existing binaries, run `cargo run --locked --offline --manifest-path build-check/Cargo.toml -- --replay target/build-check/<run> --compare-remaps`. Each log includes both images' modeled timings even when a threshold fails.
+
+Two storage traces change the A binding to B, switch between the native-only and VIA-only binaries in each direction and check the new binding after a cold reboot. Each pair shares only the emulated flash journal. The second boot must leave it byte-for-byte unchanged.
+
 The three first-boot checks populate the in-memory image with a C binding on the physical A key. The host reads it through the selected protocol, changes it to B, and checks for B again after a simulated cold boot with the same application and retained storage. No test writes to hardware or modifies the input image.
 
 All three builds exercise Fn+Esc on tap and hold and Fn+B on release against the original v12 image. The separate `saved-via` fixture exercises the owner's earlier transparent Fn+Esc mapping. The emulator checks the reset cookie and system reset request, then stops before executing the physical bootloader.

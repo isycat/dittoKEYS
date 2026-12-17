@@ -113,17 +113,22 @@ impl Metrics {
             };
             assert!(matched, "LED workloads differ: {self:?} vs {baseline:?}");
         }
+        let mut missed = Vec::new();
         for (name, rust, reference) in [
             ("scan median/p99", self.scan, baseline.scan),
             ("host press median/p95", self.press, baseline.press),
             ("host release median/p95", self.release, baseline.release),
         ] {
             println!("{name}: Rust {rust:?}, v12 {reference:?}");
-            assert!(
-                rust[0] < reference[0] && rust[1] < reference[1],
-                "modeled {name} did not beat v12"
-            );
+            if rust[0] >= reference[0] || rust[1] >= reference[1] {
+                missed.push(name);
+            }
         }
+        assert!(
+            missed.is_empty(),
+            "did not beat v12 on {}",
+            missed.join(", ")
+        );
     }
 }
 pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
@@ -151,6 +156,11 @@ pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
     let mut releases = Vec::new();
     let mut host_presses = Vec::new();
     let mut host_releases = Vec::new();
+    // Idealized schedule for the checkout's configured debounce interval.
+    // This is a diagnostic only. Both images still use the real reports
+    // above, including the cost of scanning and any intervening chords.
+    let debounce = u64::from(isycat::Config::default().settings.debounce) * 1_000;
+    let mut ideal = [Vec::new(), Vec::new()];
     for (i, pair) in samples.iter().enumerate() {
         let i = i as u64;
         let (onset, hold, period) = if m.remap_bench {
@@ -170,6 +180,9 @@ pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
         releases.push(pair[1].0 - onset - hold);
         host_presses.push(m.arrived(pair[0].0) - onset);
         host_releases.push(m.arrived(pair[1].0) - onset - hold);
+        for (times, edge) in ideal.iter_mut().zip([onset, onset + hold]) {
+            times.push(m.arrived(edge + debounce) - edge);
+        }
     }
     if m.remap_bench {
         let (i, worst) = host_presses
@@ -211,6 +224,15 @@ pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
         );
     }
     let host = |times: &[u64]| [times[times.len() / 2], times[times.len() * 95 / 100]];
+    if !m.qmk {
+        for (label, mut times) in ["press", "release"].into_iter().zip(ideal) {
+            times.sort_unstable();
+            println!(
+                "Ideal {debounce} µs debounce + next USB poll, {label} median/p95 (µs) {:?}",
+                host(&times)
+            );
+        }
+    }
     Metrics {
         qmk: m.qmk,
         remap: m.remap_bench,
