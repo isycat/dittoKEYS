@@ -1,7 +1,7 @@
 //! Optional full desktop package. The only process started here is QEMU
 //! from an explicitly trusted release kit, using the app's VM launcher.
 use super::{EXE, Result, verify};
-use build_vm::Vm;
+use build_vm::{Backend, Vm};
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -130,16 +130,30 @@ fn edit() -> Result<String> {
 }
 
 fn check_builds(dir: &Path) -> Result<()> {
-    let edited = edit()?;
+    const START: Duration = Duration::from_secs(30);
     let start = Instant::now();
-    let mut vm = Vm::launch(dir, Duration::from_secs(30))?;
+    let vm = Vm::launch(dir, START)?;
+    let backend = vm.backend();
+    let first = qualify(vm, start)?;
+    if backend != Backend::Tcg {
+        let start = Instant::now();
+        let fallback = qualify(Vm::launch_software(dir, START)?, start)?;
+        if first != fallback {
+            return Err("Guest firmware differs between accelerated and software builds".into());
+        }
+    }
+    Ok(())
+}
+
+fn qualify(mut vm: Vm, start: Instant) -> Result<Vec<Vec<u8>>> {
     println!(
         "{} startup {:.3} s (resumed: {})",
         vm.backend().name(),
         start.elapsed().as_secs_f64(),
         vm.resumed()
     );
-    let mut previous = None;
+    let edited = edit()?;
+    let mut images = Vec::new();
     for via in [false, true] {
         let mut build = |phase: &str, source: &str| -> Result<Vec<u8>> {
             let request = build_guest::request(source, via)?;
@@ -155,16 +169,17 @@ fn check_builds(dir: &Path) -> Result<()> {
             Ok(image)
         };
         let baseline = build("initial", GAME)?;
-        if previous.as_ref() == Some(&baseline) {
+        if images.first() == Some(&baseline) {
             return Err("Guest returned identical firmware after a protocol change".into());
         }
-        if baseline == build("edit", &edited)? || baseline != build("restore", GAME)? {
+        let change = build("edit", &edited)?;
+        if baseline == change || baseline != build("restore", GAME)? {
             return Err("Guest failed to apply or restore a source edit".into());
         }
-        previous = Some(baseline);
+        images.extend([baseline, change]);
     }
     vm.shutdown();
-    Ok(())
+    Ok(images)
 }
 
 pub(super) fn package(root: &Path, runtime: &Path) -> Result<()> {
