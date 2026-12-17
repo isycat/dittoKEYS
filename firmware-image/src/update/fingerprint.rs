@@ -1,7 +1,9 @@
 //! SHA-256 per FIPS 180-4, for matching a known offline reference only.
 //! A matching fingerprint is not a signature.
+pub(super) const V12_LEN: usize = 56_108;
+
 pub(super) fn is_v12(data: &[u8]) -> bool {
-    data.len() == 56108
+    data.len() == V12_LEN
         && sha256(data)
             == [
                 0x114113b7, 0x976badf7, 0x59cdf2b9, 0x7841aa05, 0xdc3ff5cc, 0xa75ca317, 0x9ff0ff72,

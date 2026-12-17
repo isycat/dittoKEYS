@@ -48,7 +48,7 @@ fn automatic_rejects_erased_unknown_and_incompatible_images_without_writes() {
 
 #[test]
 #[ignore = "requires DITTOKEYS_BUNDLE and the owner's DITTOKEYS_V12 backup"]
-fn automatic_v12_preserves_exact_backup_and_checks_erased_tail() {
+fn automatic_v12_preserves_exact_backup_and_captures_stale_tail() {
     extern crate std;
     let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
     let backup = std::fs::read(std::env::var_os("DITTOKEYS_V12").unwrap()).unwrap();
@@ -57,6 +57,10 @@ fn automatic_v12_preserves_exact_backup_and_checks_erased_tail() {
         let candidate = std::fs::read(root.join(mode).join("isycat.bin")).unwrap();
         let mut installed = Peer::new(&candidate, SECTOR);
         let id = complete(identify(&mut installed)).unwrap();
+        assert_eq!(
+            complete(super::backup(&mut installed, id)).unwrap(),
+            candidate
+        );
         let smaller = image(1000, 0x13);
         let auto = complete(prepare_auto(&mut installed, id, &smaller)).unwrap();
         assert!(!auto.plan.recovery_is_v12());
@@ -76,11 +80,28 @@ fn automatic_v12_preserves_exact_backup_and_checks_erased_tail() {
         assert!(manual.record() == auto.record());
         let tail = START + backup.len();
         peer.flash[tail] = 0;
+        peer.flash[peer.end - 1] = 0x17;
+        assert_eq!(complete(super::backup(&mut peer, id)).unwrap(), backup);
         assert_eq!(
-            complete(prepare_auto(&mut peer, id, &candidate)).err(),
+            complete(prepare(&mut peer, id, &candidate, &backup)).err(),
             Some(Error::BackupMismatch(tail as u32))
         );
-        peer.flash[tail] = 0xff;
+        let stale = peer.flash.clone();
+        let captured = complete(prepare_auto(&mut peer, id, &candidate)).unwrap();
+        assert!(captured.plan.recovery_is_v12());
+        let record = captured.record().to_vec();
+        assert!(record.len() > manual.record().len());
+        complete(captured.install(&mut peer, &record, |_| {})).unwrap();
+        assert_eq!(
+            &peer.flash[START..START + candidate.len()],
+            candidate.as_slice()
+        );
+        let mut cold = Peer::new(&[], peer.end - START);
+        cold.flash = peer.flash;
+        let cold_id = complete(identify(&mut cold)).unwrap();
+        complete(recover(&mut cold, cold_id, &record, |_| {})).unwrap();
+        assert_eq!(cold.flash, stale);
+        let mut peer = Peer::new(&backup, SECTOR);
         peer.flash[tail - 1] ^= 1;
         assert_eq!(
             complete(prepare_auto(&mut peer, id, &candidate)).err(),
@@ -88,4 +109,87 @@ fn automatic_v12_preserves_exact_backup_and_checks_erased_tail() {
         );
         assert_eq!(peer.writes, 0);
     }
+}
+
+#[test]
+fn export_and_preparation_stop_on_conflicting_vector_reads() {
+    let current = image(1000, 0x83);
+    let alternative = image(1115, 0x34);
+    let mut peer = Peer::owner(&current, SECTOR);
+    let id = complete(identify(&mut peer)).unwrap();
+    for at in [0, 4, START, START + 4] {
+        peer.wrong_word = Some(at);
+        let error = Error::ReadConflict(at as u32);
+        assert_eq!(complete(backup(&mut peer, id)), Err(error));
+        assert_eq!(
+            complete(prepare_auto(&mut peer, id, &alternative)).err(),
+            Some(error)
+        );
+        assert_eq!(
+            complete(prepare_fallback(&mut peer, id, &alternative)).err(),
+            Some(error)
+        );
+        assert_eq!(
+            complete(prepare(&mut peer, id, &alternative, &current)).err(),
+            Some(error)
+        );
+    }
+    peer.wrong_word = None;
+    peer.stale_chunk = true;
+    assert_eq!(
+        complete(backup(&mut peer, id)),
+        Err(Error::ReadConflict(0x4008))
+    );
+    assert_eq!(peer.writes, 0);
+}
+
+#[test]
+fn selected_fallback_is_the_new_application() {
+    let current = image(1000, 0x83);
+    let alternative = image(1115, 0x34);
+    let mut peer = Peer::owner(&current, SECTOR);
+    let original = peer.flash.clone();
+    let id = complete(identify(&mut peer)).unwrap();
+    assert_eq!(complete(backup(&mut peer, id)).unwrap(), current);
+    let plan = complete(prepare_fallback(&mut peer, id, &alternative)).unwrap();
+    let record = plan.record().to_vec();
+    assert_eq!(peer.writes, 0);
+    complete(plan.install(&mut peer, &record, |_| {})).unwrap();
+    assert_eq!(complete(backup(&mut peer, id)).unwrap(), alternative);
+    complete(recover(&mut peer, id, &record, |_| {})).unwrap();
+    assert_eq!(peer.flash, original);
+}
+
+#[test]
+#[ignore = "requires DITTOKEYS_BUNDLE and the owner's DITTOKEYS_V12 backup"]
+fn explicit_qmk_fallback_and_cold_restore() {
+    extern crate std;
+    let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
+    let v12 = std::fs::read(std::env::var_os("DITTOKEYS_V12").unwrap()).unwrap();
+    let current = std::fs::read(root.join("both").join("isycat.bin")).unwrap();
+    let span = v12.len().next_multiple_of(SECTOR);
+    let mut peer = Peer::owner(&current, span);
+    let original = peer.flash.clone();
+    let id = complete(identify(&mut peer)).unwrap();
+    let mut altered = v12.clone();
+    altered[1000] ^= 1;
+    assert_eq!(
+        complete(prepare_auto(&mut peer, id, &v12)).err(),
+        Some(Error::Candidate)
+    );
+    assert_eq!(
+        complete(prepare_fallback(&mut peer, id, &altered)).err(),
+        Some(Error::Candidate)
+    );
+    let plan = complete(prepare_fallback(&mut peer, id, &v12)).unwrap();
+    let record = plan.record().to_vec();
+    assert_eq!(peer.writes, 0);
+    complete(plan.install(&mut peer, &record, |_| {})).unwrap();
+    assert_eq!(complete(backup(&mut peer, id)).unwrap(), v12);
+    assert_eq!(&peer.flash[peer.end..], &original[peer.end..]);
+    let mut cold = Peer::owner(&[], span);
+    cold.flash = peer.flash;
+    let cold_id = complete(identify(&mut cold)).unwrap();
+    complete(recover(&mut cold, cold_id, &record, |_| {})).unwrap();
+    assert_eq!(cold.flash, original);
 }

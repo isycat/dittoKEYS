@@ -7,13 +7,34 @@ use crate::samba::{Loader, RegisterError};
 use alloc::format;
 
 #[allow(async_fn_in_trait)]
-pub trait Link {
+pub trait Link: Sized {
     /// Monotonic milliseconds, independent of the transport's I/O timeouts.
     fn now_ms(&self) -> u64;
     /// Exact-length binary response. An empty buffer means no reply.
     /// The transport must bound every I/O and never retry a failed write.
     async fn exchange(&mut self, command: &str, reply: &mut [u8]) -> Result<(), Error>;
     async fn version(&mut self) -> Result<Vec<u8>, Error>;
+
+    /// Alternate monitors can use a RAM helper in place of direct reads.
+    async fn read_flash(&mut self, start: usize, out: &mut [u8]) -> Result<(), Error> {
+        direct_read(self, start, out).await
+    }
+
+    /// Load and commit one aligned application page in manual mode.
+    async fn program_page(
+        &mut self,
+        id: Identity,
+        addr: usize,
+        page: &[u8; 512],
+    ) -> Result<(), Error> {
+        direct_program(self, id, addr, page).await
+    }
+
+    /// Erase one aligned 8 KiB application block in manual mode.
+    async fn erase_block(&mut self, id: Identity, addr: usize) -> Result<(), Error> {
+        put(self, id, ADDR, addr as u32).await?;
+        command(self, id, Command::Erase(addr)).await
+    }
 }
 
 const CTRL: u32 = 0x41004000;
@@ -191,11 +212,49 @@ async fn read(
     start: usize,
     out: &mut [u8],
 ) -> Result<(), Error> {
-    for (i, b) in out.chunks_mut(256).enumerate() {
-        link.exchange(&format!("R{:08x},{:08x}#", start + 256 * i, b.len()), b)
-            .await?;
+    if id.sblk > 7
+        || out.is_empty()
+        || !start.is_multiple_of(4)
+        || !out.len().is_multiple_of(4)
+        || start
+            .checked_add(out.len())
+            .is_none_or(|end| end > mapped_end(id))
+    {
+        return Err(Error::Geometry);
     }
+    ready(link, id, false).await?;
+    link.read_flash(start, out).await?;
     ready(link, id, false).await
+}
+
+async fn direct_read(link: &mut impl Link, start: usize, out: &mut [u8]) -> Result<(), Error> {
+    // Stay below mdloader's Unix (250) and Windows (500) limits.
+    // Keep word alignment and avoid ending on a full 64-byte USB packet.
+    let mut offset = 0;
+    while offset < out.len() {
+        let mut len = (out.len() - offset).min(240);
+        if len.is_multiple_of(64) {
+            len -= 4;
+        }
+        let address = start + offset;
+        link.exchange(
+            &format!("R{address:08x},{len:08x}#"),
+            &mut out[offset..offset + len],
+        )
+        .await?;
+        offset += len;
+    }
+    // Some monitors may treat bulk flash reads differently from word
+    // reads. Never trust either source when the vector words disagree.
+    if matches!(start, 0 | BASE) && out.len() >= 8 {
+        for offset in [0, 4] {
+            let address = (start + offset) as u32;
+            if word(link, address).await?.to_le_bytes() != out[offset..offset + 4] {
+                return Err(Error::ReadConflict(address));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn mapped_end(id: Identity) -> usize {
@@ -210,7 +269,11 @@ async fn snapshot(link: &mut impl Link, id: Identity) -> Result<Vec<u8>, Error> 
     // Use identical padding across snapshots. Never address the virtual
     // EEPROM or claim its contents were read through the main array.
     let mut bytes = vec![0; SIZE];
-    read(link, id, 0, &mut bytes[..mapped_end(id)]).await?;
+    // Read each vector table at its own boundary.
+    for region in [BASE..mapped_end(id), 0..BASE] {
+        let start = region.start;
+        read(link, id, start, &mut bytes[region]).await?;
+    }
     Ok(bytes)
 }
 
@@ -226,7 +289,10 @@ pub async fn prepare(
     backup: &[u8],
 ) -> Result<Prepared, Error> {
     let flash = snapshot(link, id).await?;
-    prepare_snapshot(id, candidate, backup, &flash)
+    prepared(
+        id,
+        Simulator::from_flash(candidate, backup, id.sblk, &flash)?,
+    )
 }
 
 /// Read the installed application without erasing or programming anything.
@@ -237,34 +303,73 @@ pub async fn prepare_auto(
     id: Identity,
     candidate: &[u8],
 ) -> Result<Prepared, Error> {
-    const V12_LEN: usize = 56_108;
-    let flash = snapshot(link, id).await?;
-    let app = &flash[BASE..mapped_end(id).min(APPLICATION.end as usize)];
-    let backup = if let Some(v12) = app
-        .get(..V12_LEN)
-        .filter(|bytes| fingerprint::is_v12(bytes))
-    {
-        // Keep the exact length so unaccounted bytes in the erase span
-        // still fail the erased-tail check in Simulator::from_flash.
-        v12
-    } else {
-        // A previous application can extend beyond the new erase span.
-        let last = app
-            .iter()
-            .rposition(|&b| b != 0xff)
-            .ok_or(Error::Recovery)?;
-        &app[..=last]
-    };
-    prepare_snapshot(id, candidate, backup, &flash)
+    capture(link, id, candidate, false).await
 }
 
-fn prepare_snapshot(
+/// Explicit fallback installation accepts only the exact known QMK v12
+/// or an application that passes the standard dittoKEYS checks. The
+/// selected file is never treated as proof of the installed contents.
+pub async fn prepare_fallback(
+    link: &mut impl Link,
     id: Identity,
     candidate: &[u8],
-    backup: &[u8],
-    flash: &[u8],
 ) -> Result<Prepared, Error> {
-    let plan = Simulator::from_flash(candidate, backup, id.sblk, flash)?;
+    capture(link, id, candidate, true).await
+}
+
+async fn capture(
+    link: &mut impl Link,
+    id: Identity,
+    candidate: &[u8],
+    fallback: bool,
+) -> Result<Prepared, Error> {
+    let flash = snapshot(link, id).await?;
+    let installed = application(id, &flash)?;
+    let plan = Simulator::checked(candidate, installed, id.sblk, &flash, true, fallback)?;
+    prepared(id, plan)
+}
+
+/// Export only the application, never the bootloader, storage or recovery
+/// metadata. Raw dittoKEYS images carry no explicit length, so only trailing
+/// erased bytes can be trimmed. The known QMK v12 has an exact length.
+pub async fn backup(link: &mut impl Link, id: Identity) -> Result<Vec<u8>, Error> {
+    let flash = snapshot(link, id).await?;
+    let installed = application(id, &flash)?;
+    // A standalone export has no subsequent install-time verification.
+    // Re-read with shifted boundaries so stale chunks cannot pass merely
+    // because they repeat at the same offsets in both transfers.
+    let mut second = vec![0; installed.len().next_multiple_of(4)];
+    read(link, id, BASE, &mut second[..8]).await?;
+    read(link, id, BASE + 8, &mut second[8..]).await?;
+    if let Some(i) = installed.iter().zip(second).position(|(&a, b)| a != b) {
+        return Err(Error::ReadConflict((BASE + i) as u32));
+    }
+    if uid(link).await? != id.uid {
+        return Err(Error::Device);
+    }
+    Ok(installed.to_vec())
+}
+
+fn application(id: Identity, flash: &[u8]) -> Result<&[u8], Error> {
+    let app = &flash[BASE..mapped_end(id).min(APPLICATION.end as usize)];
+    if let Some(v12) = app
+        .get(..fingerprint::V12_LEN)
+        .filter(|bytes| fingerprint::is_v12(bytes))
+    {
+        return Ok(v12);
+    }
+    let last = app
+        .iter()
+        .rposition(|&b| b != 0xff)
+        .ok_or(Error::Recovery)?;
+    let bytes = &app[..=last];
+    if !compatible(bytes) {
+        return Err(Error::Recovery);
+    }
+    Ok(bytes)
+}
+
+fn prepared(id: Identity, plan: Simulator) -> Result<Prepared, Error> {
     let record = plan.recovery_record(id.uid)?;
     Ok(Prepared { id, plan, record })
 }
@@ -348,6 +453,18 @@ async fn program(
     page: &[u8; PAGE],
 ) -> Result<(), Error> {
     writable(id, addr, PAGE)?;
+    ready(link, id, false).await?;
+    link.program_page(id, addr, page).await?;
+    ready(link, id, false).await
+}
+
+async fn direct_program(
+    link: &mut impl Link,
+    id: Identity,
+    addr: usize,
+    page: &[u8; PAGE],
+) -> Result<(), Error> {
+    writable(id, addr, PAGE)?;
     command(link, id, Command::Clear).await?; // clear page buffer
     for (i, bytes) in page.as_chunks::<4>().0.iter().enumerate() {
         let dest = addr + i * 4;
@@ -416,11 +533,11 @@ async fn apply(
         if plan.offset + len > plan.span() {
             return Err(Error::Geometry);
         }
-        ready(link, id, false).await?;
         match phase {
             Phase::Erase => {
-                put(link, id, ADDR, addr as u32).await?;
-                command(link, id, Command::Erase(addr)).await?;
+                ready(link, id, false).await?;
+                link.erase_block(id, addr).await?;
+                ready(link, id, false).await?;
             }
             Phase::Program | Phase::Activate => {
                 if phase == Phase::Activate {

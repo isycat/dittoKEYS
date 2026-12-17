@@ -54,12 +54,14 @@ pub enum Error {
     Version(crate::samba::VersionReply),
     Register(crate::samba::RegisterError),
     BackupMismatch(u32),
+    ReadConflict(u32),
     NeedsErase(u32),
     Mismatch(u32),
     Protected,
     Interrupted,
     State,
     Transport,
+    Applet(&'static str),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -77,12 +79,16 @@ impl fmt::Display for Error {
                 return write!(f, "unrecognized Drop bootloader V# reply {reply}");
             }
             Self::BackupMismatch(a) => return write!(f, "backup or erased tail differs at {a:#x}"),
+            Self::ReadConflict(a) => {
+                return write!(f, "independent bootloader reads disagree at {a:#x}");
+            }
             Self::NeedsErase(a) => return write!(f, "page at {a:#x} is not erased"),
             Self::Mismatch(a) => return write!(f, "readback differs at {a:#x}"),
             Self::Protected => "flash outside the planned erase blocks changed",
             Self::Interrupted => "simulation interrupted",
             Self::State => "invalid operation for the current simulation state",
             Self::Transport => "bootloader connection failed or timed out",
+            Self::Applet(reason) => return write!(f, "Update helper: {reason}"),
         })
     }
 }
@@ -138,7 +144,18 @@ impl Simulator {
         sblk: u8,
         flash: &[u8],
     ) -> Result<Self, Error> {
-        if !compatible(candidate) {
+        Self::checked(candidate, recovery, sblk, flash, false, false)
+    }
+
+    fn checked(
+        candidate: &[u8],
+        recovery: &[u8],
+        sblk: u8,
+        flash: &[u8],
+        automatic: bool,
+        fallback: bool,
+    ) -> Result<Self, Error> {
+        if !(compatible(candidate) || (fallback && fingerprint::is_v12(candidate))) {
             return Err(Error::Candidate);
         }
         let v12 = fingerprint::is_v12(recovery);
@@ -150,8 +167,14 @@ impl Simulator {
         if flash.len() != SIZE || check_reservation(compare, sblk).is_err() {
             return Err(Error::Geometry);
         }
+        // A selected backup must account for every non-erased byte.
+        // Automatic capture can additionally save stale bytes after
+        // the exact v12 payload, covering the whole affected span.
+        let mut backup_len = recovery.len();
         for (i, &byte) in flash[BASE..BASE + compare].iter().enumerate() {
-            if byte != recovery.get(i).copied().unwrap_or(0xff) {
+            if automatic && v12 && i >= recovery.len() && byte != 0xff {
+                backup_len = span;
+            } else if byte != recovery.get(i).copied().unwrap_or(0xff) {
                 return Err(Error::BackupMismatch((BASE + i) as u32));
             }
         }
@@ -160,7 +183,7 @@ impl Simulator {
             flash: flash.to_vec(),
             candidate: candidate.to_vec(),
             sblk,
-            backup_len: recovery.len(),
+            backup_len,
             v12,
             progress: Self::plan(span, candidate.len(), false),
             offset: 0,
