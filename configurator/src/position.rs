@@ -67,6 +67,22 @@ fn check_position(scale_factor: f64) {
             ..Default::default()
         })
         .unwrap();
+    let min_height = pixels(550.);
+    r.resize(pixels(1280.), min_height);
+    r.render_frames(6);
+    let snapshot = r.inspect_components();
+    let last = snapshot
+        .matching_label("Firmware IDE")
+        .filter_map(|n| n.bounds())
+        .max_by(|a, b| a.height.total_cmp(&b.height))
+        .expect("Firmware IDE must be available at minimum desktop height");
+    assert!(
+        last.height >= pixels(54.) as f32 && last.y + last.height <= min_height as f32,
+        "Firmware IDE clipped at {scale_factor}×, y={} height={} viewport={min_height}",
+        last.y,
+        last.height
+    );
+    assert_alignment(&r);
     let mut differences = Vec::new();
     for (w, h) in [(1280., 900.), (660., 840.)] {
         let (width, height) = (pixels(w), pixels(h));

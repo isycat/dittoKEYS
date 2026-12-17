@@ -261,31 +261,36 @@ pub(super) fn header(ui: Ui, width: f64, wide: bool) {
         });
 }
 pub(super) fn nav(ui: Ui, wide: bool) {
+    const ITEM_HEIGHT: f64 = 54.;
+    const IDE_INSET: f64 = 8.;
     let active = ui.with(|s| s.page);
+    let pages = [
+        (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
+        (Page::Behaviour, "Behaviours", round::BOLT_SVG),
+        (Page::Typing, "Typing", round::TEXT_FIELDS_SVG),
+        (Page::Lighting, "Lighting", round::PALETTE_SVG),
+        (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
+        (Page::Device, "Device", round::USB_SVG),
+        #[cfg(not(target_family = "wasm"))]
+        (Page::Ide, "Firmware IDE", round::CODE_SVG),
+    ];
+    let count = pages.len() as f64;
     let items = move || {
         if wide {
             update(ui, true);
         }
-        for (page, name, asset) in [
-            (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
-            (Page::Behaviour, "Behaviours", round::BOLT_SVG),
-            (Page::Typing, "Typing", round::TEXT_FIELDS_SVG),
-            (Page::Lighting, "Lighting", round::PALETTE_SVG),
-            (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
-            (Page::Device, "Device", round::USB_SVG),
-            #[cfg(not(target_family = "wasm"))]
-            (Page::Ide, "Firmware IDE", round::CODE_SVG),
-        ] {
+        for (page, name, asset) in pages {
             let selected = active == page;
             let ink = if selected { ON_SECONDARY } else { MUTED };
-            if wide && name == "Firmware IDE" {
-                spacer().modifier(size(1., 8.));
+            #[cfg(not(target_family = "wasm"))]
+            if wide && page == Page::Ide {
+                spacer().modifier(size(1., IDE_INSET));
             }
             let interaction = remember(InteractionState::new);
             // Seven 84 dp destinations and six 4 dp gaps fit the 660 dp
             // desktop minimum. Keep scrolling available for smaller browsers.
             surface()
-                .modifier(size(84., 54.))
+                .modifier(size(84., ITEM_HEIGHT))
                 .interaction_state(interaction)
                 .shape(rounded(22.))
                 .style(SurfaceStyle::default())
@@ -317,16 +322,29 @@ pub(super) fn nav(ui: Ui, wide: bool) {
     };
     let scroll = remember(ScrollableController::new);
     if wide {
-        column()
-            .modifier(
-                Modifier::new()
-                    .width(Dp(96.))
-                    .padding_symmetric(Dp(0.), Dp(HEADER_INSET))
-                    .vertical_scroll(scroll),
-            )
-            .item_spacing(Dp(10.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(items);
+        box_with_constraints(move |c: compost_ui::Constraint| {
+            // Preserve full hit targets at the desktop minimum height.
+            // The update button precedes all pages. The extra desktop
+            // spacer before the IDE contributes one additional gap.
+            let spacer = if cfg!(target_family = "wasm") { 0. } else { 1. };
+            let fixed = count * ITEM_HEIGHT + 48. + spacer * IDE_INSET;
+            let gap = c.height.max.map_or(10., |height| {
+                ((Dp::from(height).0 - fixed - 2. * HEADER_INSET) / (count + spacer))
+                    .floor()
+                    .clamp(4., 10.)
+            });
+            column()
+                .modifier(
+                    Modifier::new()
+                        .width(Dp(96.))
+                        .padding_symmetric(Dp(0.), Dp(HEADER_INSET))
+                        .vertical_scroll(scroll),
+                )
+                .item_spacing(Dp(gap))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(items);
+        })
+        .modifier(Modifier::new().width(Dp(96.)).fill_max_height());
     } else {
         boxed()
             .modifier(Modifier::new().fill_max_width())

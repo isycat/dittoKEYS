@@ -159,7 +159,9 @@ D0 and D6 byte 28 advertises macros (bit 0) and compare-before-commit (bit 1). D
 
 Everything below works today in the QMK fork and must work in the new firmware, configurable from the app. Values are current defaults.
 
-On 2026-12-16 the live CTRL reported VIA v12, four layers, 16 empty macro slots and 352 matrix positions matching the saved `drop_ctrl_v1_isycat.layout.json`. The only difference from the compiled v12 map is transparent Fn+Esc. Insert the native AltGr layer after Base and translate the two layer keys accordingly. Use the live values for the personal defaults. Existing stored settings take precedence.
+On 2026-12-16 the live CTRL reported VIA v12, four layers, 16 empty macro slots and 352 matrix positions matching the saved `drop_ctrl_v1_isycat.layout.json`. The compiled v12 map binds Fn+Esc to Bootloader (0x7C00). The only difference in the live map is transparent Fn+Esc. Insert the native AltGr layer after Base and translate the two layer keys accordingly. Use the live values for the personal defaults. Existing stored settings take precedence.
+
+The v12 MD_BOOT binding checks the duration when the key is released. Holding Fn+B past 500 ms must leave the application running until B goes up. Shorter holds do nothing. The Rust reset request follows the debounced release directly. QMK adds approximately 250 ms of shutdown time.
 
 - **Keymap**. Defaults checked against `massdrop_ctrl_isycat_v12_emdash.bin` in the owner's `keyboard-firmware/isycat` directory. Caps = F24, Left Win = Tap/Hold 1 (tap Alt+F23, hold LGui), Right Alt = AltGr layer, Menu = RGui, Pause = tap dance. Fn+Esc falls through to Esc, Fn+B enters the bootloader after a 500 ms hold, Fn+G toggles game mode, Fn+Z cycles zones, Fn+N toggles NKRO, Fn+M toggles debug, Fn+P sends Ctrl+Keypad5 and Fn+L adds Ctrl to the inherited key. Preserve the media and RGB bindings. Layer 2 is transparent. Layer 3 blocks F3–F7, Grave and 1–3 and otherwise falls through to Base.
 - **AltGr layer** maps A/[ to å/Å, O/; to ö/Ö, E/' to ä/Ä and - to —/–. The owner's v12 image passes / and 1 through as Right Alt combinations. Inverted punctuation stays available in the Spanish pack.
