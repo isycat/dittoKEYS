@@ -78,6 +78,7 @@ pub enum RegisterError {
     },
     Ahbmask(u32),
     Cmcc(u32),
+    Intenset(u16),
     Intflag(u16),
     Ctrla {
         value: u16,
@@ -163,6 +164,10 @@ impl core::fmt::Display for RegisterError {
             Self::Cmcc(value) => write!(
                 f,
                 "CMCC.SR at 0x4100600C read {value:#010X}. Expected an inactive cache (0)."
+            ),
+            Self::Intenset(value) => write!(
+                f,
+                "NVMCTRL.INTENSET at 0x4100400E read {value:#06X}. Expected all controller interrupts disabled (0)."
             ),
             Self::Intflag(value) => write!(
                 f,

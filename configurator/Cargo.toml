@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
-# Only for dedicated test hardware. Normal desktop and WASM builds stay read-only.
+default = ["loader-test"]
 loader-test = ["firmware-image/loader-test"]
 
 [[bin]]

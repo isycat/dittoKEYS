@@ -185,8 +185,76 @@ fn interfaces() -> Result<Vec<(String, OsString)>, String> {
     Ok(ports)
 }
 
-pub fn discover() -> Result<Vec<String>, String> {
-    Ok(interfaces()?.into_iter().map(|(name, _)| name).collect())
+type Interface = (String, OsString);
+
+fn needs_refresh(state: &super::Check, current: &[Interface], error: Option<&str>) -> bool {
+    state.interfaces != current
+        || state.port_error.as_deref() != error
+        || state.ports.iter().ne(current.iter().map(|(name, _)| name))
+}
+
+// A COM alias can survive interface reassignment. Preserve the paths across
+// panel remounts so that finishing a successful review isn't itself a removal.
+#[cfg(any(feature = "loader-test", test))]
+fn disconnected(state: &super::Check, current: &[Interface]) -> bool {
+    state.interfaces.iter().any(|old| !current.contains(old))
+        || state
+            .ports
+            .iter()
+            .any(|old| !current.iter().any(|(name, _)| name == old))
+}
+
+fn refresh(state: &mut super::Check, current: Vec<Interface>, error: Option<String>) {
+    #[cfg(feature = "loader-test")]
+    if state.approval.is_some() && (error.is_some() || disconnected(state, &current)) {
+        state.invalidate();
+        state.status = Some(Err(
+            "Bootloader connection changed. Review the device again.".into(),
+        ));
+    }
+    // A verified update normally removes the loader on restart. Preserve
+    // both the result and reconnect action while updating discovery state.
+    state.ports = current.iter().map(|(name, _)| name.clone()).collect();
+    state.interfaces = current;
+    state.port_error = error;
+}
+
+fn idle(s: &crate::editor::Editor) -> Option<u64> {
+    let state = &s.files.loader;
+    (s.page == crate::editor::Page::Update && !s.busy && !state.running).then_some(state.generation)
+}
+
+/// Mount once on the Firmware page. Compost cancels this loop on unmount.
+/// Only SetupAPI and read-only registry lookup run on the I/O dispatcher.
+/// The worker never captures editor state or opens a device.
+pub(super) fn watch(ui: super::Ui) {
+    use compost_ui::{Dispatcher, launch_once, on, time::delay};
+    use std::time::Duration;
+
+    if cfg!(test) {
+        return;
+    }
+    launch_once(async move {
+        loop {
+            if let Some(generation) = ui.with(idle) {
+                let (current, error) = match on(Dispatcher::Io, async { interfaces() }).await {
+                    Ok(list) => (list, None),
+                    Err(message) => (Vec::new(), Some(message)),
+                };
+                if ui.with(|s| {
+                    idle(s) == Some(generation)
+                        && needs_refresh(&s.files.loader, &current, error.as_deref())
+                }) {
+                    ui.with_mut(|s| {
+                        if idle(s) == Some(generation) {
+                            refresh(&mut s.files.loader, current, error);
+                        }
+                    });
+                }
+            }
+            delay(Duration::from_millis(750)).await;
+        }
+    });
 }
 
 pub fn open(name: &str) -> Result<File, String> {
@@ -236,6 +304,47 @@ pub fn open(name: &str) -> Result<File, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watcher_only_schedules_scans_for_an_idle_firmware_page() {
+        let mut editor = crate::editor::Editor::default();
+        assert_eq!(idle(&editor), None);
+        editor.page = crate::editor::Page::Update;
+        let token = idle(&editor).unwrap();
+        editor.busy = true;
+        assert_eq!(idle(&editor), None);
+        editor.busy = false;
+        editor.files.loader.running = true;
+        assert_eq!(idle(&editor), None);
+        editor.files.loader.running = false;
+        editor.files.loader.invalidate();
+        assert_ne!(idle(&editor), Some(token));
+    }
+
+    #[test]
+    fn watcher_detects_reassignment_and_preserves_completed_status() {
+        let a = ("COM4".to_owned(), OsString::from("first"));
+        let b = ("COM4".to_owned(), OsString::from("replacement"));
+        let extra = ("COM6".to_owned(), OsString::from("other"));
+        let ports = [a.clone()];
+        let mut state = super::super::Check::default();
+        assert!(needs_refresh(&state, &ports, None));
+        refresh(&mut state, ports.to_vec(), None);
+        assert!(!needs_refresh(&state, &ports, None));
+        assert!(!disconnected(&state, &ports));
+        assert!(!disconnected(&state, &[a, extra]));
+        assert!(disconnected(&state, &[b]));
+        assert!(disconnected(&state, &[]));
+        state.status = Some(Ok("Restart requested".into()));
+        refresh(&mut state, vec![], Some("Enumeration unavailable".into()));
+        assert!(state.ports.is_empty());
+        assert_eq!(state.status, Some(Ok("Restart requested".into())));
+        assert!(!needs_refresh(&state, &[], Some("Enumeration unavailable")));
+        assert!(needs_refresh(&state, &[], None));
+        refresh(&mut state, vec![], None);
+        assert!(state.port_error.is_none());
+        assert!(!needs_refresh(&state, &[], None));
+    }
 
     #[test]
     fn only_complete_usb_instance_ids_match() {

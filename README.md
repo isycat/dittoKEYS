@@ -22,7 +22,7 @@ cargo run --offline --locked --manifest-path windows-package/Cargo.toml
 
 The packager checks the executable for dynamic C runtime imports before copying it. Keep the output directory dedicated to the executable. The app uses Windows graphics and HID services. Editing settings needs no Rust installation or VM. Compiling custom Rust code still requires the separate `build-vm` assets.
 
-For dedicated loader test hardware only, append `--features loader-test` to the packaging command. This enables experimental update operations and uses a separate Cargo cache under `target\loader-test\windows`. The test executable goes to `dist\windows-test\dittoKEYS.exe`.
+The Windows app and web build include the experimental Drop CTRL v1 updater. It verifies the device and recovery data before asking you to confirm a flash. Physical recovery still needs testing.
 
 To measure page switches, scrolling, idle frames and live lighting locally, run the GPU benchmark on an otherwise idle machine. It times input through frame submission and excludes display synchronization and pixel readback.
 

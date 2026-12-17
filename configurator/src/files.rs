@@ -1015,93 +1015,53 @@ pub fn profile(ui: Ui, width: f64) {
 }
 
 #[cfg(any(windows, target_family = "wasm"))]
-fn firmware_file(ui: Ui, kind: Kind, width: f64) {
-    let new = kind == Kind::Firmware;
-    let label = if new { "New firmware" } else { "Backup" };
-    let choose = if new {
-        "Choose new firmware .bin"
-    } else {
-        "Choose backup .bin"
-    };
-    let files = ui.with(|s| s.files.clone());
-    let selected = files.selected_name(kind);
-    let has_file = selected.is_some();
-    let description = match (selected, &files.result[kind as usize]) {
-        (Some(name), _) => name,
-        (_, Some(Err(e))) => e.clone(),
-        _ if new => format!("Included with dittoKEYS · {}", files.protocol.label()),
-        _ => "Choose the firmware currently on the keyboard.".into(),
-    };
-    let replace = new && files.result[kind as usize].is_some();
-    let details = move || {
-        weighted(label, 16., INK, 600);
-        note(description.clone(), MUTED);
-    };
-    let picker = move || {
-        surface()
-            .style(fill(CHIP))
-            .shape(rounded(22.))
-            .modifier(size(138., 44.))
-            .content_alignment(Alignment::Center)
-            .enabled(!ui.with(|s| s.busy))
-            .accessibility_label(choose)
-            .on_click(move || run_file_action(move || platform::open(ui, kind)))
-            .child(move || {
-                weighted(
-                    if has_file {
-                        "Change file"
-                    } else {
-                        "Choose .bin"
-                    },
-                    14.,
-                    INK,
-                    500,
-                )
-            });
-    };
+fn firmware_heading(more: State<bool>) {
+    use compost_components::md3::button::{ButtonVariant, button};
+    let open = more.get();
     row()
         .modifier(
             Modifier::new()
                 .fill_max_width()
-                .padding_symmetric(Dp(0.), Dp(6.)),
+                .padding_symmetric(Dp(4.), Dp(4.)),
         )
         .cross_axis_alignment(CrossAxisAlignment::Center)
-        .item_spacing(Dp(16.))
         .children(move || {
-            if width > 520. {
-                symbol(
-                    if new {
-                        round::MEMORY_SVG
-                    } else {
-                        round::KEYBOARD_SVG
-                    },
-                    MUTED,
-                    22.,
-                );
-            }
-            column()
-                .modifier(Modifier::new().weight(1.))
-                .item_spacing(Dp(4.))
-                .children(details.clone());
-            picker();
+            weighted_at(
+                Modifier::new().weight(1.),
+                "Update firmware",
+                24.,
+                INK,
+                500,
+                false,
+            );
+            button()
+                .variant(ButtonVariant::Text)
+                .animate_pressed_shape(remember(editor::motion_enabled).get())
+                .accessibility_label(if open {
+                    "Hide advanced options"
+                } else {
+                    "Advanced options"
+                })
+                .on_click(move || more.set(!more.get()))
+                .child(move || {
+                    row()
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .item_spacing(Dp(6.))
+                        .children(move || {
+                            weighted("Advanced options", 14., ACCENT, 500);
+                            symbol(
+                                if open {
+                                    round::ARROW_DROP_UP_SVG
+                                } else {
+                                    round::ARROW_DROP_DOWN_SVG
+                                },
+                                ACCENT,
+                                20.,
+                            );
+                        });
+                });
         });
-    if replace {
-        chip("Use included firmware", false, move || {
-            ui.with_mut(|s| {
-                s.files.result[kind as usize] = None;
-                s.files.simulation.clear(kind);
-                s.files.loader.invalidate();
-            })
-        });
-    }
 }
-
-fn firmware_divider() {
-    surface()
-        .modifier(Modifier::new().fill_max_width().height(Dp(1.)))
-        .style(fill(CHIP));
-}
-
 pub fn firmware(ui: Ui, width: f64) {
     let width = width.min(840.);
     boxed()
@@ -1115,28 +1075,19 @@ pub fn firmware(ui: Ui, width: f64) {
         });
 }
 fn firmware_content(ui: Ui, width: f64) {
-    #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
-    if ui.with(|s| s.files.loader_running()) {
-        loader::panel(ui, width);
+    let more = remember(|| false);
+    let expanded = remember(|| false);
+    #[cfg(any(windows, target_family = "wasm"))]
+    if ui.with(|s| s.files.loader.running()) {
+        loader::panel(ui, width, false);
         return;
     }
     sync_bundle(ui);
     #[cfg(any(windows, target_family = "wasm"))]
-    loader::panel(ui, width);
-    let more = remember(|| false);
-    let expanded = remember(|| false);
-    #[cfg(any(windows, target_family = "wasm"))]
     {
-        chip(
-            if more.get() {
-                "Hide advanced options"
-            } else {
-                "Advanced options"
-            },
-            more.get(),
-            move || more.set(!more.get()),
-        );
-        if !more.get() {
+        firmware_heading(more);
+        loader::panel(ui, width, more.get());
+        if !more.get() || ui.with(|s| s.files.loader.reviewing()) {
             return;
         }
     }
