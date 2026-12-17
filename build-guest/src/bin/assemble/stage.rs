@@ -139,6 +139,11 @@ pub(super) fn prepare(root: &Path, out: &Path) -> Result<()> {
             }
         }
     }
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(out.join("isycat/src/lib.rs"))?
+        .write_all(super::compiler::TRACK.as_bytes())?;
     cargo(&out, &["metadata", "--offline", "--format-version", "1"])?;
     check_lock(&lock, &fs::read_to_string(out.join("Cargo.lock"))?)?;
     cargo(&out, &["vendor", "--frozen", "--versioned-dirs", "vendor"])?;

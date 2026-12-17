@@ -12,6 +12,18 @@ The packager runs no package manager and downloads nothing. It needs a prepared 
 
 Use the target's own architecture in the builder VM. A cross-compiled worker does not change the architecture of Cargo, rustc or the programs that Cargo runs during a build.
 
+## Check a release workspace offline
+
+Run this optional check on a trusted release checkout with the ARM target installed. It works on Windows as well as Linux. Choose a new output directory.
+
+```sh
+cargo run --offline --locked --manifest-path build-guest/Cargo.toml --bin assemble -- qualify target/guest-check
+```
+
+The command stages the checked-out firmware, vendors its locked dependencies from the local cache and switches to an empty Cargo home for all six ARM builds. It uses the host's stock Cargo and rustc. It never accepts a project or source from the editor. For each of native and combined firmware it validates the initial application, changes the Game mode substitution key in the disposable copy and restores it. Both edits receive the same backdated timestamp. The check fails if the edited bytes are unchanged or the restored bytes differ. It prints per-build seconds and application sizes. These timings describe the host compiler. Use the finished disk to measure VM or browser latency.
+
+The staged library reads a dedicated edit revision through Rust's `option_env!`. The guest increments the revision for each request so Cargo can detect source changes even when the filesystem reports the same modification time. This affects the staged application only. A missing or malformed revision stops the build. Keep the warm disk and its Cargo cache together.
+
 ## Prepare inputs
 
 Record the release commit, exact base and toolchain digests, Cargo lockfile, compiler version, GNU tar and e2fsprogs versions, mke2fs configuration and release timestamp. Reuse those inputs for a rebuild. A complete kit is a directory containing the following entries.
@@ -64,7 +76,7 @@ umount guest-root/proc
 trap - EXIT
 ```
 
-Warmup uses exactly the worker's offline build environment, compiles native and combined firmware, validates both ARM ELFs and writes `/work/.ditto-prepared` only after success. No editor payload is involved. Keep the Cargo cache and compiled artifacts at their original paths. Review the image contents for credentials and unrelated files before packaging.
+Warmup runs the same six builds and edit checks in the worker's offline build environment. It writes `/work/.ditto-prepared` only after success. Keep the Cargo cache, revision file and compiled artifacts at their original paths. Review the image contents for credentials and unrelated files before packaging.
 
 ## Pack and verify
 
