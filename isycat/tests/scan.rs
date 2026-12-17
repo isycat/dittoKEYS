@@ -9,6 +9,27 @@ fn press(e: &mut Engine<88>, id: &str, down: bool, t: u32) -> Vec<Event> {
     v
 }
 #[test]
+fn bootloader_hold_fires_once_on_release_across_wrap() {
+    for duration in [499, 500, 3000] {
+        let mut engine = Engine::new(SETTINGS);
+        let start = u32::MAX - 250;
+        press(&mut engine, "fn", true, start - 1);
+        let mut events = press(&mut engine, "b", true, start);
+        let end = start.wrapping_add(duration);
+        engine.tick(end, false, &mut |event| events.push(event));
+        events.extend(press(&mut engine, "fn", false, end));
+        let resets = |list: &[Event]| {
+            list.iter()
+                .filter(|e| matches!(e, Event::Action(0x7c00)))
+                .count()
+        };
+        assert_eq!(resets(&events), 0);
+        events.extend(press(&mut engine, "b", false, end));
+        events.extend(press(&mut engine, "b", false, end.wrapping_add(1)));
+        assert_eq!(resets(&events), usize::from(duration >= 500));
+    }
+}
+#[test]
 fn stable_for_full_interval_across_microsecond_wrap() {
     let mut engine = Engine::new(SETTINGS);
     let mut rows = [0; 11];

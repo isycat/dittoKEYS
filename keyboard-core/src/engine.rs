@@ -276,11 +276,7 @@ impl<const N: usize> Engine<N> {
                     h.code = self.settings.tap_hold[(h.code - 0x7e0a) as usize].1;
                     dirty = true;
                 }
-                0x7e06 if elapsed >= 500 => {
-                    h.code = 0;
-                    out(Event::Action(0x7c00))
-                }
-                0x7e06 | 0x7e0a..=0x7e0d => self.timed = true,
+                0x7e0a..=0x7e0d => self.timed = true,
                 _ => {}
             }
         }
@@ -302,6 +298,10 @@ impl<const N: usize> Engine<N> {
         self.tick(now, down, out);
         if !down {
             let h = core::mem::take(&mut self.held[i]);
+            // v12 MD_BOOT measures the hold on release, even if Fn went up first.
+            if h.code == 0x7e06 && now.wrapping_sub(h.since) >= 500 {
+                out(Event::Action(0x7c00));
+            }
             if self.navigation == Some(i) {
                 self.navigation = None;
             }
@@ -484,7 +484,7 @@ impl<const N: usize> Engine<N> {
                 self.restore_navigation();
             }
         }
-        self.timed |= h.down && matches!(h.code, 0x7e06 | 0x7e0a..=0x7e0d);
+        self.timed |= h.down && matches!(h.code, 0x7e0a..=0x7e0d);
         self.held[i] = h;
         self.refresh(out)
     }
