@@ -1,4 +1,5 @@
 //! Build and check the Windows GUI without executing it.
+mod compiler;
 use std::{
     env, fs,
     io::{self, Write},
@@ -20,6 +21,21 @@ fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let target = root.join("target");
     let dist = root.join("dist/windows");
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [arg] if arg == "--verify-gui" => {
+            return compiler::verify_gui(&dist.join(EXE));
+        }
+        [arg, runtime] if arg == "--compiler" => {
+            return compiler::package(root, Path::new(runtime));
+        }
+        _ => {
+            return Err(
+                "Usage: windows-package [--verify-gui | --compiler TRUSTED_VM_DIRECTORY]".into(),
+            );
+        }
+    }
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(root)
@@ -106,6 +122,12 @@ fn verify(image: &[u8]) -> Result<()> {
     let directories = optional + 112;
     if word(0)? != 0x5a4d
         || dword(pe)? != 0x4550
+        || word(pe + 4)?
+            != if cfg!(target_arch = "aarch64") {
+                0xaa64
+            } else {
+                0x8664
+            }
         || word(optional)? != 0x20b
         || word(optional + 68)? != 2
         || size < 112 + 14 * 8

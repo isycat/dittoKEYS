@@ -3,5 +3,25 @@
 version = 4
 
 [[package]]
+name = "build-guest"
+version = "0.1.0"
+dependencies = [
+ "build-vm",
+ "firmware-image",
+]
+
+[[package]]
+name = "build-vm"
+version = "0.1.0"
+
+[[package]]
+name = "firmware-image"
+version = "0.1.0"
+
+[[package]]
 name = "windows-package"
 version = "0.1.0"
+dependencies = [
+ "build-guest",
+ "build-vm",
+]
