@@ -238,7 +238,7 @@ impl Editor {
     }
     pub fn edit(&mut self, change: impl FnOnce(&mut Config)) {
         self.adjusting = None;
-        if self.busy {
+        if self.busy || self.files.loader_running() {
             return;
         }
         let before = self.config.clone();
@@ -255,7 +255,7 @@ impl Editor {
     }
     /// Keep a slider drag live without consuming the undo history per pixel.
     pub fn adjust(&mut self, gesture: Arc<()>, change: impl FnOnce(&mut Config)) {
-        if self.busy {
+        if self.busy || self.files.loader_running() {
             return;
         }
         if self
@@ -278,7 +278,7 @@ impl Editor {
     }
     pub fn history(&mut self, undo: bool) {
         self.adjusting = None;
-        if self.busy {
+        if self.busy || self.files.loader_running() {
             return;
         }
         let (from, to) = if undo {
@@ -358,6 +358,10 @@ impl Editor {
         *self.drag.lock().unwrap() = start;
     }
     pub fn navigate(&mut self, page: Page) {
+        if self.files.loader_running() {
+            return;
+        }
+        self.request_read = false;
         self.set_drag(None);
         self.drop_target = None;
         self.page = page;

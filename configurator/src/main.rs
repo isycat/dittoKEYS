@@ -53,7 +53,7 @@ type Ui = State<Editor>;
 fn finish_transfer(
     e: &mut Editor,
     result: Result<connection::Read, String>,
-    apply: bool,
+    _apply: bool,
     keep: bool,
 ) {
     e.busy = false;
@@ -82,6 +82,7 @@ fn finish_transfer(
             e.device = Some(read.device);
             let (config, locks, voltage) = read.snapshot;
             e.read(config, locks, voltage);
+            e.files.keyboard_read();
             if let Some(groups) = groups {
                 e.edit(|c| {
                     let active = c.game.active;
@@ -90,15 +91,6 @@ fn finish_transfer(
                     c.settings.groups = groups;
                 });
                 e.load_text(e.text_slot);
-                e.status =
-                    "Connected. Review your local settings, then select Apply to send them.".into();
-            } else {
-                e.status = if apply {
-                    "Configuration sent"
-                } else {
-                    "Read from keyboard"
-                }
-                .into();
             }
         }
         Err(error) => {
@@ -111,7 +103,7 @@ fn finish_transfer(
 
 fn transfer(state: Ui, apply: bool, keep: bool) {
     let action = state.with_mut(|e| {
-        if e.busy {
+        if e.busy || e.files.loader_running() {
             return None;
         }
         if !apply && e.changed() && !e.request_read {
@@ -159,53 +151,10 @@ fn body(ui: Ui, width: f64) {
             spacer().modifier(size(1., 16.));
         });
 }
-fn transfer_status(ui: Ui) {
-    let e = ui.get();
-    if e.page != Page::Layout && !e.status.is_empty() {
-        note(e.status.clone(), if e.busy { TEAL } else { WARN });
-    }
-    if e.page != Page::Layout && e.request_read && !e.busy {
-        wrap(move || {
-            button("Keep local edits", true, true, move || {
-                transfer(ui, false, true)
-            });
-            chip("Replace with keyboard settings", false, move || {
-                transfer(ui, false, false)
-            });
-            chip("Cancel", false, move || {
-                ui.with_mut(|s| {
-                    s.request_read = false;
-                    s.status.clear();
-                })
-            });
-        });
-    }
-}
-
 fn workspace(ui: Ui, width: f64) {
     let margin = (width * 0.015).max(16.);
-    let running = ui.with(|s| s.files.loader_running());
     #[cfg(all(target_family = "wasm", feature = "loader-test"))]
-    loader_guard::set(running);
-    if running {
-        // A separate scroll region always starts at the status, even when
-        // the confirmation button was far down the firmware page.
-        let scroll = remember(ScrollableController::new);
-        column()
-            .modifier(
-                Modifier::new()
-                    .width(Dp(width))
-                    .fill_max_height()
-                    .padding_symmetric(Dp(margin), Dp(margin))
-                    .vertical_scroll(scroll),
-            )
-            .item_spacing(Dp(12.))
-            .children(move || {
-                files::firmware(ui, width - 2. * margin);
-                note("Keep this window open and the keyboard plugged in until the operation finishes.", WARN);
-            });
-        return;
-    }
+    loader_guard::set(ui.with(|s| s.files.loader_running()));
     let wide = width >= 900.;
     // The rail begins at the window frame. Only the editor column
     // reserves vertical space for the device and transfer controls.
@@ -221,7 +170,6 @@ fn workspace(ui: Ui, width: f64) {
                 .modifier(Modifier::new().weight(1.).fill_max_height())
                 .children(move || {
                     header(ui, editor_width, wide);
-                    transfer_status(ui);
                     row()
                         .modifier(Modifier::new().weight(1.).fill_max_width())
                         .children(move || {
@@ -342,6 +290,107 @@ mod transfer_tests {
             snapshot: (c, 3, 4990),
             device: Arc::new(d),
             link: None,
+        }
+    }
+    #[test]
+    fn successful_read_and_apply_leave_device_feedback_in_the_header() {
+        for apply in [false, true] {
+            let mut editor = Editor::default();
+            editor.status = "Reading keyboard…".into();
+            finish_transfer(&mut editor, Ok(read(device())), apply, false);
+            assert!(editor.connected && editor.status.is_empty());
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    mod feedback {
+        use super::*;
+        use compost_ui::{MOUSE_POINTER_ID, PressKeyEventType, PxPosition, headless::*};
+
+        fn fixture(choose: bool) {
+            let ui = remember(move || {
+                let mut e = Editor::default();
+                if choose {
+                    e.request_read = true;
+                    e.status = "Choose which settings to keep".into();
+                } else {
+                    finish_transfer(
+                        &mut e,
+                        Err("Keyboard disconnected. Reconnect to continue.".into()),
+                        false,
+                        false,
+                    );
+                }
+                e
+            });
+            material_theme()
+                .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+                .child(move || {
+                    surface()
+                        .style(fill(BG))
+                        .modifier(Modifier::new().fill_max_size())
+                        .child(move || workspace(ui, 1120.));
+                });
+        }
+        #[compost]
+        fn disconnected() {
+            fixture(false);
+        }
+        #[compost]
+        fn choosing() {
+            fixture(true);
+        }
+
+        #[test]
+        #[ignore = "Requires a graphics adapter"]
+        fn device_feedback_preserves_keyboard_position() {
+            for (entry, name, dismiss) in [
+                (EntryPoint::new(disconnected), "error", "Dismiss"),
+                (EntryPoint::new(choosing), "edits", "Cancel"),
+            ] {
+                let mut r = entry
+                    .package(ComponentsPackage)
+                    .into_headless(HeadlessConfig {
+                        width: 1120,
+                        height: 720,
+                        scale_factor: 1.,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                r.render_frames(6);
+                write_png_file(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join(format!("../target/device-feedback-{name}.png")),
+                    1120,
+                    720,
+                    &r.read_pixels().unwrap(),
+                )
+                .unwrap();
+                let bounds = |r: &HeadlessRenderer, label: &str| {
+                    let b = r
+                        .inspect_components()
+                        .matching_label(label)
+                        .find_map(|n| n.bounds())
+                        .unwrap_or_else(|| panic!("Missing {label}"));
+                    [b.x, b.y, b.width, b.height]
+                };
+                let before = bounds(&r, "a: A");
+                let [x, y, w, h] = bounds(&r, dismiss);
+                let [_, dy, _, dh] = bounds(&r, "Device settings");
+                assert!((y + h / 2. - dy - dh / 2.).abs() <= 2.);
+                let p = PxPosition::from_f32_xy(x + w / 2., y + h / 2.);
+                r.pointer_move(MOUSE_POINTER_ID, p);
+                r.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+                r.step_frame();
+                r.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+                r.render_frames(4);
+                assert!(
+                    r.inspect_components()
+                        .matching_label(dismiss)
+                        .next()
+                        .is_none()
+                );
+                assert_eq!(before, bounds(&r, "a: A"));
+            }
         }
     }
     #[test]
