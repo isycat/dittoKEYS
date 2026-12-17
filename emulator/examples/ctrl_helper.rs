@@ -1,0 +1,263 @@
+//! Offline replay of the compiled Drop CTRL RAM helper, without any vendor
+//! binary. From the repo root, after building target/ctrl-helper.bin:
+//! cargo run --manifest-path emulator/Cargo.toml --example ctrl_helper -- target/ctrl-helper.bin
+//! Append --read-only when replaying the read-only helper build.
+use unicorn_engine::{
+    RegisterARM as Reg, Unicorn,
+    unicorn_const::{Arch, Mode, Permission},
+};
+
+const LOAD: u64 = 0x20018000;
+const MAIL: u64 = LOAD + 0x40;
+const BUFFER: u32 = 0x20019000;
+const RETURN: u64 = 0x2001ffe0;
+const SIZE: usize = 0x40000;
+const BLOCK: usize = 8192;
+const PAGE: usize = 512;
+type Cpu<'a> = Unicorn<'a, Nvm>;
+
+// Keep flash, page latch and address register independent. No CPU store
+// reaches flash until the controller sees a valid WP command.
+struct Nvm {
+    flash: Vec<u8>,
+    latch: Option<Vec<u8>>,
+    addr: usize,
+    busy: bool,
+    commands: Vec<u64>,
+    ctrl: u16,
+    flags: u16,
+    lock: u32,
+    blocks: u8,
+    status: u16,
+}
+impl Nvm {
+    fn new() -> Self {
+        Self {
+            flash: (0..SIZE).map(|i| (i ^ (i >> 8)) as u8).collect(),
+            latch: None,
+            addr: 0,
+            busy: false,
+            commands: vec![],
+            ctrl: 0xc504,
+            flags: 1,
+            lock: 0xfffffffc,
+            blocks: 1,
+            status: 0xd10,
+        }
+    }
+    fn read(&mut self, offset: u64, len: usize) -> u64 {
+        match (offset, len) {
+            (0x2018, 4) => 0x60060306,
+            (0x4000, 2) => self.ctrl.into(),
+            (0x4008, 4) => 0x80060200,
+            (0x400e, 2) => 0,
+            (0x4010, 2) => self.flags.into(),
+            (0x4012, 2) => {
+                let ready = !std::mem::take(&mut self.busy);
+                let loaded = self.latch.as_ref().is_some_and(|p| !p.is_empty());
+                (self.status | (u16::from(loaded) << 2) | u16::from(ready)).into()
+            }
+            (0x4014, 4) => self.addr as u64,
+            (0x4018, 4) => self.lock.into(),
+            (0x402c, 4) => 0x40000 | (u64::from(self.blocks) << 8),
+            _ => panic!("unexpected peripheral read {offset:#x}/{len}"),
+        }
+    }
+    fn writable(&self, addr: usize) {
+        assert!(!self.busy && (0x4000..0x38000).contains(&addr));
+        assert!(addr < SIZE - 2 * BLOCK * usize::from(self.blocks));
+        assert_ne!(self.lock & (1 << (addr / BLOCK)), 0);
+    }
+    fn write(&mut self, offset: u64, len: usize, value: u64) {
+        assert!(!self.busy);
+        assert_eq!(self.ctrl & 0xc030, 0xc000);
+        if (offset, len) == (0x4014, 4) {
+            self.writable(value as usize);
+            self.addr = value as usize;
+            return;
+        }
+        assert_eq!((offset, len), (0x4004, 2));
+        match value {
+            0xa501 => {
+                self.writable(self.addr);
+                assert_eq!(self.addr % BLOCK, 0);
+                self.flash[self.addr..self.addr + BLOCK].fill(0xff);
+            }
+            0xa515 => self.latch = Some(Vec::with_capacity(PAGE)),
+            0xa503 => {
+                self.writable(self.addr);
+                let page = self.latch.take().unwrap();
+                assert_eq!(page.len(), PAGE);
+                let start = self.addr / PAGE * PAGE;
+                for (to, from) in self.flash[start..start + PAGE].iter_mut().zip(page) {
+                    *to &= from;
+                }
+            }
+            _ => panic!("unexpected NVM command {value:#x}"),
+        }
+        self.commands.push(value);
+        self.busy = true;
+    }
+}
+fn word(b: &[u8]) -> u32 {
+    u32::from_le_bytes(b[..4].try_into().unwrap())
+}
+fn checksum(data: &[u8]) -> u32 {
+    data.chunks_exact(4)
+        .fold(0u32, |sum, b| sum.rotate_left(5) ^ word(b))
+}
+fn machine(image: &[u8]) -> Cpu<'static> {
+    let mut c = Unicorn::new_with_data(Arch::ARM, Mode::THUMB | Mode::MCLASS, Nvm::new()).unwrap();
+    c.mem_map(0x20000000, 128 * 1024, Permission::ALL).unwrap();
+    c.mem_write(LOAD, image).unwrap();
+    c.mmio_map(
+        0x41000000,
+        0x5000,
+        Some(|c: &mut Cpu, a, n| c.get_data_mut().read(a, n)),
+        Some(|c: &mut Cpu, a, n, v| c.get_data_mut().write(a, n, v)),
+    )
+    .unwrap();
+    c.mmio_map(
+        0,
+        SIZE,
+        Some(|c: &mut Cpu, a: u64, n: usize| {
+            assert!(!c.get_data().busy);
+            assert_eq!(n, 4);
+            let i = a as usize;
+            assert!(i + 4 <= SIZE - 2 * BLOCK * usize::from(c.get_data().blocks));
+            word(&c.get_data().flash[i..]).into()
+        }),
+        Some(|c: &mut Cpu, a: u64, n: usize, v: u64| {
+            assert_eq!(n, 4);
+            let a = a as usize;
+            let state = c.get_data_mut();
+            state.writable(a);
+            let page = state.latch.as_mut().expect("store before PBC");
+            assert_eq!(a % PAGE, page.len());
+            assert!(page.is_empty() || state.addr + 4 == a);
+            page.extend_from_slice(&(v as u32).to_le_bytes());
+            state.addr = a;
+        }),
+    )
+    .unwrap();
+    c
+}
+fn mail(cmd: u32, addr: u32, n: u32, sum: u32) -> [u32; 9] {
+    [cmd, 5, BUFFER, n, addr, !addr, !n, !cmd, sum]
+}
+fn call(c: &mut Cpu, image: &[u8], m: [u32; 9], success: bool) -> u32 {
+    c.mem_write(
+        MAIL,
+        &m.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let sp = u64::from(word(image)) - 4;
+    for (r, v) in [
+        (Reg::SP, sp),
+        (Reg::PRIMASK, 0),
+        (Reg::LR, RETURN | 1),
+        (Reg::R4, 0x1234abcd),
+    ] {
+        c.reg_write(r, v).unwrap();
+    }
+    c.emu_start(word(&image[4..]).into(), RETURN, 0, 500_000)
+        .unwrap();
+    assert_eq!(c.reg_read(Reg::PC).unwrap(), RETURN);
+    assert_eq!(c.reg_read(Reg::SP).unwrap(), sp);
+    assert_eq!(c.reg_read(Reg::PRIMASK).unwrap(), 0);
+    assert_eq!(c.reg_read(Reg::R4).unwrap(), 0x1234abcd);
+    let reply = c.mem_read_as_vec(MAIL, 36).unwrap();
+    let r = reply.chunks_exact(4).map(word).collect::<Vec<_>>();
+    assert_eq!(r[0], !m[0]);
+    assert_eq!(r[1] == 0, success, "mail {m:x?} -> {r:x?}");
+    assert_eq!(r[2], if success { m[3] } else { 0 });
+    r[8]
+}
+fn main() {
+    let image = std::fs::read(std::env::args_os().nth(1).expect("helper.bin")).unwrap();
+    assert_eq!(word(&image), 0x2001c610);
+    assert!(image.len() <= 4096);
+    let mut c = machine(&image);
+    let mut expected = c.get_data().flash.clone();
+    for base in (0..0x3c000).step_by(BLOCK) {
+        let sum = call(&mut c, &image, mail(3, base as u32, BLOCK as u32, 0), true);
+        let b = c.mem_read_as_vec(BUFFER.into(), BLOCK).unwrap();
+        assert_eq!(b, &expected[base..base + BLOCK]);
+        assert_eq!(sum, checksum(&b));
+    }
+    assert!(c.get_data().commands.is_empty());
+    println!("helper READ: 30 blocks including address zero, bytes and checksums match");
+    if std::env::args_os()
+        .nth(2)
+        .is_some_and(|s| s == "--read-only")
+    {
+        call(&mut c, &image, mail(0x13, 0x4000, 8192, 0), false);
+        call(&mut c, &image, mail(2, 0x4000, 512, 0), false);
+        assert!(c.get_data().commands.is_empty() && c.get_data().flash == expected);
+        println!("read-only helper rejected EB and WP without issuing commands");
+        return;
+    }
+    for base in [0x4000usize, 0x36000] {
+        call(
+            &mut c,
+            &image,
+            mail(0x13, base as u32, BLOCK as u32, 0),
+            true,
+        );
+        expected[base..base + BLOCK].fill(0xff);
+        assert!(expected == c.get_data().flash);
+        for i in (0..BLOCK).step_by(PAGE).rev() {
+            let data = (0..PAGE)
+                .map(|k| ((k * 17 + i / PAGE) ^ (k >> 7)) as u8)
+                .collect::<Vec<_>>();
+            c.mem_write(BUFFER.into(), &data).unwrap();
+            call(
+                &mut c,
+                &image,
+                mail(2, (base + i) as u32, PAGE as u32, checksum(&data)),
+                true,
+            );
+            expected[base + i..base + i + PAGE].copy_from_slice(&data);
+            assert!(expected == c.get_data().flash);
+        }
+    }
+    assert_eq!(c.get_data().commands.len(), 66);
+    println!(
+        "helper WRITE: first and last application blocks erased and programmed vectors last, protected bytes unchanged"
+    );
+    let mut c = machine(&image);
+    let original = c.get_data().flash.clone();
+    for m in [
+        mail(0x13, 0, 8192, 0),
+        mail(0x13, 0x38000, 8192, 0),
+        mail(0x13, 0x4200, 8192, 0),
+        mail(2, 0x4004, 512, 0),
+        mail(2, 0x4000, 8192, 0),
+        mail(3, 0x3c000, 512, 0),
+        mail(3, 0, 0, 0),
+        mail(3, 0, 8196, 0),
+    ] {
+        call(&mut c, &image, m, false);
+    }
+    for i in [2, 5, 6, 7] {
+        let mut m = mail(0x13, 0x4000, 8192, 0);
+        m[i] ^= 1;
+        call(&mut c, &image, m, false);
+    }
+    c.get_data_mut().flags = 0x10;
+    call(&mut c, &image, mail(3, 0, 512, 0), false);
+    c.get_data_mut().flags = 1;
+    c.get_data_mut().ctrl = 0x0534;
+    call(&mut c, &image, mail(0x13, 0x4000, 8192, 0), false);
+    c.get_data_mut().ctrl = 0xc504;
+    c.get_data_mut().lock = 0;
+    call(&mut c, &image, mail(0x13, 0x4000, 8192, 0), false);
+    assert!(c.get_data().commands.is_empty());
+    c.get_data_mut().lock = 0xfffffffc;
+    call(&mut c, &image, mail(2, 0x4000, 512, 1), false);
+    assert!(!c.get_data().commands.contains(&0xa503));
+    assert!(c.get_data().flash == original);
+    println!(
+        "helper rejects protected, malformed and checksum-failed requests without programming"
+    );
+}
