@@ -52,7 +52,10 @@ fn reply(i: usize, v: u32) {
     store(MAIL + 4 * i, v)
 }
 fn ready(loaded: bool) -> bool {
-    for _ in 0..12_000_000 {
+    wait(loaded, 12_000_000)
+}
+fn wait(loaded: bool, polls: u32) -> bool {
+    for _ in 0..polls {
         let v = half(0x12);
         if v & 1 == 0 {
             continue;
@@ -69,7 +72,63 @@ fn command(code: u16) -> bool {
         write_volatile((NVM + 4) as *mut u16, code);
         asm!("dsb", "isb", options(nostack))
     };
-    ready(false)
+    // At 120 MHz even one cycle per poll exceeds the 3 ms maximum
+    // page write time. Keep the larger budget for a 200 ms block erase.
+    wait(false, if code == 0xa501 { 12_000_000 } else { 500_000 })
+}
+#[cfg(not(read_only))]
+fn writable(addr: usize) -> bool {
+    half(0) & 0xc030 == 0xc000 && half(0x0e) == 0 && word(NVM + 0x18) & (1 << (addr / 8192)) != 0
+}
+#[cfg(not(read_only))]
+fn batch(addr: usize, n: usize) -> u32 {
+    // Reflected IEEE CRC-32. Little-endian words feed low bytes first.
+    // Check the entire transfer before even clearing the page buffer.
+    let mut crc = !0u32;
+    for i in (0..n).step_by(4) {
+        crc ^= word(BUFFER + i);
+        for _ in 0..32 {
+            crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    if !crc != mail(8) {
+        return 7;
+    }
+    for i in (0..n).step_by(4) {
+        if word(addr + i) != u32::MAX {
+            return 10;
+        }
+    }
+    for offset in (0..n).step_by(512) {
+        let page = addr + offset;
+        if !writable(page) || !wait(false, 500_000) {
+            return 4;
+        }
+        if !command(0xa515) {
+            return 6;
+        }
+        for i in (0..512).step_by(4) {
+            store(page + i, word(BUFFER + offset + i));
+            if word(NVM + 0x14) != (page + i) as u32 {
+                return 7;
+            }
+        }
+        if !wait(true, 500_000) || word(NVM + 0x14) != (page + 508) as u32 {
+            return 7;
+        }
+        if !command(0xa503) {
+            return 8;
+        }
+        for i in (0..512).step_by(4) {
+            if word(page + i) != word(BUFFER + offset + i) {
+                return 11;
+            }
+        }
+        if !wait(false, 500_000) {
+            return 3;
+        }
+    }
+    0
 }
 fn perform(cmd: u32) -> u32 {
     let n = mail(3) as usize;
@@ -110,15 +169,13 @@ fn perform(cmd: u32) -> u32 {
     }
     #[cfg(not(read_only))]
     {
-        if addr < 0x4000
-            || addr + n > 0x38000
-            || half(0) & 0xc030 != 0xc000
-            || half(0x0e) != 0
-            || word(NVM + 0x18) & (1 << (addr / 8192)) == 0
-        {
+        if addr < 0x4000 || addr + n > 0x38000 || !writable(addr) {
             return 4;
         }
         match cmd {
+            0x20 if addr > 0x4000 && (addr | n) % 512 == 0 && addr % 8192 + n <= 8192 => {
+                batch(addr, n)
+            }
             0x13 if n == 8192 && addr % 8192 == 0 => {
                 store(NVM + 0x14, addr as u32);
                 if word(NVM + 0x14) == addr as u32 && command(0xa501) {
