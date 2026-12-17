@@ -1,4 +1,5 @@
 //! Local GPU benchmark. Run with an optimized build on an otherwise idle machine.
+//! Set CARGO_PROFILE_RELEASE_OPT_LEVEL=3 to match optimized desktop packaging.
 //! cargo test --release --locked -p configurator performance::interactions -- --ignored --nocapture --test-threads=1
 //! Times include host-side rendering and submission, including any queue backpressure.
 //! There is no window, display synchronization or timed pixel readback.
@@ -129,6 +130,7 @@ fn lighting(r: &mut HeadlessRenderer, label: &str, moving: bool) {
 
 fn idle(r: &mut HeadlessRenderer, label: &str) {
     r.render_frames(18);
+    let nodes = r.inspect_components().nodes().len();
     let mut frames = [Duration::ZERO; 24];
     for frame in &mut frames {
         let start = Instant::now();
@@ -136,6 +138,7 @@ fn idle(r: &mut HeadlessRenderer, label: &str) {
         *frame = start.elapsed();
     }
     report(&format!("Idle {label}"), &mut frames);
+    println!("  {nodes} mounted nodes on {label}");
 }
 
 fn scroll(r: &mut HeadlessRenderer, label: &str, marker: &str) {
@@ -251,6 +254,14 @@ fn measure(scale_factor: f64) {
         let from = ROUTE[(i + ROUTE.len() - 1) % ROUTE.len()].0;
         report(&format!("{from} → {label}"), samples);
     }
+    // Layer switches exercise the keyboard itself without changing panels.
+    // Require a resolved key legend from the destination, not just its tab.
+    let mut layers = [Duration::ZERO; ROUNDS * 2];
+    for pair in layers.chunks_exact_mut(2) {
+        pair[0] = switch(&mut r, "AltGr", "a: å");
+        pair[1] = switch(&mut r, "Base", "a: A");
+    }
+    report("Base ↔ AltGr", &mut layers);
     for (i, (label, destination)) in ROUTE.into_iter().enumerate() {
         switch(&mut r, label, destination);
         if ROUTE[..i].iter().any(|&(prior, _)| prior == label) {
