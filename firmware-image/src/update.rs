@@ -52,6 +52,7 @@ pub enum Error {
     Geometry,
     Probe,
     Version(crate::samba::VersionReply),
+    Register(crate::samba::RegisterError),
     BackupMismatch(u32),
     NeedsErase(u32),
     Mismatch(u32),
@@ -59,7 +60,6 @@ pub enum Error {
     Interrupted,
     State,
     Transport,
-    Controller,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -72,6 +72,7 @@ impl fmt::Display for Error {
             }
             Self::Geometry => "flash size or reserved region incompatible with the images",
             Self::Probe => "incomplete or rejected SAM-BA transcript",
+            Self::Register(issue) => return issue.fmt(f),
             Self::Version(reply) => {
                 return write!(f, "unrecognized Drop bootloader V# reply {reply}");
             }
@@ -82,7 +83,6 @@ impl fmt::Display for Error {
             Self::Interrupted => "simulation interrupted",
             Self::State => "invalid operation for the current simulation state",
             Self::Transport => "bootloader connection failed or timed out",
-            Self::Controller => "flash controller reported an error or failed to become ready",
         })
     }
 }

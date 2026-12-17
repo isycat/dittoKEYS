@@ -1,7 +1,7 @@
 use firmware_image::{
     Image,
     drop_ctrl_v1::{APPLICATION, check_binary},
-    samba::{Error, Loader, Probe},
+    samba::{Error, Loader, Probe, RegisterError},
 };
 
 fn image(size: usize) -> Image {
@@ -107,21 +107,56 @@ fn read_only_transcript_and_rounded_erase_bounds() {
 fn rejects_unknown_hardware_and_unsafe_geometry() {
     let new = image(208 * 1024);
     let old = image(900);
+    let status = |value| {
+        Error::Register(RegisterError::Status {
+            value,
+            loading: false,
+        })
+    };
+    let see = |value| {
+        Error::Register(RegisterError::Seestat {
+            value,
+            required: 208 * 1024,
+        })
+    };
+    let param = |value| Error::Register(RegisterError::Param(value));
     for (steps, reply, expected) in [
         (0, b"\r\n" as &[u8], Error::Protocol),
         (1, &0x6006_0005u32.to_le_bytes(), Error::Chip),
-        (3, &0x8006_0100u32.to_le_bytes(), Error::Geometry),
-        (4, &0x0f11u16.to_le_bytes(), Error::Protection),
-        (4, &0x0d31u16.to_le_bytes(), Error::Protection),
-        (4, &0x0d01u16.to_le_bytes(), Error::Protection),
-        (4, &0x0d10u16.to_le_bytes(), Error::Busy),
-        (5, &0x0004_0300u32.to_le_bytes(), Error::Geometry),
-        (5, &0x0004_0204u32.to_le_bytes(), Error::Busy),
-        (6, &0xf7ff_ffffu32.to_le_bytes(), Error::Locked),
+        (3, &0x8006_0100u32.to_le_bytes(), param(0x8006_0100)),
+        (3, &0x0006_0200u32.to_le_bytes(), param(0x0006_0200)),
+        (3, &0x8005_0200u32.to_le_bytes(), param(0x8005_0200)),
+        (4, &0x0f11u16.to_le_bytes(), status(0x0f11)),
+        (4, &0x0d31u16.to_le_bytes(), status(0x0d31)),
+        (4, &0x0d01u16.to_le_bytes(), status(0x0d01)),
+        (4, &0x0d10u16.to_le_bytes(), status(0x0d10)),
+        (4, &0x0d15u16.to_le_bytes(), status(0x0d15)),
+        (5, &0x0004_0300u32.to_le_bytes(), see(0x0004_0300)),
+        (5, &0x0003_0200u32.to_le_bytes(), see(0x0003_0200)),
+        (5, &0x0004_0204u32.to_le_bytes(), see(0x0004_0204)),
+        (
+            6,
+            &0xf7ff_ffffu32.to_le_bytes(),
+            Error::Register(RegisterError::Runlock {
+                value: 0xf7ff_ffff,
+                mask: 0x0fff_fffc,
+            }),
+        ),
     ] {
         let mut p = Probe::new(&new, &old.bytes).unwrap();
         replay(&mut p, steps);
         assert_eq!(p.receive(reply, true), Err(expected));
+        if let Error::Register(issue) = expected {
+            let message = firmware_image::update::Error::Register(issue).to_string();
+            let address = &REPLIES[steps].0[1..9];
+            assert!(message.contains(&address.to_ascii_uppercase()), "{message}");
+            let raw = reply
+                .iter()
+                .rev()
+                .map(|b| format!("{b:02X}"))
+                .collect::<String>();
+            assert!(message.contains(&format!("0x{raw}")), "{message}");
+        }
         assert_eq!(p.receive(b"", true), Err(expected));
         assert!(p.request().is_none() && p.preview().is_none());
     }
