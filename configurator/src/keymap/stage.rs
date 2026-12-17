@@ -378,20 +378,8 @@ fn keycap(
         .into(),
         ..Default::default()
     });
-    // Most keys have a single legend. Keep the click and drag modifiers
-    // outside the text padding so the full key remains the hit target.
-    if !changed && (sub.is_empty() || h < 28.) {
-        let label = m
-            .padding(compost_ui::Insets::new(
-                Dp(pad),
-                Dp((0.1 * scale).round()),
-                Dp(0.),
-                Dp(0.),
-            ))
-            .wrap_content_height(compost_foundation::alignment::Alignment::TopStart, false);
-        weighted_at(label, text, sz, ink, 500, pixel.is_some());
-        return;
-    }
+    // Measure the legend inside a fixed-size hit target. Wrapping the text
+    // modifier to the key height costs more on scaled page switches.
     boxed()
         .modifier(m)
         .alignment(Alignment::TopStart)

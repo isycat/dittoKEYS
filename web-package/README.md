@@ -12,6 +12,17 @@ Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) on the same machine.
 Use that exact address because the server validates the Host header. Press
 Ctrl+C to stop the server before rebuilding or replacing assets.
 
+The package uses release optimizations for the WASM app and its renderer.
+To check an existing package without starting a server, set
+`DITTOKEYS_BUNDLE` to the firmware build directory used to package it.
+This developer test uses Node.js 20+ to instantiate the module with its
+generated bindings and check all three embedded firmware images and the VIA
+definition. It does not start the UI or contact a keyboard.
+
+```powershell
+cargo test --offline --locked --manifest-path web-package/Cargo.toml --test browser packaged_configurator -- --ignored --nocapture
+```
+
 ## Optional browser compiler
 
 Prepare the [32-bit Linux guest](../docs/build-guest/README.md) separately.

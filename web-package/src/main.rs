@@ -8,9 +8,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     disk::prepare(&dir)?;
     let status = Command::new(env!("CARGO"))
         .current_dir(root)
+        // Optimize the renderer and its dependencies as well as the app.
+        // Keep this setting local to the web build. Firmware optimizes for size.
+        .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "2")
         .args([
             "rustc",
             "--locked",
+            "--release",
             "-p",
             "configurator",
             "--target",
@@ -20,13 +24,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .arg(&target)
         // Keep the larger UI stack local to the WASM binary. The firmware
         // linker and cached dependency builds are unaffected.
-        .args(["--", "-C", "link-arg=-zstack-size=8388608", "-C", "opt-level=1"])
+        .args(["--", "-C", "link-arg=-zstack-size=8388608"])
         .status()?;
     if !status.success() {
         return Err("web build failed".into());
     }
     wasm_bindgen_cli_support::Bindgen::new()
-        .input_path(target.join("wasm32-unknown-unknown/debug/dittoKEYS.wasm"))
+        .input_path(target.join("wasm32-unknown-unknown/release/dittoKEYS.wasm"))
         // Keep the existing web entry point and preview server URLs stable.
         .out_name("configurator")
         .web(true)?
