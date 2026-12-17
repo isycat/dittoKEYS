@@ -130,6 +130,13 @@ $env:CTRL_TRAFFIC = "1"
 & $emu $elf
 Remove-Item Env:CTRL_BENCH, Env:CTRL_TRAFFIC
 
+# 64 remapped arrow taps, with the same lighting and performance gates
+$env:CTRL_BENCH = "1"
+$env:CTRL_BENCH_REMAP = "1"
+$env:CTRL_COMPARE = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_BENCH, Env:CTRL_BENCH_REMAP, Env:CTRL_COMPARE
+
 # Remap A to B over native raw HID and check it before and after a cold reboot
 foreach ($layout in "flash", "shared", "see") {
     $env:CTRL_STORAGE = $layout
@@ -146,6 +153,16 @@ Remove-Item Env:CTRL_VIA_SAVE
 $env:CTRL_VIA_MACRO = "1"
 & $emu $elf
 Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
+
+# Use the native-only and VIA-only ELFs from the same build-check bundle.
+# Persist in one protocol, then boot the other image on the same journal.
+$env:CTRL_STORAGE = "shared"
+$env:CTRL_REBOOT_ELF = "$bundle/via/isycat.elf"
+& $emu "$bundle/native/isycat.elf"
+$env:CTRL_VIA_SAVE = "1"
+$env:CTRL_REBOOT_ELF = "$bundle/native/isycat.elf"
+& $emu "$bundle/via/isycat.elf"
+Remove-Item Env:CTRL_REBOOT_ELF, Env:CTRL_STORAGE, Env:CTRL_VIA_SAVE
 ```
 
 - The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
@@ -193,6 +210,12 @@ In the A-to-B settings test, the controller holds STATUS.READY low during page p
 The host requires a full slot readback before the native commit reply. A positive erase delay starts with eight valid A-to-C records. The test protects the newest block and separately boots from each incomplete prefix of the four replacement pages after erasure. Each boot must still produce C without rewriting storage. This checks recovery at page boundaries only. The model does not simulate torn bits within a page, brownouts, instruction fetch stalls, real erase durations or SmartEEPROM wear leveling.
 
 ### Interpreting timing
+
+`CTRL_BENCH_REMAP` adds four holds to the benchmark. Each of Alt, Ctrl, Ctrl+Alt and Ctrl+Shift remains down through four repetitions of Left, Left, Right, Right. The 16 ms taps begin 28,137 µs apart within a group. Latency ends at the report containing the transformed usage or its release. The full packet comparison also checks every intermediate modifier and F22 report. With both images supplied, `CTRL_COMPARE` requires lower scan instruction counts at median and p99 and lower modeled host press and release times at median and p95.
+
+The remap comparison also checks that each driver on both images stays within 5% of the 100 fps target and that the difference between images stays within the same tolerance. Rust must produce at least as many frames as v12. The timing report prints the slowest transformed press and its intermediate keyboard packets, including submission and host arrival times. Shift `CTRL_FRAME_US` to test how often the USB frame boundary changes the outcome. A passing run covers only that phase and build.
+
+`CTRL_REBOOT_ELF` selects a second ARM image and switches protocols after a keymap save. The host checks both the physical A switch and its new B binding through VIA or a fresh native snapshot with verified digest. No write is allowed on the second boot.
 
 Startup runs at an accelerated rate until the LED shutdown line is released and the scanner has strobed row zero at least 24 times. Each subsequent emulated instruction costs two assumed core cycles at 120 MHz for Rust and 48 MHz for v12. LED bus transactions use a 580 kHz clock model. The scanner sees the same active-low inputs. The benchmark reports instruction counts between row-zero strobes, time to firmware submission, then time to the next modeled 1 ms host poll. The minimum stack pointer covers the executed paths only.
 

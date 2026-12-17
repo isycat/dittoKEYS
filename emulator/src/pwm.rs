@@ -72,8 +72,11 @@ impl Capture {
         {
             let p = phase(us, &colors);
             let (time, first) = *start.get_or_insert((us, p));
+            // Hue wraps every 2.048 s at this speed. Keep the two-step
+            // tolerance circular at the seam in the longer remap sweep.
+            let expected = first.wrapping_add(((us - time) / 8000) as u8);
             assert!(
-                u64::from(p.wrapping_sub(first)).abs_diff((us - time) / 8000) <= 2,
+                (p.wrapping_sub(expected) as i8).unsigned_abs() <= 2,
                 "wrong gradient speed at {us}"
             );
             for (led, c) in LEDS.iter().zip(colors) {

@@ -196,7 +196,9 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             pins &= !2;
         }
     } else if m.scenario == Scenario::Bench {
-        if row == 3 && crate::bench::down(m.elapsed_us()) {
+        if m.remap_bench {
+            pins &= !crate::bench::remap_keys(row, m.elapsed_us());
+        } else if row == 3 && crate::bench::down(m.elapsed_us()) {
             pins &= !2;
         }
     } else {
