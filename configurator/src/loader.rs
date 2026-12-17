@@ -248,6 +248,51 @@ pub(super) fn panel(ui: Ui, width: f64) {
 mod tests {
     use super::*;
     use std::io::{self, Cursor};
+
+    #[cfg(feature = "loader-test")]
+    #[compost]
+    fn active_update() {
+        let ui = remember(|| {
+            let mut editor = Editor::default();
+            editor.files.loader.running = true;
+            editor.files.loader.status = Some(Ok("Verifying application".into()));
+            editor.busy = true;
+            editor
+        });
+        material_theme()
+            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+            .child(move || crate::workspace(ui, 720.));
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[test]
+    #[ignore = "Requires a graphics adapter"]
+    fn update_keeps_progress_visible_without_edit_controls() {
+        let mut renderer = EntryPoint::new(active_update)
+            .package(ComponentsPackage)
+            .into_headless(compost_ui::headless::HeadlessConfig {
+                width: 1080,
+                height: 600,
+                scale_factor: 1.5,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.render_frames(3);
+        let tree = renderer.inspect_components();
+        let progress = tree
+            .matching_label("Verifying application")
+            .find_map(|n| n.bounds())
+            .unwrap();
+        assert!(progress.y >= 0. && progress.y + progress.height <= 600.);
+        for label in [
+            "Find bootloader",
+            "Save firmware .bin",
+            "Offline update simulation",
+            "Keymap",
+        ] {
+            assert!(tree.matching_label(label).next().is_none(), "{label}");
+        }
+    }
     // An independent, fragmented serial peer. Fail on any command other
     // than mode negotiation and the exact expected register/application reads.
     struct Link {
