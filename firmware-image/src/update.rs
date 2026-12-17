@@ -1,6 +1,8 @@
-//! Offline Drop CTRL v1 application update rehearsal. No transport, device
-//! commands or boot simulation. Erasing vectors first and writing them last
-//! is a model, not an atomic switch or a guarantee of physical recovery.
+//! Drop CTRL v1 application update plan. The default build only simulates
+//! flash. The experimental device adapter uses independent serial readback.
+//! Writing vectors last cannot guarantee recovery during power loss.
+#[cfg(any(test, feature = "loader-test"))]
+pub mod device;
 mod fingerprint;
 mod recovery;
 pub use recovery::MAX_RECORD_BYTES;
@@ -55,6 +57,8 @@ pub enum Error {
     Protected,
     Interrupted,
     State,
+    Transport,
+    Controller,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -73,6 +77,8 @@ impl fmt::Display for Error {
             Self::Protected => "flash outside the planned erase blocks changed",
             Self::Interrupted => "simulation interrupted",
             Self::State => "invalid operation for the current simulation state",
+            Self::Transport => "bootloader connection failed or timed out",
+            Self::Controller => "flash controller reported an error or failed to become ready",
         })
     }
 }

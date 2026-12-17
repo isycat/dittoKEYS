@@ -21,3 +21,19 @@ Any mismatch or missing input exits with failure.
 The model uses synthetic bootloader and storage contents. This test never
 contacts a keyboard. It cannot verify physical recovery, arbitrary bit
 failures during power loss, or whether the application will boot.
+
+### Test the serial driver offline
+
+Set `DITTOKEYS_V12` to the known v12 binary and `DITTOKEYS_BUNDLE` to the
+directory containing the three protocol folders. From the repository root run
+
+```powershell
+cargo test --locked --manifest-path firmware-image/Cargo.toml --features loader-test
+cargo test --locked --manifest-path firmware-image/Cargo.toml --features loader-test v12_install -- --ignored --nocapture
+```
+
+The second command installs each image through a simulated serial peer and
+restores the original bytes with a fresh session. Neither command opens a
+port. The peer models commands and flash contents. Actual controller timing,
+ECC faults and bootloader support for direct register writes require a spare
+board and an independent recovery method.

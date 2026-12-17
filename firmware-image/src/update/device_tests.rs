@@ -1,0 +1,447 @@
+//! Independent, in-memory Drop loader peer. Implements the normal-mode
+//! grammar from Massdrop/mdloader mdloader_common.h and mdloader_win32.c,
+//! and manual NVM commands from Microchip DS60001507F §§25.6 and 25.8.
+//! No serial port, boot simulation or assumptions about USB write pacing.
+use super::*;
+use crate::update::tests::image;
+use alloc::{vec, vec::Vec};
+use core::task::{Context, Poll, Waker};
+
+const START: usize = 0x4000;
+const SECTOR: usize = 8192;
+const ROW: usize = 512;
+const ORIGINAL: u16 = 0x0534; // Auto page write, nonzero wait states.
+const MANUAL: u16 = (ORIGINAL & !0x30) | 0xc000;
+const SERIAL: [u8; 16] = *b"test-unit-000001";
+
+fn complete<T>(future: impl Future<Output = T>) -> T {
+    let mut future = core::pin::pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    match future.as_mut().poll(&mut context) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("memory peer never yields"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fault {
+    None,
+    IgnoreManual,
+    WrongAddress,
+    StuckBusy,
+    CacheEnabledAfterErase,
+    Flags(u16),
+    DropWord(usize),
+    StorageChanged,
+    ReadEcc,
+    Disconnect,
+    BadRead(usize),
+}
+
+struct Peer {
+    flash: Vec<u8>,
+    end: usize,
+    uid: [u8; 16],
+    locks: u32,
+    ahbmask: u32,
+    cache_status: u32,
+    ctrl: u16,
+    flags: u16,
+    addr: usize,
+    page: [u8; ROW],
+    loaded: Option<usize>,
+    busy: bool,
+    fault: Fault,
+    injected: bool,
+    writes: usize,
+    erased: Vec<usize>,
+    programmed: Vec<usize>,
+}
+
+impl Peer {
+    fn new(backup: &[u8], span: usize) -> Self {
+        let mut flash = vec![0xff; 256 * 1024];
+        flash[..START].fill(0xa5);
+        flash[START..START + backup.len()].copy_from_slice(backup);
+        flash[0x38000..].fill(0x5a);
+        Self {
+            flash,
+            end: START + span,
+            uid: SERIAL,
+            locks: 0xffff_fffc,
+            ahbmask: 0x00ff_ffff,
+            cache_status: 0,
+            ctrl: ORIGINAL,
+            flags: 1, // DONE is sticky, including before the first command.
+            addr: 0,
+            page: [0xff; ROW],
+            loaded: None,
+            busy: false,
+            fault: Fault::None,
+            injected: false,
+            writes: 0,
+            erased: Vec::new(),
+            programmed: Vec::new(),
+        }
+    }
+
+    fn half(&mut self, address: usize) -> Result<u16, Error> {
+        Ok(match address {
+            0x41004000 => self.ctrl,
+            0x41004010 => self.flags,
+            0x41004012 => {
+                let ready = !self.busy;
+                if self.busy && self.fault == Fault::StuckBusy {
+                    self.injected = true;
+                } else {
+                    self.busy = false;
+                }
+                0x0d10 | (u16::from(self.loaded.is_some()) << 2) | u16::from(ready)
+            }
+            _ => return Err(Error::Transport),
+        })
+    }
+
+    fn word(&self, address: usize) -> Result<u32, Error> {
+        let uid = |i| u32::from_le_bytes(self.uid[i..i + 4].try_into().unwrap());
+        Ok(match address {
+            0x40000810 => self.ahbmask,
+            0x4100600c => {
+                assert_ne!(self.ahbmask & 0x100, 0, "access to unclocked CMCC");
+                self.cache_status
+            }
+            0x41002018 => 0x6006_0006,
+            0x41004008 => 0x8006_0200,
+            0x41004014 => self.addr as u32,
+            0x41004018 => self.locks,
+            0x4100402c => 0x0004_0100,
+            0x008061fc => uid(0),
+            0x00806010 => uid(4),
+            0x00806014 => uid(8),
+            0x00806018 => uid(12),
+            _ => return Err(Error::Transport),
+        })
+    }
+
+    fn control(&mut self, address: usize, value: u16) -> Result<(), Error> {
+        self.writes += 1;
+        if address == 0x41004000 {
+            assert!(
+                matches!(value, MANUAL | ORIGINAL),
+                "unexpected CTRLA {value:04x}"
+            );
+            if value == MANUAL && self.fault == Fault::IgnoreManual {
+                self.injected = true;
+            } else {
+                self.ctrl = value;
+            }
+            return Ok(());
+        }
+        if address != 0x41004004 {
+            return Err(Error::Transport);
+        }
+        assert_eq!(self.ctrl, MANUAL);
+        assert!(!self.busy, "command before READY");
+        match value {
+            0xa501 => {
+                assert!(self.addr.is_multiple_of(SECTOR));
+                assert!((START..self.end).contains(&self.addr));
+                self.flash[self.addr..self.addr + SECTOR].fill(0xff);
+                self.erased.push(self.addr);
+                if self.fault == Fault::CacheEnabledAfterErase {
+                    self.injected = true;
+                    self.cache_status = 1;
+                }
+                if let Fault::Flags(bits) = self.fault {
+                    self.flags |= bits;
+                    self.injected = true;
+                }
+            }
+            0xa515 => {
+                self.loaded = None;
+                self.page.fill(0xff);
+            }
+            0xa503 => {
+                let start = self.addr / ROW * ROW;
+                assert_eq!(self.loaded.take(), Some(start), "WP selected wrong page");
+                assert!((START..self.end).contains(&start));
+                for (byte, new) in self.flash[start..start + ROW].iter_mut().zip(self.page) {
+                    *byte &= new;
+                }
+                self.page.fill(0xff);
+                self.programmed.push(start);
+                if self.fault == Fault::StorageChanged && !self.injected {
+                    // This is outside the operation's erase span. Only a
+                    // second full snapshot notices it before activation.
+                    self.flash[0x38000] ^= 1;
+                    self.injected = true;
+                }
+                if self.fault == Fault::Disconnect {
+                    self.injected = true;
+                    return Err(Error::Transport);
+                }
+            }
+            _ => return Err(Error::Transport),
+        }
+        self.flags |= 1;
+        self.busy = true;
+        Ok(())
+    }
+
+    fn write_word(&mut self, address: usize, value: u32) -> Result<(), Error> {
+        self.writes += 1;
+        assert_eq!(self.ctrl, MANUAL);
+        assert!(!self.busy, "write before READY");
+        if address == 0x41004014 {
+            self.addr = value as usize;
+            if self.fault == Fault::WrongAddress {
+                self.addr ^= SECTOR;
+                self.injected = true;
+            }
+            return Ok(());
+        }
+        if !address.is_multiple_of(4) || !(START..self.end).contains(&address) {
+            return Err(Error::Transport);
+        }
+        if self.fault == Fault::DropWord(address) {
+            // The serial write succeeded but the loader never loaded this
+            // word. ADDR still names the previous word of the same page.
+            self.injected = true;
+            return Ok(());
+        }
+        let start = address / ROW * ROW;
+        assert_eq!(*self.loaded.get_or_insert(start), start);
+        self.addr = address;
+        self.page[address - start..address - start + 4].copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+}
+
+fn hex(field: &str, digits: usize) -> Result<u32, Error> {
+    if field.len() != digits || !field.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Transport);
+    }
+    u32::from_str_radix(field, 16).map_err(|_| Error::Transport)
+}
+
+impl Link for Peer {
+    async fn version(&mut self) -> Result<Vec<u8>, Error> {
+        Ok(b"v2.18Jun 22 2018 17:28:08\n\r".to_vec())
+    }
+
+    async fn exchange(&mut self, command: &str, reply: &mut [u8]) -> Result<(), Error> {
+        if command == "N#" && reply.len() == 2 {
+            reply.copy_from_slice(b"\n\r");
+            return Ok(());
+        }
+        let (op, body) = command.split_at_checked(1).ok_or(Error::Transport)?;
+        let (addr, arg) = body
+            .strip_suffix('#')
+            .and_then(|s| s.split_once(','))
+            .ok_or(Error::Transport)?;
+        let addr = hex(addr, 8)? as usize;
+        match (op, reply.len()) {
+            ("h", 2) if arg.is_empty() => reply.copy_from_slice(&self.half(addr)?.to_le_bytes()),
+            ("w", 4) if arg.is_empty() => reply.copy_from_slice(&self.word(addr)?.to_le_bytes()),
+            ("H", 0) => self.control(addr, hex(arg, 4)? as u16)?,
+            ("W", 0) => self.write_word(addr, hex(arg, 8)?)?,
+            ("R", size @ 1..=500) if hex(arg, 8)? as usize == size => {
+                assert_eq!(self.cache_status, 0, "reading cached flash");
+                assert!(!self.busy, "flash read before READY");
+                let end = addr.checked_add(size).ok_or(Error::Transport)?;
+                assert!(end <= 0x3c000, "read SmartEEPROM backing store");
+                reply.copy_from_slice(self.flash.get(addr..end).ok_or(Error::Transport)?);
+                if self.fault == Fault::ReadEcc && !self.programmed.is_empty() {
+                    self.flags |= 0x10;
+                    self.injected = true;
+                }
+                if let Fault::BadRead(at) = self.fault
+                    && self.programmed.contains(&(at / ROW * ROW))
+                    && (addr..end).contains(&at)
+                {
+                    reply[at - addr] ^= 0x80;
+                    self.injected = true;
+                }
+            }
+            _ => return Err(Error::Transport),
+        }
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "requires DITTOKEYS_BUNDLE and the owner's DITTOKEYS_V12 backup"]
+fn v12_install_and_recovery_all_protocols() {
+    extern crate std;
+    let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
+    let backup = std::fs::read(std::env::var_os("DITTOKEYS_V12").unwrap()).unwrap();
+    assert!(fingerprint::is_v12(&backup));
+    for mode in ["native", "both", "via"] {
+        let candidate = std::fs::read(root.join(mode).join("isycat.bin")).unwrap();
+        let span = candidate.len().next_multiple_of(SECTOR);
+        let mut peer = Peer::new(&backup, span);
+        let original = peer.flash.clone();
+        let id = complete(identify(&mut peer)).unwrap();
+        let plan = complete(prepare(&mut peer, id, &candidate, &backup)).unwrap();
+        let record = plan.record().to_vec();
+        let mut steps = 0;
+        complete(plan.install(&mut peer, &record, |p| {
+            assert_eq!(p.done, steps);
+            steps += 1;
+        }))
+        .unwrap();
+        assert_eq!(
+            &peer.flash[START..START + candidate.len()],
+            candidate.as_slice()
+        );
+        assert_eq!(&peer.flash[peer.end..], &original[peer.end..]);
+        assert_eq!(&peer.flash[..START], &original[..START]);
+        assert_eq!(peer.programmed.last(), Some(&START));
+        let mut cold = Peer::new(&[], span);
+        cold.flash = peer.flash;
+        let id = complete(identify(&mut cold)).unwrap();
+        let p = complete(check_recovery(&mut cold, id, &record)).unwrap();
+        assert!(p.recovering);
+        assert_eq!(cold.writes, 0);
+        complete(recover(&mut cold, id, &record, |_| {})).unwrap();
+        assert_eq!(cold.flash, original);
+        std::println!(
+            "{mode} · {} bytes · {} blocks · {} pages · v12 restored",
+            candidate.len(),
+            peer.erased.len(),
+            peer.programmed.len()
+        );
+    }
+}
+
+#[test]
+fn vectors_last_and_cold_restore() {
+    let candidate = image(SECTOR + 23, 0xcb);
+    let backup = image(933, 0x21);
+    let mut peer = Peer::new(&backup, 2 * SECTOR);
+    let original = peer.flash.clone();
+    let id = complete(identify(&mut peer)).unwrap();
+    assert_eq!(id.uid, SERIAL);
+    assert_eq!(id.sblk, 1);
+    let plan = complete(prepare(&mut peer, id, &candidate, &backup)).unwrap();
+    assert_eq!(peer.writes, 0);
+    let record = plan.record().to_vec();
+    let mut updates = Vec::new();
+    complete(plan.install(&mut peer, &record, |p| updates.push(p))).unwrap();
+    assert!(!updates.is_empty());
+    assert_eq!(peer.erased, [START, START + SECTOR]);
+    assert_eq!(peer.programmed.last(), Some(&START));
+    assert_eq!(peer.programmed.len(), candidate.len().div_ceil(ROW));
+    assert_eq!(peer.ctrl, ORIGINAL);
+    let mut expected = original.clone();
+    expected[START..peer.end].fill(0xff);
+    expected[START..START + candidate.len()].copy_from_slice(&candidate);
+    assert_eq!(peer.flash, expected);
+
+    let mut cold = Peer::new(&[], 2 * SECTOR);
+    cold.flash = peer.flash;
+    let id = complete(identify(&mut cold)).unwrap();
+    complete(recover(&mut cold, id, &record, |_| {})).unwrap();
+    assert_eq!(cold.programmed.last(), Some(&START));
+    assert_eq!(cold.flash, original);
+    assert_eq!(cold.ctrl, ORIGINAL);
+}
+
+#[test]
+fn cache_must_be_observable_and_inactive() {
+    let backup = image(960, 0x21);
+    for (mask, status) in [(0x00ff_feff, 0), (0x00ff_ffff, 1), (0x00ff_ffff, u32::MAX)] {
+        let mut peer = Peer::new(&backup, SECTOR);
+        let id = complete(identify(&mut peer)).unwrap();
+        peer.ahbmask = mask;
+        peer.cache_status = status;
+        assert_eq!(complete(identify(&mut peer)), Err(Error::Controller));
+        let candidate = image(1025, 0xcc);
+        let result = complete(prepare(&mut peer, id, &candidate, &backup));
+        assert!(matches!(result, Err(Error::Controller)));
+        assert_eq!(peer.writes, 0);
+    }
+}
+
+#[test]
+fn stale_preparation_prevents_first_write() {
+    let candidate = image(1025, 0xa2);
+    let backup = image(960, 0xb7);
+    for changed in ["device", "lock", "bootloader", "record", "cache"] {
+        let mut peer = Peer::new(&backup, SECTOR);
+        let id = complete(identify(&mut peer)).unwrap();
+        let plan = complete(prepare(&mut peer, id, &candidate, &backup)).unwrap();
+        let mut record = plan.record().to_vec();
+        match changed {
+            "device" => peer.uid[0] ^= 1,
+            "cache" => peer.cache_status = 1,
+            "lock" => peer.locks &= !(1 << 2),
+            "bootloader" => peer.flash[0x3fff] ^= 1,
+            _ => record[0] ^= 1,
+        }
+        assert!(complete(plan.install(&mut peer, &record, |_| {})).is_err());
+        assert_eq!(peer.writes, 0);
+    }
+}
+
+#[test]
+fn register_and_readback_faults_stop_installation() {
+    use Fault::*;
+    let candidate = image(1025, 0xcc);
+    let backup = image(960, 0x21);
+    for fault in [
+        IgnoreManual,
+        WrongAddress,
+        StuckBusy,
+        CacheEnabledAfterErase,
+        Flags(2),
+        Flags(4),
+        Flags(8),
+        Flags(16),
+        Flags(32),
+        Flags(64),
+        Flags(128),
+        Flags(512),
+        DropWord(START + ROW + 44),
+        DropWord(START + 4),
+        StorageChanged,
+        ReadEcc,
+        Disconnect,
+        BadRead(START + ROW + 321),
+        BadRead(START + 13),
+    ] {
+        let mut peer = Peer::new(&backup, SECTOR);
+        let original = peer.flash.clone();
+        let id = complete(identify(&mut peer)).unwrap();
+        let plan = complete(prepare(&mut peer, id, &candidate, &backup)).unwrap();
+        let record = plan.record().to_vec();
+        peer.fault = fault;
+        let result = complete(plan.install(&mut peer, &record, |_| {}));
+        assert!(peer.injected, "fault not exercised: {fault:?}");
+        let expected = match fault {
+            BadRead(at) => Error::Mismatch(at as u32),
+            StorageChanged => Error::Protected,
+            Disconnect => Error::Transport,
+            _ => Error::Controller,
+        };
+        assert_eq!(result, Err(expected), "{fault:?}");
+        if matches!(fault, IgnoreManual | WrongAddress) {
+            assert!(peer.erased.is_empty());
+        }
+        if matches!(fault, StuckBusy | Flags(_) | CacheEnabledAfterErase) {
+            assert!(peer.programmed.is_empty());
+        }
+        assert_eq!(
+            peer.programmed.contains(&START),
+            fault == BadRead(START + 13),
+            "{fault:?}"
+        );
+        if fault == Disconnect {
+            let mut cold = Peer::new(&[], SECTOR);
+            cold.flash = peer.flash;
+            let id = complete(identify(&mut cold)).unwrap();
+            complete(recover(&mut cold, id, &record, |_| {})).unwrap();
+            assert_eq!(cold.flash, original);
+        }
+    }
+}
