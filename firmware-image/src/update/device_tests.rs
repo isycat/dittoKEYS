@@ -69,6 +69,7 @@ struct Peer {
     writes: usize,
     erased: Vec<usize>,
     programmed: Vec<usize>,
+    reads: Vec<(usize, usize)>,
 }
 
 impl Peer {
@@ -105,6 +106,7 @@ impl Peer {
             writes: 0,
             erased: Vec::new(),
             programmed: Vec::new(),
+            reads: Vec::new(),
         }
     }
 
@@ -275,6 +277,11 @@ fn hex(field: &str, digits: usize) -> Result<u32, Error> {
 }
 
 impl Link for Peer {
+    async fn read_flash(&mut self, start: usize, out: &mut [u8]) -> Result<(), Error> {
+        self.reads.push((start, out.len()));
+        direct_read(self, start, out).await
+    }
+
     fn now_ms(&self) -> u64 {
         if self.frozen { 0 } else { self.polls }
     }
@@ -375,6 +382,82 @@ fn v12_install_and_recovery_all_protocols() {
                 peer.programmed.len()
             );
         }
+    }
+}
+
+#[test]
+fn block_readback_once_per_batch_and_vectors_last() {
+    let backup = image(1057, 0x55);
+    let candidate = image(2 * SECTOR + ROW + 1, 0x2a);
+    let mut peer = Peer::owner(&backup, 3 * SECTOR);
+    let id = complete(identify(&mut peer)).unwrap();
+    let plan = complete(prepare_auto(&mut peer, id, &candidate)).unwrap();
+    let record = plan.record().to_vec();
+    peer.reads.clear();
+    complete(plan.install(&mut peer, &record, |_| {})).unwrap();
+    let app = (START, 0x3c000 - START);
+    let loader = (0, START);
+    assert_eq!(
+        peer.reads,
+        [
+            app,
+            loader,
+            (START, SECTOR),
+            (START + SECTOR, SECTOR),
+            (START + 2 * SECTOR, SECTOR),
+            (START + ROW, SECTOR - ROW),
+            (START + SECTOR, SECTOR),
+            (START + 2 * SECTOR, 2 * ROW),
+            app,
+            loader,
+            (START, ROW),
+            app,
+            loader
+        ]
+    );
+    assert_eq!(peer.programmed.last(), Some(&START));
+    assert_eq!(peer.programmed.len(), 34);
+}
+
+#[test]
+fn failed_batch_does_not_write_next_block_or_activate() {
+    let mut peer = Peer::owner(&image(1040, 0x12), 2 * SECTOR);
+    let id = complete(identify(&mut peer)).unwrap();
+    let plan = complete(prepare_auto(&mut peer, id, &image(SECTOR + 42, 0x33))).unwrap();
+    let record = plan.record().to_vec();
+    let at = START + SECTOR - 1;
+    peer.fault = Fault::BadRead(at);
+    assert_eq!(
+        complete(plan.install(&mut peer, &record, |_| {})),
+        Err(Error::Mismatch(at as u32))
+    );
+    assert_eq!(peer.programmed.len(), 15);
+    assert!(
+        peer.programmed
+            .iter()
+            .all(|&addr| (START + ROW..START + SECTOR).contains(&addr))
+    );
+}
+
+#[test]
+fn invalid_batches_fail_before_first_write() {
+    let mut peer = Peer::owner(&[], SECTOR);
+    let id = complete(identify(&mut peer)).unwrap();
+    for (addr, len) in [
+        (START, ROW),
+        (START + 4, ROW),
+        (START + ROW, 0),
+        (START + ROW, ROW + 1),
+        (START + ROW, SECTOR),
+        (START + SECTOR - ROW, ROW * 2),
+        (0x38000, ROW),
+        (usize::MAX, ROW),
+    ] {
+        assert_eq!(
+            complete(peer.program_pages(id, addr, &vec![0; len])),
+            Err(Error::Geometry)
+        );
+        assert_eq!(peer.writes, 0);
     }
 }
 

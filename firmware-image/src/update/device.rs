@@ -30,6 +30,22 @@ pub trait Link: Sized {
         direct_program(self, id, addr, page).await
     }
 
+    /// Contiguous non-vector pages in one erase block. A RAM helper may
+    /// handle the batch as one transfer. Direct monitors keep the per-page
+    /// ready and address checks, including on the last page of a batch.
+    async fn program_pages(
+        &mut self,
+        id: Identity,
+        addr: usize,
+        pages: &[u8],
+    ) -> Result<(), Error> {
+        writable_batch(id, addr, pages.len())?;
+        for (i, page) in pages.as_chunks::<PAGE>().0.iter().enumerate() {
+            program(self, id, addr + i * PAGE, page).await?;
+        }
+        Ok(())
+    }
+
     /// Erase one aligned 8 KiB application block in manual mode.
     async fn erase_block(&mut self, id: Identity, addr: usize) -> Result<(), Error> {
         put(self, id, ADDR, addr as u32).await?;
@@ -86,6 +102,14 @@ fn writable(id: Identity, address: usize, len: usize) -> Result<(), Error> {
         return Err(Error::Geometry);
     }
     Ok(())
+}
+
+fn writable_batch(id: Identity, address: usize, len: usize) -> Result<(), Error> {
+    if address == BASE || len == 0 || !len.is_multiple_of(PAGE) || len > BLOCK - address % BLOCK {
+        return Err(Error::Geometry);
+    }
+    writable(id, address, PAGE)?;
+    writable(id, address + len - PAGE, PAGE)
 }
 async fn put(link: &mut impl Link, id: Identity, address: u32, value: u32) -> Result<(), Error> {
     if address == ADDR {
@@ -539,17 +563,48 @@ async fn apply(
                 link.erase_block(id, addr).await?;
                 ready(link, id, false).await?;
             }
-            Phase::Program | Phase::Activate => {
-                if phase == Phase::Activate {
-                    if addr != BASE || snapshot(link, id).await? != plan.flash() {
-                        return Err(Error::Protected);
-                    }
-                } else if addr == BASE {
+            Phase::Program => {
+                let bytes = (plan.progress.pages * PAGE)
+                    .checked_sub(plan.offset)
+                    .ok_or(Error::Geometry)?
+                    .min(BLOCK - addr % BLOCK);
+                writable_batch(id, addr, bytes)?;
+                if plan.offset + bytes > plan.span() {
                     return Err(Error::Geometry);
+                }
+                // Materialize the exact pages (including erased padding)
+                // in the simulator before handing the batch to the link.
+                let first = plan.progress;
+                for _ in 0..bytes / PAGE {
+                    if plan.progress.phase != Phase::Program {
+                        return Err(Error::State);
+                    }
+                    plan.step()?;
+                }
+                ready(link, id, false).await?;
+                link.program_pages(id, addr, &plan.flash()[addr..addr + bytes])
+                    .await?;
+                ready(link, id, false).await?;
+                compare(link, id, &plan, addr, bytes).await?;
+                // Preserve per-page progress, only after successful readback.
+                for done in first.done + 1..plan.progress.done {
+                    notify(Progress { done, ..first });
+                }
+                continue;
+            }
+            Phase::Activate => {
+                if addr != BASE || snapshot(link, id).await? != plan.flash() {
+                    return Err(Error::Protected);
                 }
                 program(link, id, addr, &plan.expected(plan.offset)).await?;
             }
-            Phase::Verify => {}
+            Phase::Verify => {
+                // Each batch and erased block already had a physical readback.
+                // Verify the simulator page now, then compare the entire device
+                // snapshot before activation, including all untouched regions.
+                plan.step()?;
+                continue;
+            }
             _ => return Err(Error::State),
         }
         plan.step()?;
