@@ -128,7 +128,7 @@ impl Scenario {
             Self::Recovery => navigation::RECOVERY_US,
             Self::Held => held::END_US,
             Self::TextOverlap | Self::TextRelease => text_overlap::END_US,
-            Self::Bench => bench::END_US,
+            Self::Bench => bench::end_us(),
             Self::BootHold => 2_300_000,
             Self::BootB => 1_600_000,
             Self::BootFactory | Self::BootFactoryHold => 750_000,
@@ -173,6 +173,7 @@ impl Scenario {
 #[derive(Default)]
 struct Machine {
     qmk: bool,
+    remap_bench: bool,
     scenario: Scenario,
     consumer: Vec<(u64, u16)>,
     seen: [u8; 11],
@@ -209,6 +210,11 @@ impl Machine {
             "CTRL_HID and CTRL_REMOTE expect only the Rust ARM ELF"
         );
         let traffic = env::var_os("CTRL_TRAFFIC").is_some();
+        let remap_bench = env::var_os("CTRL_BENCH_REMAP").is_some();
+        assert!(
+            !remap_bench || scenario == Scenario::Bench,
+            "use CTRL_BENCH_REMAP with CTRL_BENCH"
+        );
         assert!(
             !traffic || scenario == Scenario::Bench,
             "use CTRL_TRAFFIC with CTRL_BENCH"
@@ -219,6 +225,7 @@ impl Machine {
         assert!(frame < 1000);
         Self {
             qmk,
+            remap_bench,
             scenario,
             watchdog: boot::Watchdog::new(march),
             usb: usb::Host::new(frame, traffic, scenario),
@@ -269,6 +276,13 @@ fn main() {
         .expect("path to an ARM ELF or v12 .bin");
     let macros = env::var_os("CTRL_VIA_MACRO").is_some();
     let storage = env::var_os("CTRL_STORAGE").is_some();
+    let reboot_image = env::var_os("CTRL_REBOOT_ELF");
+    if reboot_image.is_some() {
+        assert!(
+            storage && !macros,
+            "CTRL_REBOOT_ELF requires a keymap storage replay"
+        );
+    }
     assert!(storage || !macros, "use CTRL_VIA_MACRO with CTRL_STORAGE");
     if storage {
         assert!(
@@ -278,7 +292,7 @@ fn main() {
         let mut bytes = vec![];
         run(&path, &mut bytes, false);
         let saved = bytes.clone();
-        run(&path, &mut bytes, false);
+        run(reboot_image.as_deref().unwrap_or(&path), &mut bytes, false);
         assert_eq!(saved, bytes);
         let binding = if macros {
             "A → VIA macro 0"
@@ -394,10 +408,14 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         storage::configure(&mut cpu, layout.as_deref().unwrap_or("shared"), persisted);
         let macros = env::var_os("CTRL_VIA_MACRO").is_some();
         if layout.is_ok() {
+            let cross =
+                !recovery && !persisted.is_empty() && env::var_os("CTRL_REBOOT_ELF").is_some();
+            let via = env::var_os("CTRL_VIA_SAVE").is_some();
             cpu.get_data_mut().usb.transfer = Some(transfer::Transfer::new(
-                !recovery && env::var_os("CTRL_VIA_SAVE").is_some(),
+                !recovery && (via != cross),
                 macros,
                 !persisted.is_empty(),
+                cross,
             ));
         }
     } else {

@@ -46,17 +46,21 @@ pub(super) struct Transfer {
     deadline: u64,
     pending: bool,
     stale: bool,
+    cross: bool,
     pub(super) end_us: u64,
     pub(super) press_ms: u64,
 }
 impl Transfer {
-    pub(super) fn new(via: bool, macros: bool, reboot: bool) -> Self {
+    pub(super) fn new(via: bool, macros: bool, reboot: bool, cross: bool) -> Self {
         let (step, end_us, press_ms) = if macros {
             (
                 Macro(crate::via_macro::Upload::new(reboot)),
                 if reboot { 145_000 } else { 1_150_000 },
                 40,
             )
+        } else if cross && !via {
+            // A VIA edit must appear in an independently fetched native snapshot.
+            (Info, 155_000, 25)
         } else if reboot {
             (if via { ViaRead } else { Done }, 80_000, 25)
         } else if via {
@@ -80,6 +84,7 @@ impl Transfer {
             deadline: 5000,
             pending: false,
             stale: true,
+            cross,
             end_us,
             press_ms,
         }
@@ -203,6 +208,15 @@ impl Transfer {
                     self.bytes[i..i + n].copy_from_slice(&p[4..4 + n]);
                     if i + n < SIZE {
                         Read(i + n)
+                    } else if self.cross {
+                        assert_eq!(digest(&self.bytes), self.hash);
+                        assert_eq!(&self.bytes[..3], b"DK\x01");
+                        assert_eq!(
+                            &self.bytes[KEY_A..KEY_A + 2],
+                            &[5, 0],
+                            "VIA edit lost on native reboot"
+                        );
+                        Done
                     } else {
                         assert_eq!(digest(&self.bytes), self.hash);
                         assert_eq!(&self.bytes[..3], b"DK\x01");
@@ -246,5 +260,11 @@ impl Transfer {
             self.step
         );
         println!("{} raw HID settings transactions", self.sent);
+        if self.cross {
+            println!(
+                "Verified persisted A → B through {} after a protocol change",
+                if self.sent == 1 { "VIA" } else { "native" }
+            );
+        }
     }
 }
