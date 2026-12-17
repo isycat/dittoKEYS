@@ -64,19 +64,47 @@ impl core::fmt::Display for VersionReply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegisterError {
     Param(u32),
-    Status { value: u16, loading: bool },
-    Seestat { value: u32, required: usize },
-    Runlock { value: u32, mask: u32 },
+    Status {
+        value: u16,
+        loading: bool,
+    },
+    Seestat {
+        value: u32,
+        required: usize,
+    },
+    Runlock {
+        value: u32,
+        mask: u32,
+    },
     Ahbmask(u32),
     Cmcc(u32),
     Intflag(u16),
-    Ctrla { value: u16, expected: u16 },
-    Addr { value: u32, expected: u32 },
+    Ctrla {
+        value: u16,
+        expected: u16,
+    },
+    Addr {
+        value: u32,
+        expected: u32,
+    },
+    Profile {
+        address: u32,
+        value: u32,
+        expected: u32,
+    },
 }
 
 impl core::fmt::Display for RegisterError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match *self {
+            Self::Profile {
+                address,
+                value,
+                expected,
+            } => write!(
+                f,
+                "The March 2019 CTRL without hardware boot protection requires {expected:#010X} at {address:#010X}. Read {value:#010X}."
+            ),
             Self::Param(value) => write!(
                 f,
                 "NVMCTRL.PARAM at 0x41004008 read {value:#010X}. Expected 0x80060200 for 512 pages of 512 bytes with SmartEEPROM support."
@@ -167,6 +195,7 @@ pub enum Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preview {
+    pub hardware_boot_protected: bool,
     pub device_id: u32,
     pub loader: Loader,
     pub see_blocks_per_sector: u8,
@@ -198,6 +227,7 @@ pub struct Probe<'a> {
     reply: Vec<u8>,
     device_id: u32,
     loader: Option<Loader>,
+    hardware_boot_protected: bool,
     sblk: u8,
 }
 
@@ -222,20 +252,26 @@ impl<'a> Probe<'a> {
             reply: Vec::new(),
             device_id: 0,
             loader: None,
+            hardware_boot_protected: true,
             sblk: 0,
         }
     }
 
-    // Cold restore cannot require intact application vectors. Stop at
-    // RUNLOCK and validate the actual write range against it separately.
+    // Cold restore cannot require intact application vectors. Validate
+    // the actual write range against RUNLOCK separately before writing.
     #[cfg(any(test, feature = "loader-test"))]
     pub(crate) fn identification() -> Self {
         Self::start(&[], &[])
     }
 
     #[cfg(any(test, feature = "loader-test"))]
-    pub(crate) fn hardware(&self) -> Option<(u32, Loader, u8)> {
-        (self.step == Step::Locks).then_some((self.device_id, self.loader?, self.sblk))
+    pub(crate) fn hardware(&self) -> Option<(u32, Loader, u8, bool)> {
+        (self.step == Step::Locks).then_some((
+            self.device_id,
+            self.loader?,
+            self.sblk,
+            self.hardware_boot_protected,
+        ))
     }
 
     fn erase_len(&self) -> usize {
@@ -367,7 +403,14 @@ impl<'a> Probe<'a> {
             Step::Status => {
                 let status = u16::from_le_bytes(bytes.try_into().unwrap());
                 // BOOTPROT=13 (16 KiB), protection active, BANKA first.
-                if status & 0x0f30 != 0x0d10 || status & 0x0f != 1 {
+                // Only the observed March CTRL may have BOOTPROT=15
+                // (zero KiB), subject to the additional geometry checks below.
+                if status == 0x0f11
+                    && self.device_id == 0x6006_0306
+                    && self.loader == Some(Loader::March2019)
+                {
+                    self.hardware_boot_protected = false;
+                } else if status & 0x0f30 != 0x0d10 || status & 0x0f != 1 {
                     return Err(Error::Register(RegisterError::Status {
                         value: status,
                         loading: false,
@@ -379,6 +422,14 @@ impl<'a> Probe<'a> {
                 let status = word();
                 self.sblk = ((status >> 8) & 15) as u8;
                 let psz = (status >> 16) & 7;
+                // Only geometry matters here. ASEES changes on a sector switch.
+                if !self.hardware_boot_protected && (self.sblk != 1 || psz != 3) {
+                    return Err(Error::Register(RegisterError::Profile {
+                        address: 0x4100402c,
+                        value: status,
+                        expected: 0x0003_0111,
+                    }));
+                }
                 // Identity-only requests validate the minimum erase span.
                 let required = self.compare_len().max(BLOCK);
                 if status & 6 != 0
@@ -428,6 +479,7 @@ impl<'a> Probe<'a> {
             return None;
         }
         Some(Preview {
+            hardware_boot_protected: self.hardware_boot_protected,
             device_id: self.device_id,
             loader: self.loader?,
             see_blocks_per_sector: self.sblk,

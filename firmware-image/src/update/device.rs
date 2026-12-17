@@ -29,6 +29,12 @@ pub struct Identity {
     pub sblk: u8,
     chip: u32,
     loader: Loader,
+    hardware_boot_protected: bool,
+}
+impl Identity {
+    pub fn hardware_boot_protected(&self) -> bool {
+        self.hardware_boot_protected
+    }
 }
 
 async fn word(link: &mut impl Link, address: u32) -> Result<u32, Error> {
@@ -41,7 +47,28 @@ async fn half(link: &mut impl Link, address: u32) -> Result<u16, Error> {
     link.exchange(&format!("h{address:08x},#"), &mut b).await?;
     Ok(u16::from_le_bytes(b))
 }
-async fn put(link: &mut impl Link, address: u32, value: u32) -> Result<(), Error> {
+// Last line of defense at the transport boundary, independently of the
+// simulator, recovery contents and the device's BOOTPROT fuse setting.
+fn writable(id: Identity, address: usize, len: usize) -> Result<(), Error> {
+    if id.sblk > 7
+        || !matches!(len, 4 | PAGE | BLOCK)
+        || !address.is_multiple_of(len)
+        || address < 0x4000
+        || address < BASE
+        || address.checked_add(len).is_none_or(|end| {
+            end > 0x38000 || end > APPLICATION.end as usize || end > mapped_end(id)
+        })
+    {
+        return Err(Error::Geometry);
+    }
+    Ok(())
+}
+async fn put(link: &mut impl Link, id: Identity, address: u32, value: u32) -> Result<(), Error> {
+    if address == ADDR {
+        writable(id, value as usize, BLOCK)?;
+    } else {
+        writable(id, address as usize, 4)?;
+    }
     link.exchange(&format!("W{address:08x},{value:08x}#"), &mut [])
         .await
 }
@@ -89,9 +116,10 @@ async fn uid(link: &mut impl Link) -> Result<[u8; 16], Error> {
 pub async fn identify(link: &mut impl Link) -> Result<Identity, Error> {
     let mut probe = Probe::identification();
     loop {
-        if let Some((chip, loader, sblk)) = probe.hardware() {
+        if let Some((chip, loader, sblk, hardware_boot_protected)) = probe.hardware() {
             return Ok(Identity {
                 chip,
+                hardware_boot_protected,
                 loader,
                 sblk,
                 uid: uid(link).await?,
@@ -113,11 +141,14 @@ pub async fn identify(link: &mut impl Link) -> Result<Identity, Error> {
     }
 }
 
-async fn ready(link: &mut impl Link, loading: bool) -> Result<(), Error> {
+async fn ready(link: &mut impl Link, id: Identity, loading: bool) -> Result<(), Error> {
     let mut value = 0;
     for _ in 0..32 {
         value = half(link, STATUS).await?;
-        if value & 0x0f30 != 0x0d10 {
+        if !id.hardware_boot_protected && value & !0xf != 0x0f10 {
+            break;
+        }
+        if id.hardware_boot_protected && value & 0x0f30 != 0x0d10 {
             break;
         }
         if value & 1 == 0 {
@@ -132,15 +163,27 @@ async fn ready(link: &mut impl Link, loading: bool) -> Result<(), Error> {
         }
         return require_uncached(link).await;
     }
+    if !id.hardware_boot_protected {
+        return Err(Error::Register(RegisterError::Profile {
+            address: STATUS,
+            value: value as u32,
+            expected: if loading { 0x0f15 } else { 0x0f11 },
+        }));
+    }
     Err(Error::Register(RegisterError::Status { value, loading }))
 }
 
-async fn read(link: &mut impl Link, start: usize, out: &mut [u8]) -> Result<(), Error> {
+async fn read(
+    link: &mut impl Link,
+    id: Identity,
+    start: usize,
+    out: &mut [u8],
+) -> Result<(), Error> {
     for (i, b) in out.chunks_mut(256).enumerate() {
         link.exchange(&format!("R{:08x},{:08x}#", start + 256 * i, b.len()), b)
             .await?;
     }
-    ready(link, false).await
+    ready(link, id, false).await
 }
 
 fn mapped_end(id: Identity) -> usize {
@@ -155,7 +198,7 @@ async fn snapshot(link: &mut impl Link, id: Identity) -> Result<Vec<u8>, Error> 
     // Use identical padding across snapshots. Never address the virtual
     // EEPROM or claim its contents were read through the main array.
     let mut bytes = vec![0; SIZE];
-    read(link, 0, &mut bytes[..mapped_end(id)]).await?;
+    read(link, id, 0, &mut bytes[..mapped_end(id)]).await?;
     Ok(bytes)
 }
 
@@ -252,10 +295,28 @@ pub async fn recover(
     apply(link, id, plan, progress).await
 }
 
-async fn command(link: &mut impl Link, cmd: u16) -> Result<(), Error> {
+enum Command {
+    Erase(usize),
+    Clear,
+    Write(usize),
+}
+async fn command(link: &mut impl Link, id: Identity, op: Command) -> Result<(), Error> {
+    let cmd = match op {
+        Command::Erase(block) => {
+            writable(id, block, BLOCK)?;
+            ensure_address(link, block).await?;
+            0xa501
+        }
+        Command::Clear => 0xa515,
+        Command::Write(page) => {
+            writable(id, page, PAGE)?;
+            ensure_address(link, page + PAGE - 4).await?;
+            0xa503
+        }
+    };
     link.exchange(&format!("H{CMD:08x},{cmd:04x}#"), &mut [])
         .await?;
-    ready(link, false).await
+    ready(link, id, false).await
 }
 async fn ensure_address(link: &mut impl Link, addr: usize) -> Result<(), Error> {
     let value = word(link, ADDR).await?;
@@ -268,27 +329,34 @@ async fn ensure_address(link: &mut impl Link, addr: usize) -> Result<(), Error> 
     Ok(())
 }
 
-async fn program(link: &mut impl Link, addr: usize, page: &[u8; PAGE]) -> Result<(), Error> {
-    command(link, 0xa515).await?; // clear page buffer
+async fn program(
+    link: &mut impl Link,
+    id: Identity,
+    addr: usize,
+    page: &[u8; PAGE],
+) -> Result<(), Error> {
+    writable(id, addr, PAGE)?;
+    command(link, id, Command::Clear).await?; // clear page buffer
     for (i, bytes) in page.as_chunks::<4>().0.iter().enumerate() {
         let dest = addr + i * 4;
-        put(link, dest as u32, u32::from_le_bytes(*bytes)).await?;
+        put(link, id, dest as u32, u32::from_le_bytes(*bytes)).await?;
         // Especially important for the final vector page. There is no
         // ACK on W, so serialize each load against its latched address.
         ensure_address(link, dest).await?;
     }
-    ready(link, true).await?;
-    command(link, 0xa503).await
+    ready(link, id, true).await?;
+    command(link, id, Command::Write(addr)).await
 }
 
 async fn compare(
     link: &mut impl Link,
+    id: Identity,
     plan: &Simulator,
     addr: usize,
     len: usize,
 ) -> Result<(), Error> {
     let mut bytes = vec![0; len];
-    read(link, addr, &mut bytes).await?;
+    read(link, id, addr, &mut bytes).await?;
     if let Some(i) = bytes
         .iter()
         .zip(&plan.flash()[addr..addr + len])
@@ -326,20 +394,17 @@ async fn apply(
     while plan.progress.phase != Phase::Complete {
         notify(plan.progress);
         let phase = plan.progress.phase;
-        let addr = BASE + plan.offset;
+        let addr = BASE.checked_add(plan.offset).ok_or(Error::Geometry)?;
         let len = if phase == Phase::Erase { BLOCK } else { PAGE };
-        if !addr.is_multiple_of(len)
-            || addr + len > BASE + plan.span()
-            || addr + len > APPLICATION.end as usize
-        {
+        writable(id, addr, len)?;
+        if plan.offset + len > plan.span() {
             return Err(Error::Geometry);
         }
-        ready(link, false).await?;
+        ready(link, id, false).await?;
         match phase {
             Phase::Erase => {
-                put(link, ADDR, addr as u32).await?;
-                ensure_address(link, addr).await?;
-                command(link, 0xa501).await?;
+                put(link, id, ADDR, addr as u32).await?;
+                command(link, id, Command::Erase(addr)).await?;
             }
             Phase::Program | Phase::Activate => {
                 if phase == Phase::Activate {
@@ -349,13 +414,13 @@ async fn apply(
                 } else if addr == BASE {
                     return Err(Error::Geometry);
                 }
-                program(link, addr, &plan.expected(plan.offset)).await?;
+                program(link, id, addr, &plan.expected(plan.offset)).await?;
             }
             Phase::Verify => {}
             _ => return Err(Error::State),
         }
         plan.step()?;
-        compare(link, &plan, addr, len).await?;
+        compare(link, id, &plan, addr, len).await?;
     }
     control(link, ctrl).await?;
     if snapshot(link, id).await? != plan.flash() {
