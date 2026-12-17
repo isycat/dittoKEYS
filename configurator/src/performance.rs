@@ -231,7 +231,7 @@ fn measure(scale_factor: f64) {
         ("Device", "Load YAML"),
         ("Macros", "Add delay"),
         ("Firmware IDE", "Custom Rust"),
-        ("Firmware tools", "Firmware check"),
+        ("Firmware tools", "New firmware"),
         ("Device", "Load YAML"),
         ("Hardware layout", "Open hardware layout"),
         ("Keymap", "a: A"),

@@ -124,7 +124,7 @@ fn check(ui: Ui, name: String) {
         }
         files.sync(&s.config, s.device.as_deref());
         let backup = files.simulation.backup.clone()?;
-        let bytes = files.bundled().ok()?.to_vec();
+        let bytes = files.flash_image().ok()?.to_vec();
         files.loader.invalidate();
         files.loader.running = true;
         Some((files.loader.generation, bytes, backup))
@@ -174,22 +174,22 @@ fn check(ui: Ui, name: String) {
 
 pub(super) fn panel(ui: Ui, width: f64) {
     card(width, PANEL, move || {
-        heading("Drop CTRL bootloader", true);
+        weighted("Update firmware", 23., INK, 600);
         #[cfg(not(feature = "loader-test"))]
         note(
-            "Read-only check. Choose the installed application’s .bin and select its bootloader port.",
+            "Read-only build · You can check the keyboard but cannot flash it here.",
             MUTED,
         );
         let (state, ready) = ui.with(|s| {
             (
                 s.files.loader.clone(),
-                !s.busy && s.files.simulation.backup.is_some() && s.files.bundled().is_ok(),
+                !s.busy && s.files.simulation.backup.is_some() && s.files.flash_image().is_ok(),
             )
         });
         if state.running {
             #[cfg(feature = "loader-test")]
             if let Some(Ok(s)) = &state.status {
-                note(s, ACCENT);
+                note(s, INK);
                 return;
             }
             note("Checking bootloader…", ACCENT);
@@ -200,44 +200,86 @@ pub(super) fn panel(ui: Ui, width: f64) {
             job::controls(ui, &state, ready);
             return;
         }
-        file_controls(ui, Kind::Recovery);
+        firmware_file(ui, Kind::Firmware, width);
+        firmware_divider();
+        firmware_file(ui, Kind::Recovery, width);
+        firmware_divider();
+        #[cfg(windows)]
+        let search = state.ports.is_empty();
+        row()
+            .modifier(
+                Modifier::new()
+                    .fill_max_width()
+                    .padding_symmetric(Dp(0.), Dp(6.)),
+            )
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .item_spacing(Dp(16.))
+            .children(move || {
+                if width > 520. {
+                    symbol(round::USB_SVG, MUTED, 22.);
+                }
+                column()
+                    .modifier(Modifier::new().weight(1.))
+                    .item_spacing(Dp(4.))
+                    .children(|| {
+                        weighted("Bootloader", 16., INK, 600);
+                        note(
+                            "Hold Fn+B for half a second and release, or use Fn+Esc.",
+                            MUTED,
+                        );
+                    });
+                #[cfg(target_family = "wasm")]
+                button("Check device", false, ready, move || {
+                    check(ui, String::new())
+                });
+                #[cfg(windows)]
+                button(
+                    if search {
+                        "Find bootloader"
+                    } else {
+                        "Search again"
+                    },
+                    search,
+                    true,
+                    move || {
+                        ui.with_mut(|s| {
+                            s.files.loader.running = true;
+                            s.files.loader.invalidate();
+                        });
+                        run_file_action(move || {
+                            let result = port::discover();
+                            ui.with_mut(|s| {
+                                let state = &mut s.files.loader;
+                                state.running = false;
+                                state.ports.clear();
+                                match result {
+                                    Ok(ports) if ports.is_empty() => {
+                                        state.status =
+                                            Some(Err("No SAM-BA bootloader found.".into()))
+                                    }
+                                    Ok(ports) => state.ports = ports,
+                                    Err(e) => state.status = Some(Err(e)),
+                                }
+                            });
+                        });
+                    },
+                );
+            });
         #[cfg(feature = "loader-test")]
         job::controls(ui, &state, ready);
-        #[cfg(target_family = "wasm")]
-        button("Select bootloader and check", false, ready, move || {
-            check(ui, String::new())
-        });
-        #[cfg(windows)]
-        button("Find bootloader", false, true, move || {
-            ui.with_mut(|s| {
-                s.files.loader.running = true;
-                s.files.loader.invalidate();
-            });
-            run_file_action(move || {
-                let result = port::discover();
-                ui.with_mut(|s| {
-                    let state = &mut s.files.loader;
-                    state.running = false;
-                    state.ports.clear();
-                    match result {
-                        Ok(ports) if ports.is_empty() => {
-                            state.status = Some(Err("No SAM-BA bootloader found.".into()))
-                        }
-                        Ok(ports) => state.ports = ports,
-                        Err(e) => state.status = Some(Err(e)),
-                    }
-                });
-            });
-        });
         #[cfg(windows)]
         for port in &state.ports {
+            #[cfg(feature = "loader-test")]
+            if !ui.with(|s| s.connected || s.busy) {
+                continue;
+            }
             let name = port.clone();
             button(format!("Check {name}"), false, ready, move || {
                 check(ui, name.clone())
             });
         }
         match state.status.as_ref() {
-            Some(Ok(s)) => note(s, TEAL),
+            Some(Ok(s)) => note(s, INK),
             Some(Err(e)) => note(e, WARN),
             None => {}
         }

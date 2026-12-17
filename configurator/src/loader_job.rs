@@ -14,7 +14,7 @@ enum Mode {
 
 #[derive(Clone, Copy)]
 pub(super) enum Verified {
-    Installed(Protocol),
+    Installed(Option<Protocol>),
     Restored,
 }
 
@@ -35,6 +35,7 @@ pub(super) struct Job {
     candidate: Vec<u8>,
     recovery: Option<Arc<[u8]>>,
     protocol: Protocol,
+    image_protocol: Option<Protocol>,
 }
 
 #[cfg(windows)]
@@ -167,7 +168,7 @@ pub(super) async fn execute(link: &mut impl Link, job: Job) -> Result<String> {
     })?;
     ui.with_mut(|s| {
         s.files.loader.verified = Some(match job.mode {
-            Mode::Install => Verified::Installed(job.protocol),
+            Mode::Install => Verified::Installed(job.image_protocol),
             Mode::Restore => Verified::Restored,
         })
     });
@@ -178,7 +179,9 @@ pub(super) async fn execute(link: &mut impl Link, job: Job) -> Result<String> {
     }
     Ok(if job.mode == Mode::Restore {
         "Recovery verified. Restart requested. Check the restored keyboard."
-    } else if job.protocol == Protocol::Via {
+    } else if job.image_protocol.is_none() {
+        "Flash verified. Restart requested. Check the keyboard in its companion app."
+    } else if job.image_protocol == Some(Protocol::Via) {
         "Flash verified. Restart requested. Check the keyboard in VIA."
     } else {
         "Flash verified. Restart requested. Select Connect keyboard to read back settings."
@@ -203,7 +206,7 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
             None
         };
         let candidate = if mode == Mode::Install {
-            f.bundled().ok()?.to_vec()
+            f.flash_image().ok()?.to_vec()
         } else {
             Vec::new()
         };
@@ -220,6 +223,7 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
             generation: f.loader.generation,
             recovery: f.simulation.backup.clone(),
             protocol: f.protocol,
+            image_protocol: f.flash_protocol(),
         })
     });
     let Some(job) = job else { return };
@@ -253,26 +257,20 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
 }
 
 pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
-    note(
-        "Experimental · Dedicated test boards only. An interrupted flash can prevent startup.",
-        WARN,
-    );
-    if state.approval.is_none() && state.verified.is_none() {
-        note(
-            "Choose the installed .bin for updates. On the default map, hold Fn+B for 500 ms, then release and wait for the bootloader.",
-            MUTED,
-        );
-    }
     if ui.with(|s| s.connected || s.busy) {
         note("Waiting for the keyboard session to end.", MUTED);
         return;
     }
-    if matches!(state.verified, Some(Verified::Installed(p)) if p != Protocol::Via) {
+    if matches!(state.verified, Some(Verified::Installed(Some(p))) if p != Protocol::Via) {
         button("Reconnect keyboard", true, true, move || {
             crate::transfer(ui, false, false)
         });
     }
     if let Some(a) = &state.approval {
+        note(
+            "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
+            WARN,
+        );
         #[cfg(target_family = "wasm")]
         note("Select the same bootloader again when confirming.", MUTED);
         let mode = a.mode;
@@ -285,8 +283,22 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
                 MUTED,
             );
             #[cfg(target_family = "wasm")]
-            note("Browser recovery needs this site and browser profile.", MUTED);
+            note(
+                "Browser recovery needs this site and browser profile.",
+                MUTED,
+            );
+            note(
+                format!(
+                    "Backup · {}",
+                    ui.with(|s| s.files.selected_name(Kind::Recovery))
+                        .unwrap_or_default()
+                ),
+                MUTED,
+            );
             ui.with(|s| {
+                if let Some(name) = s.files.selected_name(Kind::Firmware) {
+                    return format!("Install {name}");
+                }
                 let defaults = if s.files.defaults.is_some() {
                     "editor defaults"
                 } else {
@@ -298,20 +310,20 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
                 )
             })
         };
+        note(label, INK);
         note(
             format!(
-                "{} · device ending {:08X} · replaces the application and restarts the keyboard.",
-                label,
+                "Drop CTRL · device ending {:08X}",
                 u32::from_be_bytes(a.id.uid[12..].try_into().unwrap())
             ),
-            WARN,
+            MUTED,
         );
         wrap(move || {
             let name = name.clone();
             button("Cancel", false, true, move || {
                 ui.with_mut(|s| s.files.loader.invalidate())
             });
-            button("Confirm write and restart", true, true, move || {
+            button("Flash and restart", true, true, move || {
                 start(ui, mode, name.clone(), true)
             });
         });
@@ -324,12 +336,15 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
     for port in ports {
         wrap(move || {
             let name = port.clone();
-            button(format!("Prepare update {port}"), false, ready, move || {
-                start(ui, Mode::Install, name.clone(), false)
-            });
+            button(
+                format!("Review flash {port}").trim(),
+                true,
+                ready,
+                move || start(ui, Mode::Install, name.clone(), false),
+            );
             let name = port.clone();
             button(
-                format!("Check saved recovery {port}"),
+                format!("Restore backup {port}").trim(),
                 false,
                 true,
                 move || start(ui, Mode::Restore, name.clone(), false),
