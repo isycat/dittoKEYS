@@ -116,6 +116,11 @@ pub(super) fn inspect(root: &Path, target: Target, warm: bool) -> Result<()> {
             return Err(format!("missing file {name}").into());
         }
     }
+    if !fs::read_to_string(contained("work/dittoKEYS/isycat/src/lib.rs")?)?
+        .ends_with(super::compiler::TRACK)
+    {
+        return Err("guest workspace lacks source edit tracking, run stage again".into());
+    }
     let thumb = contained("opt/rust/lib/rustlib/thumbv7em-none-eabihf/lib")?;
     if !fs::read_dir(thumb)?.filter_map(|e| e.ok()).any(|entry| {
         let name = entry.file_name();
@@ -136,6 +141,9 @@ pub(super) fn inspect(root: &Path, target: Target, warm: bool) -> Result<()> {
     }
     if fs::read_to_string(contained("work/.ditto-prepared")?)? != target.triple() {
         return Err("wrong warm build architecture".into());
+    }
+    if fs::read_to_string(contained("work/dittoKEYS/.ditto-edit")?)? != "6" {
+        return Err("expected six release builds and no user requests".into());
     }
     for name in [
         "work/cargo/credentials.toml",
@@ -230,6 +238,7 @@ fn make(root: &Path, output: &Path, blocks: u64, inodes: u64) -> Result<()> {
         "work",
         "work/dittoKEYS",
         "work/dittoKEYS/target",
+        "work/dittoKEYS/.ditto-edit",
         "work/dittoKEYS/isycat/src/game_mode.rs",
     ] {
         let metadata = fs::metadata(root.join(path))?;
