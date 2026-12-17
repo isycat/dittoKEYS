@@ -37,7 +37,7 @@ The paired benchmark sweeps USB poll offsets of 0, 250, 500 and 750 µs. At each
 
 The three first-boot checks populate the in-memory image with a C binding on the physical A key. The host reads it through the selected protocol, changes it to B, and checks for B again after a simulated cold boot with the same application and retained storage. No test writes to hardware or modifies the input image.
 
-The current suite adds a 36th scenario. `CTRL_BOOT_HOLD` runs the Rust image against a simulated legacy loader version string. It checks that Fn+Esc sends Esc, releasing Fn+B after 470 ms cancels the hold, and a fresh 500 ms hold produces the reset cookie and system reset request. Execution stops at the request. The test does not run the physical bootloader.
+All three builds exercise Fn+Esc on tap and hold and Fn+B on release against the original v12 image. The separate `saved-via` fixture exercises the owner's earlier transparent Fn+Esc mapping. The emulator checks the reset cookie and system reset request, then stops before executing the physical bootloader.
 
 ### Measured CTRL run at 6a2b883
 

@@ -1,7 +1,30 @@
 //! SAMD51 USB device banks, host control transfers and 1 ms interrupt polling.
 //! The v12 path taps the keyboard class report before its asynchronous USB send.
-use crate::{Cpu, Packet, Scenario, hid, remote, word};
+use crate::{Cpu, Packet, Reg, Scenario, hid, remote, word};
 const USB: u64 = 0x41000000;
+
+pub(super) fn qmk_exchange(cpu: &mut Cpu, request: [u8; 32], expected: [u8; 32]) {
+    // v12 udi_hid_raw_report_rcvd(status=OK, nb_rcvd=32, ep unused)
+    // receives into 0x200023a0. Check the callback and its literal first.
+    assert_eq!(
+        cpu.mem_read_as_vec(0xd04c, 8).unwrap(),
+        [0x20, 0xb9, 0x20, 0x29, 2, 0xd1, 2, 0x48]
+    );
+    assert_eq!(crate::word(cpu, 0xd05c), 0x200023a0);
+    cpu.mem_write(0x200023a0, &request).unwrap();
+    let ctx = cpu.context_init().unwrap();
+    cpu.get_data_mut().irq_deadline = cpu.get_data().count + 100_000;
+    cpu.reg_write(Reg::R0, 0).unwrap();
+    cpu.reg_write(Reg::R1, 32).unwrap();
+    cpu.reg_write(Reg::R2, 0).unwrap();
+    cpu.reg_write(Reg::LR, 0x1001).unwrap();
+    cpu.emu_start(0xd04d, 0x1000, 0, 0).unwrap();
+    assert_eq!(cpu.reg_read(Reg::PC).unwrap(), 0x1000);
+    assert_eq!(cpu.mem_read_as_vec(0x200023a0, 32).unwrap(), expected);
+    cpu.context_restore(&ctx).unwrap();
+    cpu.get_data_mut().irq_deadline = 0;
+}
+
 const DEVICE: [[u8; 8]; 5] = [
     [0x80, 6, 0, 1, 0, 0, 18, 0],     // GET_DESCRIPTOR(Device)
     [0, 5, 7, 0, 0, 0, 0, 0],         // SET_ADDRESS

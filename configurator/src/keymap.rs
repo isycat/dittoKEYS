@@ -912,7 +912,7 @@ fn detail(ui: Ui, width: f64) {
                 })
             }),
             0x7c00 => info("Enters the bootloader immediately.", 13., WARN),
-            0x7e06 => info("Hold for 500 ms to enter the bootloader.", 13., WARN),
+            0x7e06 => info("Hold for 500 ms and release to enter the bootloader.", 13., WARN),
             0x7e0e => choice("Game mode settings", false, move || {
                 ui.with_mut(|s| s.navigate(Page::Game))
             }),

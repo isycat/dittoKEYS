@@ -203,6 +203,21 @@ fn matrix(run: &Path, cold_all: bool) -> Result<()> {
             return Err("Rust source edit did not change firmware".into());
         }
         fs::write(&rust_path, &rust)?;
+        // The compiled v12 map and the owner's saved VIA map differ at Esc.
+        // Exercise both with the same compiler, linker and application checks.
+        if mode == "both" {
+            let saved = original.replacen("      esc: Bootloader", "", 1);
+            if saved == original {
+                return Err("expected Fn+Esc bootloader in staged keymap".into());
+            }
+            fs::write(&path, saved)?;
+            build(&src, &target, features, "saved VIA layout")?;
+            let variant = run.join("saved-via");
+            fs::create_dir(&variant)?;
+            if export(&validator, &elf, &variant)? == baseline {
+                return Err("v12 Fn+Esc did not change firmware".into());
+            }
+        }
         fs::write(&path, &original)?;
         let restore_time = build(&src, &target, features, "restore")?;
         let restored = out.join("restore");
@@ -278,7 +293,24 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
     )?;
     play("both", "behavior", true, &[("CTRL_BEHAVIOR", "1")])?;
     play("both", "symbols", true, &[("CTRL_SYMBOLS", "1")])?;
-    play("both", "bootloader hold", false, &[("CTRL_BOOT_HOLD", "1")])?;
+    for (mode, _) in MODES {
+        play(mode, "bootloader tap", true, &[("CTRL_BOOT_FACTORY", "1")])?;
+        play(
+            mode,
+            "bootloader hold",
+            true,
+            &[("CTRL_BOOT_FACTORY_HOLD", "1")],
+        )?;
+        play(mode, "bootloader B", true, &[("CTRL_BOOT_B", "1")])?;
+    }
+    if run.join("saved-via/isycat.elf").is_file() {
+        play(
+            "saved-via",
+            "bootloader hold",
+            true,
+            &[("CTRL_BOOT_HOLD", "1")],
+        )?;
+    }
     play("both", "matrix", true, &[("CTRL_MATRIX", "1")])?;
     play("both", "AltGr", true, &[("CTRL_ALTGR", "1")])?;
     play("both", "power", true, &[("CTRL_POWER", "1")])?;

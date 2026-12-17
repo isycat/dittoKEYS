@@ -2,6 +2,7 @@
 mod altgr;
 mod behavior;
 mod bench;
+mod boot;
 mod elf;
 mod held;
 mod hid;
@@ -65,6 +66,9 @@ enum Scenario {
     Bench,
     Symbols,
     BootHold,
+    BootB,
+    BootFactory,
+    BootFactoryHold,
     Matrix,
     AltGr,
     Power,
@@ -74,6 +78,13 @@ enum Scenario {
     Hid,
 }
 impl Scenario {
+    fn boot(self) -> bool {
+        matches!(
+            self,
+            Self::BootHold | Self::BootB | Self::BootFactory | Self::BootFactoryHold
+        )
+    }
+
     fn selected() -> Self {
         let mut active = Self::Basic;
         for (flag, scenario) in [
@@ -86,6 +97,9 @@ impl Scenario {
             ("CTRL_TEXT_RELEASE", Self::TextRelease),
             ("CTRL_BENCH", Self::Bench),
             ("CTRL_BOOT_HOLD", Self::BootHold),
+            ("CTRL_BOOT_B", Self::BootB),
+            ("CTRL_BOOT_FACTORY", Self::BootFactory),
+            ("CTRL_BOOT_FACTORY_HOLD", Self::BootFactoryHold),
             ("CTRL_SYMBOLS", Self::Symbols),
             ("CTRL_MATRIX", Self::Matrix),
             ("CTRL_ALTGR", Self::AltGr),
@@ -115,7 +129,9 @@ impl Scenario {
             Self::Held => held::END_US,
             Self::TextOverlap | Self::TextRelease => text_overlap::END_US,
             Self::Bench => bench::END_US,
-            Self::BootHold => 1_200_000,
+            Self::BootHold => 2_300_000,
+            Self::BootB => 1_600_000,
+            Self::BootFactory | Self::BootFactoryHold => 750_000,
             Self::Symbols => symbols::END_US,
             Self::Matrix => matrix::END_US,
             Self::AltGr => altgr::END_US,
@@ -134,8 +150,10 @@ impl Scenario {
             Self::Held => held::TRACE,
             Self::TextOverlap => text_overlap::TRACE,
             Self::TextRelease => text_overlap::RELEASE_TRACE,
-            // Fn+Esc falls through. A short Fn+B must not arm a later reset.
-            Self::BootHold => &[(45, 10, 1200), (0, 30, 60), (37, 90, 560), (37, 620, 1200)],
+            Self::BootHold => boot::TRACE,
+            Self::BootB => boot::B_ONLY,
+            Self::BootFactory => &[(45, 85, 730), (0, 110, 140)],
+            Self::BootFactoryHold => &[(45, 85, 730), (0, 110, 660)],
             Self::Symbols => symbols::TRACE,
             Self::Matrix => matrix::TRACE,
             Self::AltGr => altgr::TRACE,
@@ -349,8 +367,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
     cpu.mem_map(0, 0x40000, Permission::READ | Permission::EXEC)
         .unwrap();
     cpu.mem_write(0x4000, &image).unwrap();
-    if cpu.get_data().scenario == Scenario::BootHold {
-        assert!(elf, "CTRL_BOOT_HOLD expects the Rust ELF");
+    if cpu.get_data().scenario.boot() {
         // Only the version string is modeled. Stop before executing any loader.
         cpu.mem_write(0x21a0, b"v2.18Jun 22 2018 17:28:08").unwrap();
     }
@@ -485,7 +502,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         0x40000000,
         0xffffffff,
         |cpu, kind, address, _, value| {
-            if cpu.get_data().scenario == Scenario::BootHold
+            if cpu.get_data().scenario.boot()
                 && kind == MemType::WRITE
                 && address == 0xe000_ed0c
                 && value & 4 != 0
@@ -521,6 +538,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         }
         assert!(cpu.get_data().dma.due != 0, "unexpected stop at {pc:08x}");
         peripherals::complete_dma(&mut cpu, word(188));
+        if qmk && cpu.get_data().scenario.boot() {
+            boot::qmk(&mut cpu);
+        }
         if qmk
             && matches!(
                 cpu.get_data().scenario,
@@ -607,25 +627,10 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         Scenario::Recovery => navigation::verify_recovery(m),
         Scenario::Held => held::verify(m),
         Scenario::TextOverlap | Scenario::TextRelease => text_overlap::verify(m),
-        Scenario::BootHold => {
-            assert_eq!(
-                m.reports.iter().map(|p| p.1).collect::<Vec<_>>(),
-                [[0, 0, 0x29, 0, 0, 0, 0, 0], [0; 8]]
-            );
-            let us = m.elapsed_us();
-            assert!(
-                (1_120_000..1_135_000).contains(&us),
-                "unexpected reset time {us} us"
-            );
-            assert_eq!(
-                cpu.mem_read_as_vec(0x2001_fffc, 4).unwrap(),
-                0x3b9aca00u32.to_le_bytes()
-            );
-            println!(
-                "Fn+Esc sent Esc, short Fn+B released, long Fn+B requested loader reset after {} us",
-                us - 620_000
-            );
-        }
+        Scenario::BootHold
+        | Scenario::BootB
+        | Scenario::BootFactory
+        | Scenario::BootFactoryHold => boot::verify(&cpu),
         Scenario::Symbols => symbols::verify(m),
         Scenario::Matrix => matrix::verify(m),
         Scenario::AltGr => altgr::verify(m),

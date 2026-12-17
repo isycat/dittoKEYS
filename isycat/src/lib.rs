@@ -27,17 +27,19 @@ mod tests {
         // Word-wise FNV over 352 little-endian keycodes read from the live VIA matrix.
         let mut hash = 2166136261u32;
         for l in [0, 2, 3, 4] {
-            for b in DEFAULT.keys[l] {
-                let old = match b.code {
-                    0x5221 => 0x7e08,
-                    0x5222 => 0x5221,
-                    other => other,
+            for (position, b) in DEFAULT.keys[l].iter().enumerate() {
+                let old = match (l, position, b.code) {
+                    // The saved VIA map alone uses transparent Fn+Esc.
+                    (2, 0, 0x7c00) => 1,
+                    (_, _, 0x5221) => 0x7e08,
+                    (_, _, 0x5222) => 0x5221,
+                    (_, _, other) => other,
                 };
                 hash = (hash ^ u32::from(old)).wrapping_mul(16777619);
             }
         }
         assert_eq!(hash, 3780272035);
-        assert_eq!(DEFAULT.keys[2][0].code, 1);
+        assert_eq!(DEFAULT.keys[2][0].code, 0x7c00);
         assert_eq!(DEFAULT.keys[2][37].code, 0x7e06);
     }
     #[test]
@@ -111,8 +113,8 @@ mod config;
 pub mod defaults;
 pub mod persistence;
 pub use config::*;
+pub mod protocol;
 #[cfg(feature = "via")]
 pub mod via;
-pub mod protocol;
-#[cfg(feature="via")]
+#[cfg(feature = "via")]
 mod via_macros;

@@ -56,7 +56,7 @@ layers:
   fn:
     parent: base
     keys:
-      # Esc falls through to Base in the saved VIA layout. Hold Fn+B for bootloader.
+      esc: Bootloader
       q:    Rgb.SpeedDown
       w:    Rgb.BrightnessUp
       e:    Rgb.SpeedUp
