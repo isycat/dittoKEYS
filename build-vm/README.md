@@ -20,6 +20,10 @@ Prepare saved states with the identical emulator version, machine, CPU, accelera
 
 ## Host API
 
+The Windows packager calls `Vm::launch_software` to test TCG even when
+hardware acceleration works. It uses the same VM assets and isolation
+settings as the automatic fallback, with its own startup deadline.
+
 `Vm::launch(directory, timeout)` first tries WHPX on Windows, KVM on Linux or HVF on macOS, with half the startup budget. A failed startup can use the remaining budget for TCG. Read `backend()` and `resumed()` for the successful launch. Use `exchange(&request, timeout)` on a worker thread. Keep one VM warm for repeated builds of the same project and discard it when switching projects.
 
 The guest sends `DKVM1\n` once. Each request and reply is a little-endian 32-bit length followed by at most 8 MiB of opaque bytes. There is one outstanding request. Treat all guest output as untrusted, including firmware and diagnostic messages. An I/O failure or response timeout discards the VM. Requests are never automatically replayed. Explicit `shutdown()` and normal Rust drop terminate and reap the child. Abrupt termination of the host process bypasses Rust drop.

@@ -37,9 +37,12 @@ reparse points and incomplete kits. It uses the app's VM launcher with a
 30-second startup deadline and a 60-second timeout per request. The staged
 VM must build native and combined firmware from the release source, apply
 a game mode change and restore each original binary exactly. The packager
-prints backend, resume status, startup and all six request timings. It
-checks the selected backend only. Verify each supported Windows environment
-separately, including a clean machine without a host development toolchain.
+prints backend, resume status, startup and all six request timings per backend.
+If WHPX starts, the packager repeats those builds in a fresh software VM
+and requires identical firmware for both the original and the edited source.
+If startup already used software emulation, only that path is verified.
+Verify each supported Windows environment separately, including a clean
+machine without a host development toolchain.
 
 Success creates `dist/windows-compiler`. Distribute that entire directory.
 The command never replaces an existing compiler package. Failed staging

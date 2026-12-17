@@ -87,6 +87,20 @@ pub struct Vm {
 }
 
 impl Vm {
+    /// Exercise the software path on a host where acceleration works.
+    /// Use the same trusted installation directory as for `launch`.
+    pub fn launch_software(
+        bundle_dir: impl AsRef<Path>,
+        startup_timeout: Duration,
+    ) -> Result<Self, Error> {
+        Backend::preferred()?;
+        if startup_timeout.is_zero() {
+            return Err(Error::Timeout);
+        }
+        let runtime = runtime::Runtime::open(bundle_dir.as_ref())?;
+        Self::start(&runtime, Backend::Tcg, startup_timeout)
+    }
+
     /// The bundle directory must be supplied by the trusted installation,
     /// never a project, third-party crate or downloaded workspace.
     pub fn launch(bundle_dir: impl AsRef<Path>, startup_timeout: Duration) -> Result<Self, Error> {

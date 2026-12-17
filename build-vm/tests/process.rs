@@ -124,6 +124,18 @@ fn run(dir: PathBuf) {
         }
     }
     released(&dir);
+    // The preferred backend would work here. Qualification must still
+    // exercise software emulation, without needing a host settings change.
+    assert!(matches!(
+        Vm::launch_software(&dir, Duration::ZERO),
+        Err(Error::Timeout)
+    ));
+    {
+        let mut vm = Vm::launch_software(&dir, START).unwrap();
+        assert_eq!(vm.backend(), Backend::Tcg);
+        assert_eq!(vm.exchange(b"software", START).unwrap(), b"software");
+    }
+    released(&dir);
     scenario("fallback");
     let mut vm = Vm::launch(&dir, START).unwrap();
     assert_eq!(vm.backend(), Backend::Tcg);
