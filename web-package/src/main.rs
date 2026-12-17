@@ -1,7 +1,11 @@
 use std::{fs, path::Path, process::Command};
+mod disk;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let target = root.join("target");
+    let dir = target.join("web");
+    fs::create_dir_all(&dir)?;
+    disk::prepare(&dir)?;
     let status = Command::new(env!("CARGO"))
         .current_dir(root)
         .args([
@@ -21,8 +25,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !status.success() {
         return Err("web build failed".into());
     }
-    let dir = target.join("web");
-    fs::create_dir_all(&dir)?;
     wasm_bindgen_cli_support::Bindgen::new()
         .input_path(target.join("wasm32-unknown-unknown/debug/dittoKEYS.wasm"))
         // Keep the existing web entry point and preview server URLs stable.
