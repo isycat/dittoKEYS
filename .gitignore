@@ -1,5 +1,7 @@
 /target/
+/dist/
 /*.log
 /emulator/target/
 /web-package/target/
+/windows-package/target/
 /firmware-image/target/

@@ -14,11 +14,15 @@ From the repository root with a stable Rust development toolchain, run
 cargo run --locked -p configurator
 ```
 
-For a standalone Windows build, run the following from the repository root and launch `target\release\dittoKEYS.exe`. The speed setting applies only to this command so the ARM build keeps its size optimizations.
+For a single-file Windows build, use a 64-bit MSVC Rust toolchain with the locked crates cached locally. To include firmware and VIA definitions, set `DITTOKEYS_BUNDLE` using the [bundle instructions](build-check/README.md#bundle-the-verified-firmware) first. Run this from the repository root and launch `dist\windows\dittoKEYS.exe`.
 
 ```powershell
-cargo build --locked --release --config profile.release.opt-level=3 -p configurator
+cargo run --offline --locked --manifest-path windows-package/Cargo.toml
 ```
+
+The packager checks the executable for dynamic C runtime imports before copying it. Keep the output directory dedicated to the executable. The app uses Windows graphics and HID services. Editing settings needs no Rust installation or VM. Compiling custom Rust code still requires the separate `build-vm` assets.
+
+For dedicated loader test hardware only, append `--features loader-test` to the packaging command. This enables experimental update operations and uses a separate Cargo cache under `target\loader-test\windows`. The test executable goes to `dist\windows-test\dittoKEYS.exe`.
 
 To measure page switches, scrolling, idle frames and live lighting locally, run the GPU benchmark on an otherwise idle machine. It times input through frame submission and excludes display synchronization and pixel readback.
 
