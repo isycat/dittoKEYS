@@ -62,7 +62,7 @@ fn reason(e: ProbeError) -> String {
             format!("Recovery file or erased padding differs at 0x{address:08X}.")
         }
         ProbeError::Chip => "Unexpected chip. Expected a SAMD51J18A.".into(),
-        ProbeError::Version => "Unrecognized Drop bootloader version.".into(),
+        ProbeError::Version(reply) => format!("Unknown bootloader version {reply}"),
         ProbeError::Geometry | ProbeError::Protection | ProbeError::Locked => {
             "Flash layout or protection is incompatible.".into()
         }

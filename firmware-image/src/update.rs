@@ -51,6 +51,7 @@ pub enum Error {
     Device,
     Geometry,
     Probe,
+    Version(crate::samba::VersionReply),
     BackupMismatch(u32),
     NeedsErase(u32),
     Mismatch(u32),
@@ -71,6 +72,9 @@ impl fmt::Display for Error {
             }
             Self::Geometry => "flash size or reserved region incompatible with the images",
             Self::Probe => "incomplete or rejected SAM-BA transcript",
+            Self::Version(reply) => {
+                return write!(f, "unrecognized Drop bootloader V# reply {reply}");
+            }
             Self::BackupMismatch(a) => return write!(f, "backup or erased tail differs at {a:#x}"),
             Self::NeedsErase(a) => return write!(f, "page at {a:#x} is not erased"),
             Self::Mismatch(a) => return write!(f, "readback differs at {a:#x}"),

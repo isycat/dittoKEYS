@@ -20,6 +20,43 @@ const DEVICE: u32 = 0x6006_0006;
 pub enum Loader {
     June2018,
     September2018,
+    March2019,
+}
+
+/// Bounded diagnostic for a rejected V# reply, including its line ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VersionReply {
+    prefix: [u8; 40],
+    len: u8,
+}
+
+impl VersionReply {
+    fn new(bytes: &[u8]) -> Self {
+        // Probe::receive limits V# to 127 bytes.
+        let mut prefix = [0; 40];
+        let n = prefix.len().min(bytes.len());
+        prefix[..n].copy_from_slice(&bytes[..n]);
+        Self {
+            prefix,
+            len: bytes.len() as u8,
+        }
+    }
+}
+
+impl core::fmt::Display for VersionReply {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use core::fmt::Write;
+        f.write_char('"')?;
+        for &byte in self.prefix.iter().take(usize::from(self.len)) {
+            for escaped in core::ascii::escape_default(byte) {
+                f.write_char(char::from(escaped))?;
+            }
+        }
+        if usize::from(self.len) > self.prefix.len() {
+            f.write_str("…")?;
+        }
+        write!(f, "\" ({} bytes)", self.len)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +66,7 @@ pub enum Error {
     Protocol,
     Timeout,
     Chip,
-    Version,
+    Version(VersionReply),
     Geometry,
     Protection,
     Busy,
@@ -224,7 +261,8 @@ impl<'a> Probe<'a> {
                 self.loader = Some(match version {
                     b"v2.18Jun 22 2018 17:28:08" => Loader::June2018,
                     b"v2.18Sep  4 2018 16:48:28" => Loader::September2018,
-                    _ => return Err(Error::Version),
+                    b"v2.20 Mar 27 2019 10:04:47 [ctrl]" => Loader::March2019,
+                    _ => return Err(Error::Version(VersionReply::new(bytes))),
                 });
                 Step::Parameters
             }

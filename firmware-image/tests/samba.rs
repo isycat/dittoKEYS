@@ -110,7 +110,6 @@ fn rejects_unknown_hardware_and_unsafe_geometry() {
     for (steps, reply, expected) in [
         (0, b"\r\n" as &[u8], Error::Protocol),
         (1, &0x6006_0005u32.to_le_bytes(), Error::Chip),
-        (2, b"v2.18", Error::Version),
         (3, &0x8006_0100u32.to_le_bytes(), Error::Geometry),
         (4, &0x0f11u16.to_le_bytes(), Error::Protection),
         (4, &0x0d31u16.to_le_bytes(), Error::Protection),
@@ -125,6 +124,50 @@ fn rejects_unknown_hardware_and_unsafe_geometry() {
         assert_eq!(p.receive(reply, true), Err(expected));
         assert_eq!(p.receive(b"", true), Err(expected));
         assert!(p.request().is_none() && p.preview().is_none());
+    }
+}
+
+#[test]
+fn march_ctrl_identity_and_rejected_version_details() {
+    let app = image(8192);
+    let mut p = Probe::new(&app, &app.bytes).unwrap();
+    replay(&mut p, 2);
+    p.receive(b"v2.20 Mar 27 2019 10:04:47 [ctrl]\n", false)
+        .unwrap();
+    p.receive(b"\r", true).unwrap();
+    for &(_, reply) in &REPLIES[3..] {
+        p.receive(reply, true).unwrap();
+    }
+    for chunk in app.bytes.chunks(500) {
+        p.receive(chunk, true).unwrap();
+    }
+    let result = p.preview().unwrap();
+    assert_eq!(result.loader, Loader::March2019);
+    assert_eq!(result.device_id, 0x6006_0306);
+
+    for rejected in [
+        b"v2.18".as_slice(),
+        b"v2.20 Mar 27 2019 10:04:47",
+        b"v2.20 Mar 27 2019 10:04:47 [alt]\n\r",
+        b"v2.20 Mar 27 2019 10:04:47 [ctrl]\0",
+        b"v2.20 Mar 27 2019 10:04:47 [ctrl]\n\r!",
+        b"\x1b\n\r\xff",
+        &[b'X'; 127],
+    ] {
+        let mut p = Probe::new(&app, &app.bytes).unwrap();
+        replay(&mut p, 2);
+        let Err(Error::Version(reply)) = p.receive(rejected, true) else {
+            panic!("expected rejection of {rejected:?}");
+        };
+        assert!(p.request().is_none());
+        let message = firmware_image::update::Error::Version(reply).to_string();
+        assert!(!message.chars().any(char::is_control));
+        if rejected.starts_with(&[0x1b]) {
+            assert!(message.contains(r"\x1b\n\r\xff"));
+        } else if rejected.len() == 127 {
+            assert!(message.contains("…\" (127 bytes)"));
+            assert_eq!(message.matches('X').count(), 40);
+        }
     }
 }
 
