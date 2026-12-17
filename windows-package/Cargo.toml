@@ -5,3 +5,7 @@ name = "windows-package"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[dependencies]
+build-guest = { path = "../build-guest" }
+build-vm = { path = "../build-vm" }
