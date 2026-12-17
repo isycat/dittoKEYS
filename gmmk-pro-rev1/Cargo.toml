@@ -1,0 +1,22 @@
+[package]
+name = "gmmk-pro-rev1"
+version = "0.1.0"
+edition = "2024"
+description = "Glorious GMMK Pro rev1 ANSI matrix, layout and lighting"
+
+[workspace]
+
+[dependencies]
+aw20216s = "0.1.0"
+keyboard-core = "0.1.0"
+
+[build-dependencies]
+keyboard-config = "0.1.0"
+
+[features]
+via = ["keyboard-core/via", "keyboard-config/via"]
+
+[patch.crates-io]
+aw20216s = { path = "../aw20216s" }
+keyboard-core = { path = "../keyboard-core" }
+keyboard-config = { path = "../keyboard-config" }
