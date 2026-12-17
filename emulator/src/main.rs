@@ -194,10 +194,16 @@ struct Machine {
     dma: peripherals::Dma,
     usb: usb::Host,
     nvm: storage::Nvm,
+    watchdog: boot::Watchdog,
 }
 impl Machine {
     fn new(qmk: bool) -> Self {
         let scenario = Scenario::selected();
+        let march = env::var_os("CTRL_BOOT_MARCH").is_some();
+        assert!(
+            !march || scenario.boot(),
+            "CTRL_BOOT_MARCH requires a boot trace"
+        );
         assert!(
             !qmk || !matches!(scenario, Scenario::Hid | Scenario::Remote),
             "CTRL_HID and CTRL_REMOTE expect only the Rust ARM ELF"
@@ -214,6 +220,7 @@ impl Machine {
         Self {
             qmk,
             scenario,
+            watchdog: boot::Watchdog::new(march),
             usb: usb::Host::new(frame, traffic, scenario),
             port_two: env::var_os("CTRL_PORT_TWO").is_some(),
             rate: if qmk { 24 } else { 60 },
@@ -367,10 +374,6 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
     cpu.mem_map(0, 0x40000, Permission::READ | Permission::EXEC)
         .unwrap();
     cpu.mem_write(0x4000, &image).unwrap();
-    if cpu.get_data().scenario.boot() {
-        // Only the version string is modeled. Stop before executing any loader.
-        cpu.mem_write(0x21a0, b"v2.18Jun 22 2018 17:28:08").unwrap();
-    }
     cpu.mem_map(0x20000000, 128 * 1024, rw).unwrap();
     cpu.mem_map(0x00800000, 0x10000, Permission::READ).unwrap();
     for (base, len) in [
@@ -383,6 +386,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         cpu.mem_map(base, len, rw).unwrap();
     }
     peripherals::reset(&mut cpu);
+    if cpu.get_data().scenario.boot() {
+        boot::init(&mut cpu);
+    }
     if !qmk {
         let layout = env::var("CTRL_STORAGE");
         storage::configure(&mut cpu, layout.as_deref().unwrap_or("shared"), persisted);
@@ -501,7 +507,11 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         HookType::MEM_READ | HookType::MEM_WRITE,
         0x40000000,
         0xffffffff,
-        |cpu, kind, address, _, value| {
+        |cpu, kind, address, size, value| {
+            if (boot::WDT..=boot::WDT + 12).contains(&address) && cpu.get_data().scenario.boot() {
+                boot::access(cpu, kind == MemType::WRITE, address, size, value as u32);
+                return true;
+            }
             if cpu.get_data().scenario.boot()
                 && kind == MemType::WRITE
                 && address == 0xe000_ed0c
