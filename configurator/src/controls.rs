@@ -86,17 +86,19 @@ pub fn icon_button(
         .child(move || symbol(asset, if enabled { MUTED } else { 0x4b4a58 }, 22.));
 }
 pub fn badge(label: impl Into<String>, bg: u32, ink: u32) {
-    let label = label.into();
-    surface()
-        .shape(rounded(14.))
-        .style(fill(bg))
-        .content_alignment(Alignment::Center)
-        .child(move || {
-            let label = label.clone();
-            row()
-                .modifier(Modifier::new().padding_symmetric(Dp(11.), Dp(5.)))
-                .children(move || title(label.clone(), 12., ink));
-        });
+    use compost_components::modifier::ModifierExt as _;
+    // Chords and text previews can contain dozens of non-interactive labels.
+    // Paint each pill directly on its text, without a surface and a row.
+    weighted_at(
+        Modifier::new()
+            .background_with_shape(color(bg), rounded(14.))
+            .padding_symmetric(Dp(11.), Dp(5.)),
+        label,
+        12.,
+        ink,
+        400,
+        false,
+    );
 }
 pub fn button(
     s: impl Into<String>,
