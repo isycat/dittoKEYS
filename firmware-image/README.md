@@ -37,3 +37,13 @@ restores the original bytes with a fresh session. Neither command opens a
 port. The peer models commands and flash contents. Actual controller timing,
 ECC faults and bootloader support for direct register writes require a spare
 board and an independent recovery method.
+
+To replay the owner's December 17 update and fallback cases, set
+`DITTOKEYS_CTRL_DUMP` to the 212,992-byte application region captured from
+`0x4000..0x38000`. Keep it local because firmware can contain personal data.
+The test reproduces the mismatch against QMK v12 and verifies automatic
+backup, installing either image and cold recovery in a memory peer.
+
+```powershell
+cargo test --locked --offline --manifest-path firmware-image/Cargo.toml --features loader-test captured_ctrl_update_fallback_and_cold_restore -- --ignored
+```
