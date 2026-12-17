@@ -103,7 +103,10 @@ fn position(code: KeyCode) -> Option<usize> {
 
 pub fn install(ui: Ui) {
     compost_ui::window_key_handler(move |(event, mods): (KeyboardEvent, ModifiersState)| {
-        if event.state != ElementState::Pressed || event.repeat {
+        if event.state != ElementState::Pressed
+            || event.repeat
+            || ui.with(|s| s.files.loader_running())
+        {
             return false;
         }
         if (mods.control_key() || mods.super_key())

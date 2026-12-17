@@ -274,7 +274,7 @@ mod desktop {
             action(context.desktop());
         }
     }
-    fn window_buttons() {
+    fn window_buttons(ui: Ui, running: bool) {
         use compost_ui::DesktopPlatformContext as Desktop;
         let maximized = PluginContext::current().is_some_and(|p| p.window().is_maximized());
         control(Glyph::Minimize, "Minimize", true, false, || {
@@ -291,12 +291,14 @@ mod desktop {
             false,
             || window_action(Desktop::toggle_maximize),
         );
-        control(Glyph::Close, "Close", true, false, || {
-            window_action(Desktop::request_close)
+        control(Glyph::Close, "Close", !running, false, move || {
+            if !ui.with(|s| s.files.loader_running()) {
+                window_action(Desktop::request_close)
+            }
         });
     }
 
-    fn caption(modifier: Modifier) -> Modifier {
+    fn caption(ui: Ui, modifier: Modifier) -> Modifier {
         use compost_ui::{
             CursorEventContent, DownRequirement, PointerEventPass, PressKeyEventType,
             winit::dpi::PhysicalPosition,
@@ -305,7 +307,7 @@ mod desktop {
         if cfg!(target_os = "macos") {
             return modifier.window_drag_region();
         }
-        modifier.pointer_input_once(|mut input| async move {
+        modifier.pointer_input_once(move |mut input| async move {
             let mut last: Option<(Instant, f64, f64)> = None;
             while let Some(mut down) = input
                 .await_first_down(PointerEventPass::Main, None, DownRequirement::Unconsumed)
@@ -319,7 +321,9 @@ mod desktop {
                 match down.change.content {
                     CursorEventContent::Pressed(PressKeyEventType::Right) => {
                         last = None;
-                        window.show_window_menu(PhysicalPosition::new(x, y));
+                        if !ui.with(|s| s.files.loader_running()) {
+                            window.show_window_menu(PhysicalPosition::new(x, y));
+                        }
                     }
                     CursorEventContent::Pressed(PressKeyEventType::Left) => {
                         // Compare screen locations, so clicking again after moving the window is a new drag.
@@ -369,8 +373,9 @@ mod desktop {
                     )
                     .cross_axis_alignment(CrossAxisAlignment::Center)
                     .children(move || {
+                        let running = ui.with(|s| s.files.loader_running());
                         row()
-                            .modifier(caption(Modifier::new().fill_max_height()))
+                            .modifier(caption(ui, Modifier::new().fill_max_height()))
                             .item_spacing(Dp(8.))
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .children(|| {
@@ -381,14 +386,19 @@ mod desktop {
                                 symbol(round::KEYBOARD_SVG, ACCENT, 16.);
                                 weighted("dittoKEYS", 11., CONTROL, 400);
                             });
-                        spacer().modifier(caption(size(8., HEIGHT)));
-                        main_menu(ui);
-                        spacer().modifier(caption(Modifier::new().weight(1.).fill_max_height()));
-                        history(ui, true);
-                        history(ui, false);
+                        spacer().modifier(caption(ui, size(8., HEIGHT)));
+                        if !running {
+                            main_menu(ui);
+                        }
+                        spacer()
+                            .modifier(caption(ui, Modifier::new().weight(1.).fill_max_height()));
+                        if !running {
+                            history(ui, true);
+                            history(ui, false);
+                        }
                         if !cfg!(target_os = "macos") {
-                            spacer().modifier(caption(size(8., HEIGHT)));
-                            window_buttons();
+                            spacer().modifier(caption(ui, size(8., HEIGHT)));
+                            window_buttons(ui, running);
                         }
                     });
             });

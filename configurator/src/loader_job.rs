@@ -280,6 +280,12 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
         let label = if mode == Mode::Restore {
             "Restore saved application".into()
         } else {
+            note(
+                "Only the matching v12 or dittoKEYS backup can be restored. Keep the original .bin separately.",
+                MUTED,
+            );
+            #[cfg(target_family = "wasm")]
+            note("Browser recovery needs this site and browser profile.", MUTED);
             ui.with(|s| {
                 let defaults = if s.files.defaults.is_some() {
                     "editor defaults"

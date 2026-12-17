@@ -9,6 +9,8 @@ mod device;
 mod editor;
 mod files;
 mod keymap;
+#[cfg(all(target_family = "wasm", feature = "loader-test"))]
+mod loader_guard;
 mod macro_editor;
 mod motion;
 mod panels;
@@ -180,6 +182,28 @@ fn transfer_status(ui: Ui) {
 
 fn workspace(ui: Ui, width: f64) {
     let margin = (width * 0.015).max(16.);
+    let running = ui.with(|s| s.files.loader_running());
+    #[cfg(all(target_family = "wasm", feature = "loader-test"))]
+    loader_guard::set(running);
+    if running {
+        // A separate scroll region always starts at the status, even when
+        // the confirmation button was far down the firmware page.
+        let scroll = remember(ScrollableController::new);
+        column()
+            .modifier(
+                Modifier::new()
+                    .width(Dp(width))
+                    .fill_max_height()
+                    .padding_symmetric(Dp(margin), Dp(margin))
+                    .vertical_scroll(scroll),
+            )
+            .item_spacing(Dp(12.))
+            .children(move || {
+                files::firmware(ui, width - 2. * margin);
+                note("Keep this window open and the keyboard plugged in until the operation finishes.", WARN);
+            });
+        return;
+    }
     let wide = width >= 900.;
     // The rail begins at the window frame. Only the editor column
     // reserves vertical space for the device and transfer controls.
