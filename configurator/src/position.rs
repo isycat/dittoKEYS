@@ -128,6 +128,30 @@ fn check_position(scale_factor: f64) {
         .unwrap();
         let base = bounds(&r, "Base", width);
         assert_eq!(base.len(), 87);
+        // A legend must still expose the entire physical key as a hit target.
+        // Comparing pages alone would miss a uniformly shrunken keyboard.
+        let min_key = pixels(if w >= 900. { 50. } else { 26. }) as f32;
+        for (i, &[x, y, kw, kh]) in base.iter().enumerate() {
+            assert!(
+                kw >= min_key
+                    && kh >= min_key
+                    && x >= 0.
+                    && y >= 0.
+                    && x + kw <= width as f32
+                    && y + kh <= height as f32,
+                "{width}px clipped or undersized key {} at {:?}",
+                KEYS[i].id,
+                base[i]
+            );
+            for (j, &[a, b, aw, bh]) in base[..i].iter().enumerate() {
+                assert!(
+                    a + aw <= x || x + kw <= a || b + bh <= y || y + kh <= b,
+                    "{width}px overlapping keys {} and {}",
+                    KEYS[i].id,
+                    KEYS[j].id
+                );
+            }
+        }
         for (control, marker) in [
             ("AltGr", "a: å"),
             ("Fn", "u: USB port"),
