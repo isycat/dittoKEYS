@@ -83,15 +83,31 @@ impl<'a> Probe<'a> {
             return Err(Error::Image);
         }
         check_binary(recovery).map_err(|_| Error::Recovery)?;
-        Ok(Self {
+        Ok(Self::start(&candidate.bytes, recovery))
+    }
+
+    fn start(candidate: &'a [u8], recovery: &'a [u8]) -> Self {
+        Self {
             step: Step::Normal,
-            candidate: &candidate.bytes,
+            candidate,
             recovery,
             reply: Vec::new(),
             device_id: 0,
             loader: None,
             sblk: 0,
-        })
+        }
+    }
+
+    // Cold restore cannot require intact application vectors. Stop at
+    // RUNLOCK and validate the actual write range against it separately.
+    #[cfg(any(test, feature = "loader-test"))]
+    pub(crate) fn identification() -> Self {
+        Self::start(&[], &[])
+    }
+
+    #[cfg(any(test, feature = "loader-test"))]
+    pub(crate) fn hardware(&self) -> Option<(u32, Loader, u8)> {
+        (self.step == Step::Locks).then_some((self.device_id, self.loader?, self.sblk))
     }
 
     fn erase_len(&self) -> usize {
@@ -240,7 +256,9 @@ impl<'a> Probe<'a> {
                 if self.sblk > 1 && psz < 4 {
                     return Err(Error::Geometry);
                 }
-                check_reservation(self.compare_len(), self.sblk).map_err(|_| Error::Geometry)?;
+                // Identity-only requests validate the minimum erase span.
+                check_reservation(self.compare_len().max(BLOCK), self.sblk)
+                    .map_err(|_| Error::Geometry)?;
                 Step::Locks
             }
             Step::Locks => {
@@ -270,7 +288,7 @@ impl<'a> Probe<'a> {
         })
     }
 
-    /// Offline estimate only. No command to change flash exists in this crate.
+    /// Read-only estimate. A completed Probe never authorizes a write.
     pub fn preview(&self) -> Option<Preview> {
         if self.step != Step::Done {
             return None;

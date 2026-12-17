@@ -1,0 +1,306 @@
+//! Experimental Drop SAM-BA transaction for dedicated test hardware.
+//! The wire format follows Massdrop/mdloader. NVMCTRL operations follow
+//! SAM D5x/E5x DS60001507 section 25, not mdloader's bulk erase applet.
+//! No commands for fuses, unlock, bank swap, chip erase or SmartEEPROM.
+use super::*;
+use crate::samba::Loader;
+use alloc::format;
+
+#[allow(async_fn_in_trait)]
+pub trait Link {
+    /// Exact-length binary response. An empty buffer means no reply.
+    /// The transport must bound every I/O and never retry a failed write.
+    async fn exchange(&mut self, command: &str, reply: &mut [u8]) -> Result<(), Error>;
+    async fn version(&mut self) -> Result<Vec<u8>, Error>;
+}
+
+const CTRL: u32 = 0x41004000;
+const CMD: u32 = CTRL + 4;
+const FLAGS: u32 = CTRL + 0x10;
+const STATUS: u32 = CTRL + 0x12;
+const ADDR: u32 = CTRL + 0x14;
+const RUNLOCK: u32 = CTRL + 0x18;
+const MCLK_AHBMASK: u32 = 0x4000_0810;
+const CMCC_SR: u32 = 0x4100_600c;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub uid: [u8; 16],
+    pub sblk: u8,
+    chip: u32,
+    loader: Loader,
+}
+
+async fn word(link: &mut impl Link, address: u32) -> Result<u32, Error> {
+    let mut b = [0; 4];
+    link.exchange(&format!("w{address:08x},#"), &mut b).await?;
+    Ok(u32::from_le_bytes(b))
+}
+async fn half(link: &mut impl Link, address: u32) -> Result<u16, Error> {
+    let mut b = [0; 2];
+    link.exchange(&format!("h{address:08x},#"), &mut b).await?;
+    Ok(u16::from_le_bytes(b))
+}
+async fn put(link: &mut impl Link, address: u32, value: u32) -> Result<(), Error> {
+    link.exchange(&format!("W{address:08x},{value:08x}#"), &mut [])
+        .await
+}
+async fn control(link: &mut impl Link, value: u16) -> Result<(), Error> {
+    link.exchange(&format!("H{CTRL:08x},{value:04x}#"), &mut [])
+        .await?;
+    if half(link, CTRL).await? != value {
+        return Err(Error::Controller);
+    }
+    Ok(())
+}
+// NVMCTRL.CACHEDIS only controls the two line buffers in NVMCTRL.
+// CMCC is independent. Require a clocked, inactive controller before
+// trusting flash reads. Never change the loader's clocks or cache state.
+async fn require_uncached(link: &mut impl Link) -> Result<(), Error> {
+    if word(link, MCLK_AHBMASK).await? & (1 << 8) == 0 || word(link, CMCC_SR).await? != 0 {
+        return Err(Error::Controller);
+    }
+    Ok(())
+}
+async fn uid(link: &mut impl Link) -> Result<[u8; 16], Error> {
+    require_uncached(link).await?;
+    let mut uid = [0; 16];
+    for (out, addr) in uid
+        .chunks_exact_mut(4)
+        .zip([0x008061fc, 0x00806010, 0x00806014, 0x00806018])
+    {
+        out.copy_from_slice(&word(link, addr).await?.to_le_bytes());
+    }
+    if uid == [0; 16] || uid == [0xff; 16] {
+        return Err(Error::Device);
+    }
+    Ok(uid)
+}
+
+pub async fn identify(link: &mut impl Link) -> Result<Identity, Error> {
+    let mut probe = Probe::identification();
+    loop {
+        if let Some((chip, loader, sblk)) = probe.hardware() {
+            return Ok(Identity {
+                chip,
+                loader,
+                sblk,
+                uid: uid(link).await?,
+            });
+        }
+        let request = probe.request().ok_or(Error::Probe)?;
+        let bytes = if let Some(n) = probe.reply_len() {
+            let mut buf = vec![0; n];
+            link.exchange(&request, &mut buf).await?;
+            buf
+        } else {
+            link.version().await?
+        };
+        probe.receive(&bytes, true).map_err(|_| Error::Probe)?;
+    }
+}
+
+async fn ready(link: &mut impl Link, loading: bool) -> Result<(), Error> {
+    for _ in 0..32 {
+        let s = half(link, STATUS).await?;
+        if s & 0x0f30 != 0x0d10 {
+            return Err(Error::Protected);
+        }
+        if s & 1 == 0 {
+            continue;
+        }
+        if s & 0xe != if loading { 4 } else { 0 } || half(link, FLAGS).await? & 0x02fe != 0 {
+            return Err(Error::Controller);
+        }
+        return require_uncached(link).await;
+    }
+    Err(Error::Controller)
+}
+
+async fn read(link: &mut impl Link, start: usize, out: &mut [u8]) -> Result<(), Error> {
+    for (i, b) in out.chunks_mut(256).enumerate() {
+        link.exchange(&format!("R{:08x},{:08x}#", start + 256 * i, b.len()), b)
+            .await?;
+    }
+    ready(link, false).await
+}
+
+async fn snapshot(link: &mut impl Link, id: Identity) -> Result<Vec<u8>, Error> {
+    if id.sblk > 7 || uid(link).await? != id.uid {
+        return Err(Error::Device);
+    }
+    // SmartEEPROM backing blocks are outside the readable main array.
+    // Use identical padding across snapshots. Never address the virtual
+    // EEPROM or claim its contents were read through the main array.
+    let mut bytes = vec![0; SIZE];
+    let end = SIZE - 2 * BLOCK * usize::from(id.sblk);
+    read(link, 0, &mut bytes[..end]).await?;
+    Ok(bytes)
+}
+
+pub struct Prepared {
+    id: Identity,
+    plan: Simulator,
+    record: Vec<u8>,
+}
+pub async fn prepare(
+    link: &mut impl Link,
+    id: Identity,
+    candidate: &[u8],
+    backup: &[u8],
+) -> Result<Prepared, Error> {
+    let flash = snapshot(link, id).await?;
+    let plan = Simulator::from_flash(candidate, backup, id.sblk, &flash)?;
+    let record = plan.recovery_record(id.uid)?;
+    Ok(Prepared { id, plan, record })
+}
+impl Prepared {
+    pub fn record(&self) -> &[u8] {
+        &self.record
+    }
+    /// The caller must commit the record, close storage and reopen it.
+    pub async fn install(
+        self,
+        link: &mut impl Link,
+        readback: &[u8],
+        progress: impl FnMut(Progress),
+    ) -> Result<(), Error> {
+        if self.record != readback {
+            return Err(Error::Record);
+        }
+        apply(link, self.id, self.plan, progress).await
+    }
+}
+/// Inspect the on-disk recovery record against the actual connected
+/// device without requiring a bootable application or writing anything.
+pub async fn check_recovery(
+    link: &mut impl Link,
+    id: Identity,
+    record: &[u8],
+) -> Result<Progress, Error> {
+    let flash = snapshot(link, id).await?;
+    Ok(Simulator::cold_recover(record, id.uid, id.sblk, &flash)?.progress())
+}
+
+pub async fn recover(
+    link: &mut impl Link,
+    id: Identity,
+    record: &[u8],
+    progress: impl FnMut(Progress),
+) -> Result<(), Error> {
+    let flash = snapshot(link, id).await?;
+    let plan = Simulator::cold_recover(record, id.uid, id.sblk, &flash)?;
+    apply(link, id, plan, progress).await
+}
+
+async fn command(link: &mut impl Link, cmd: u16) -> Result<(), Error> {
+    link.exchange(&format!("H{CMD:08x},{cmd:04x}#"), &mut [])
+        .await?;
+    ready(link, false).await
+}
+async fn ensure_address(link: &mut impl Link, addr: usize) -> Result<(), Error> {
+    if word(link, ADDR).await? != addr as u32 {
+        return Err(Error::Controller);
+    }
+    Ok(())
+}
+
+async fn program(link: &mut impl Link, addr: usize, page: &[u8; PAGE]) -> Result<(), Error> {
+    command(link, 0xa515).await?; // clear page buffer
+    for (i, bytes) in page.as_chunks::<4>().0.iter().enumerate() {
+        let dest = addr + i * 4;
+        put(link, dest as u32, u32::from_le_bytes(*bytes)).await?;
+        // Especially important for the final vector page. There is no
+        // ACK on W, so serialize each load against its latched address.
+        ensure_address(link, dest).await?;
+    }
+    ready(link, true).await?;
+    command(link, 0xa503).await
+}
+
+async fn compare(
+    link: &mut impl Link,
+    plan: &Simulator,
+    addr: usize,
+    len: usize,
+) -> Result<(), Error> {
+    let mut bytes = vec![0; len];
+    read(link, addr, &mut bytes).await?;
+    if let Some(i) = bytes
+        .iter()
+        .zip(&plan.flash()[addr..addr + len])
+        .position(|(a, b)| a != b)
+    {
+        return Err(Error::Mismatch((addr + i) as u32));
+    }
+    Ok(())
+}
+
+async fn apply(
+    link: &mut impl Link,
+    id: Identity,
+    mut plan: Simulator,
+    mut notify: impl FnMut(Progress),
+) -> Result<(), Error> {
+    // Recheck identity, all bytes and locks after the potentially long
+    // durable save. An interrupted or swapped session cannot proceed.
+    if identify(link).await? != id {
+        return Err(Error::Device);
+    }
+    if snapshot(link, id).await? != plan.flash() {
+        return Err(Error::Protected);
+    }
+    let mask = ((1u32 << plan.progress.blocks) - 1) << (BASE / BLOCK);
+    if word(link, RUNLOCK).await? & mask != mask {
+        return Err(Error::Protected);
+    }
+    let ctrl = half(link, CTRL).await?;
+    let manual = (ctrl & !0x30) | 0xc000;
+    control(link, manual).await?;
+    // On a transport fault, stop immediately. Never issue cleanup writes
+    // against an unknown session. A fresh loader boot resets NVMCTRL.
+    while plan.progress.phase != Phase::Complete {
+        notify(plan.progress);
+        let phase = plan.progress.phase;
+        let addr = BASE + plan.offset;
+        let len = if phase == Phase::Erase { BLOCK } else { PAGE };
+        if !addr.is_multiple_of(len)
+            || addr + len > BASE + plan.span()
+            || addr + len > APPLICATION.end as usize
+        {
+            return Err(Error::Geometry);
+        }
+        ready(link, false).await?;
+        match phase {
+            Phase::Erase => {
+                put(link, ADDR, addr as u32).await?;
+                ensure_address(link, addr).await?;
+                command(link, 0xa501).await?;
+            }
+            Phase::Program | Phase::Activate => {
+                if phase == Phase::Activate {
+                    if addr != BASE || snapshot(link, id).await? != plan.flash() {
+                        return Err(Error::Protected);
+                    }
+                } else if addr == BASE {
+                    return Err(Error::Geometry);
+                }
+                program(link, addr, &plan.expected(plan.offset)).await?;
+            }
+            Phase::Verify => {}
+            _ => return Err(Error::State),
+        }
+        plan.step()?;
+        compare(link, &plan, addr, len).await?;
+    }
+    control(link, ctrl).await?;
+    if snapshot(link, id).await? != plan.flash() {
+        return Err(Error::Protected);
+    }
+    notify(plan.progress);
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "device_tests.rs"]
+mod device_tests;

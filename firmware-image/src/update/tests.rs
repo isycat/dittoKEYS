@@ -1,7 +1,7 @@
 use super::*;
 use Phase::*;
 
-fn image(size: usize, seed: u8) -> Vec<u8> {
+pub(super) fn image(size: usize, seed: u8) -> Vec<u8> {
     let mut image = vec![seed; size];
     for (i, v) in image[..608].as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let value = match i {

@@ -1,4 +1,5 @@
-//! Offline firmware validation and extraction. No transport or device access.
+//! Offline firmware validation and extraction. The optional loader-test
+//! feature also drives a caller-supplied SAM-BA transport.
 //! These checks establish address and vector consistency only. They cannot
 //! authenticate an image or identify the keyboard connected to a computer.
 #![no_std]
