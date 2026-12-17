@@ -97,7 +97,14 @@ impl Simulator {
         let span = len.next_multiple_of(BLOCK);
         let backup = &body[HEADER..];
         check_reservation(span.max(backup.len()), sblk).map_err(|_| Error::Geometry)?;
-        let v12 = fingerprint::is_v12(backup);
+        // Automatic captures may include stale data after the exact
+        // v12 payload. Such records must cover the entire erase span.
+        // The reconstructed flash digest below binds those bytes too.
+        let v12 = fingerprint::is_v12(backup)
+            || (backup.len() == span
+                && backup
+                    .get(..fingerprint::V12_LEN)
+                    .is_some_and(fingerprint::is_v12));
         if !v12 && !compatible(backup) {
             return Err(Error::Recovery);
         }

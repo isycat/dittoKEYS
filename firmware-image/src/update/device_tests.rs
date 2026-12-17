@@ -53,6 +53,8 @@ struct Peer {
     boot: u16,
     see: u32,
     chip: u32,
+    wrong_word: Option<usize>,
+    stale_chunk: bool,
     flags: u16,
     interrupts: u16,
     polls: u64,
@@ -87,6 +89,8 @@ impl Peer {
             boot: 0x0d10,
             see: 0x0004_0100,
             chip: 0x6006_0306,
+            wrong_word: None,
+            stale_chunk: false,
             flags: 1, // DONE is sticky, including before the first command.
             interrupts: 0,
             polls: 0,
@@ -161,6 +165,10 @@ impl Peer {
             0x00806010 => uid(4),
             0x00806014 => uid(8),
             0x00806018 => uid(12),
+            0 | 4 | START | 0x4004 => {
+                let bytes = self.flash[address..address + 4].try_into().unwrap();
+                u32::from_le_bytes(bytes) ^ u32::from(self.wrong_word == Some(address))
+            }
             _ => return Err(Error::Transport),
         })
     }
@@ -292,11 +300,16 @@ impl Link for Peer {
             ("H", 0) => self.control(addr, hex(arg, 4)? as u16)?,
             ("W", 0) => self.write_word(addr, hex(arg, 8)?)?,
             ("R", size @ 1..=500) if hex(arg, 8)? as usize == size => {
+                assert!(size <= 240 && !size.is_multiple_of(64));
+                assert!(addr.is_multiple_of(4) && size.is_multiple_of(4));
                 assert_eq!(self.cache_status, 0, "reading cached flash");
                 assert!(!self.busy, "flash read before READY");
                 let end = addr.checked_add(size).ok_or(Error::Transport)?;
                 assert!(end <= 0x3c000, "read SmartEEPROM backing store");
                 reply.copy_from_slice(self.flash.get(addr..end).ok_or(Error::Transport)?);
+                if self.stale_chunk && addr == START + 8 {
+                    reply[0] ^= 1;
+                }
                 if self.fault == Fault::ReadEcc && !self.programmed.is_empty() {
                     self.flags |= 0x10;
                     self.injected = true;
