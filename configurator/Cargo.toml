@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+# Only for dedicated test hardware. Normal desktop and WASM builds stay read-only.
+loader-test = ["firmware-image/loader-test"]
+
 [[bin]]
 name = "dittoKEYS"
 path = "src/main.rs"
@@ -39,7 +43,7 @@ pollster = "0.4"
 windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Controls_Dialogs", "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Communication", "Win32_System_Registry", "Win32_Foundation",
-    "Win32_System_Ioctl",
+    "Win32_System_Ioctl", "Win32_Storage_FileSystem",
 ] }
 
 [build-dependencies]

@@ -1,4 +1,5 @@
-//! Read-only Drop loader connection. Only Probe can supply commands.
+//! Read-only Drop loader connection. Hardware updates require the
+//! explicit loader-test build and a separate confirmation.
 use super::*;
 use firmware_image::{Image, samba::Error as ProbeError};
 #[cfg(target_family = "wasm")]
@@ -16,6 +17,15 @@ use std::{
 #[path = "loader_port.rs"]
 mod port;
 
+#[cfg(feature = "loader-test")]
+#[path = "loader_backup.rs"]
+mod backup;
+#[cfg(feature = "loader-test")]
+#[path = "loader_job.rs"]
+mod job;
+#[cfg(all(feature = "loader-test", target_family = "wasm"))]
+use job::{Job, execute};
+
 #[derive(Clone, Default)]
 pub(super) struct Check {
     #[cfg(windows)]
@@ -23,12 +33,26 @@ pub(super) struct Check {
     running: bool,
     generation: u64,
     status: Option<Result<String>>,
+    #[cfg(feature = "loader-test")]
+    approval: Option<job::Approval>,
+    #[cfg(feature = "loader-test")]
+    verified: Option<job::Verified>,
 }
 
 impl Check {
+    #[cfg(feature = "loader-test")]
+    pub(super) fn running(&self) -> bool {
+        self.running
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.status = None;
+        #[cfg(feature = "loader-test")]
+        {
+            self.approval = None;
+            self.verified = None;
+        }
     }
 }
 
@@ -151,6 +175,7 @@ fn check(ui: Ui, name: String) {
 pub(super) fn panel(ui: Ui, width: f64) {
     card(width, PANEL, move || {
         heading("Drop CTRL bootloader", true);
+        #[cfg(not(feature = "loader-test"))]
         note(
             "Read-only check. Choose the installed application’s .bin and select its bootloader port.",
             MUTED,
@@ -162,10 +187,22 @@ pub(super) fn panel(ui: Ui, width: f64) {
             )
         });
         if state.running {
+            #[cfg(feature = "loader-test")]
+            if let Some(Ok(s)) = &state.status {
+                note(s, ACCENT);
+                return;
+            }
             note("Checking bootloader…", ACCENT);
             return;
         }
+        #[cfg(feature = "loader-test")]
+        if state.approval.is_some() {
+            job::controls(ui, &state, ready);
+            return;
+        }
         file_controls(ui, Kind::Recovery);
+        #[cfg(feature = "loader-test")]
+        job::controls(ui, &state, ready);
         #[cfg(target_family = "wasm")]
         button("Select bootloader and check", false, ready, move || {
             check(ui, String::new())

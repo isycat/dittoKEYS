@@ -14,6 +14,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--target-dir",
         ])
         .arg(&target)
+        .args(if cfg!(feature = "loader-test") {
+            &["--features", "loader-test"][..]
+        } else {
+            &[]
+        })
         // Keep the larger UI stack local to the WASM binary. The firmware
         // linker and cached dependency builds are unaffected.
         .args(["--", "-C", "link-arg=-zstack-size=8388608", "-C", "opt-level=1"])
@@ -21,7 +26,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !status.success() {
         return Err("web build failed".into());
     }
-    let dir = target.join("web");
+    let dir = target.join(if cfg!(feature = "loader-test") {
+        "loader-test/web"
+    } else {
+        "web"
+    });
     fs::create_dir_all(&dir)?;
     wasm_bindgen_cli_support::Bindgen::new()
         .input_path(target.join("wasm32-unknown-unknown/debug/dittoKEYS.wasm"))

@@ -16,6 +16,8 @@ fn offline_browser_transports() {
             "wasm32-unknown-unknown",
             "--manifest-path",
             "tests/browser/Cargo.toml",
+            "--features",
+            "loader-test",
             "--target-dir",
         ])
         .arg(&dir)

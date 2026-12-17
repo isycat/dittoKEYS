@@ -7,6 +7,8 @@ use firmware_image::{
 };
 use wasm_bindgen::prelude::*;
 
+mod backup;
+
 type Result<T> = std::result::Result<T, String>;
 type Packet = [u8; 32];
 const RAW_USAGE_PAGE: u16 = 0xff60;
@@ -22,6 +24,36 @@ fn reason(e: Error) -> String {
 mod hid;
 #[path = "../../../configurator/src/loader_web.rs"]
 mod serial;
+
+// Exercise the Web Serial Link used by the optional updater, with a fake
+// job in place of the app's flash workflow. No device erase or write opcodes.
+#[cfg(feature = "loader-test")]
+struct Job;
+
+#[cfg(feature = "loader-test")]
+async fn execute(link: &mut impl firmware_image::update::device::Link, _: Job) -> Result<String> {
+    let transport = |e| {
+        assert_eq!(e, firmware_image::update::Error::Transport);
+        "Transport".to_string()
+    };
+    link.exchange("test-no-reply", &mut [])
+        .await
+        .map_err(transport)?;
+    let mut normal = [0; 2];
+    link.exchange("N#", &mut normal).await.map_err(transport)?;
+    assert_eq!(&normal, b"\n\r");
+    let version = link.version().await.map_err(transport)?;
+    assert_eq!(
+        version.strip_suffix(b"\n\r").unwrap_or(&version),
+        b"v2.18Jun 22 2018 17:28:08"
+    );
+    let mut block = [0; 500];
+    link.exchange("R00004000,000001f4#", &mut block)
+        .await
+        .map_err(transport)?;
+    assert_eq!(block, image().bytes[..500]);
+    Ok("All replies matched".to_owned())
+}
 
 fn image() -> Image {
     let mut bytes = vec![0; 8192];
@@ -44,6 +76,8 @@ fn image() -> Image {
 #[wasm_bindgen]
 pub fn reply(command: &str, mode: &str) -> Vec<u8> {
     match command {
+        #[cfg(feature = "loader-test")]
+        "test-no-reply" => Vec::new(),
         "N#" if mode == "surplus" => b"\n\rX".to_vec(),
         "N#" => b"\n\r".to_vec(),
         "w41002018,#" => 0x6006_0306u32.to_le_bytes().to_vec(),
@@ -100,6 +134,26 @@ pub async fn exercise() {
         let result = serial::check(&app, &app.bytes).await;
         if expected.is_empty() {
             assert_eq!(result.unwrap().backup_bytes, app.bytes.len());
+        } else {
+            assert!(result.unwrap_err().contains(expected), "{mode}");
+        }
+        verify(count != 0, count);
+    }
+    #[cfg(feature = "loader-test")]
+    for (mode, expected, count) in [
+        ("normal", "", 4),
+        ("bare", "", 4),
+        ("wrong", "SAM-BA", 0),
+        ("surplus", "Transport", 2),
+        ("disconnect", "Transport", 2),
+        ("no_reply", "Transport", 2),
+        ("pending_write", "Transport", 1),
+        ("reject", "Transport", 1),
+    ] {
+        install("serial", mode);
+        let result = serial::update(Job).await;
+        if expected.is_empty() {
+            assert_eq!(result.unwrap(), "All replies matched");
         } else {
             assert!(result.unwrap_err().contains(expected), "{mode}");
         }

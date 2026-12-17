@@ -271,6 +271,14 @@ Until hardware updating is available, label the entry **Firmware tools**. Lead w
 
 Recovery must also work after the app closes during an update. Before erasing, persist the recovery record and verify its readback. On restart match the device's unique ID, storage geometry and protected contents before restoring. Do not require the damaged application to match the original. The offline restart test covers interrupted restoration. A checksum detects corruption but cannot authenticate a backup. Require a hardware recovery test before release.
 
+The optional `loader-test` build exposes hardware writes for dedicated Drop CTRL v1 test boards on Windows and web. Keep ordinary builds read-only until hardware qualification. Select a bundled protocol and the installed application backup, enter the bootloader manually and prepare the update. Confirmation opens a fresh serial session and rechecks the chip identity, geometry, firmware and protected contents. Require an observable, disabled CMCC before trusting flash reads.
+
+Keep up to 64 immutable recovery records per chip in Windows local application data or persistent IndexedDB on the same origin. Only append after confirmation and verification of the currently installed application. Reuse an identical latest record. Recover from the latest record and refuse gaps, capacity limits, missing persistence or a failed readback before erase.
+
+The experimental driver sends SAM-BA memory commands directly to NVMCTRL. Erase only the planned application blocks, check each page and write the vector page last. Never unlock flash, change fuses or access SmartEEPROM backing blocks. Verify the complete mapped array before requesting restart. Require a fresh HID read to report reconnection. Check VIA-only images in VIA. A successful serial write cannot establish that the keyboard booted.
+
+Test interruption and cold restore on separately authorized hardware with independent recovery available. The final vector write is not atomic. A torn page can cause a controller ECC error during the initial read, even during recovery. Stop on controller errors. Verify bootloader re-entry, settings preservation, enumeration, input and restore on hardware before enabling release writes.
+
 ## 12. OPEN questions (decide, document, keep swappable)
 
 - VM technology and image for desktop builds; how the fallback emulator is bundled.
