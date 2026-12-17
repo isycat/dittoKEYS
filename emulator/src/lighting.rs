@@ -1,6 +1,6 @@
 //! Compare VIA custom lighting through Rust endpoint banks and the v12
 //! class receive callback. Capture the full strip, including hidden zones.
-use crate::{Cpu, Machine, Reg, pwm};
+use crate::{Cpu, Machine, pwm};
 pub(super) const SETUP_US: u64 = 100_000;
 pub(super) const SETUP_PACKETS: usize = 8;
 pub(super) const END_US: u64 = SETUP_US + 2_560_000;
@@ -89,13 +89,6 @@ pub(super) fn qmk(cpu: &mut Cpu) {
         return;
     }
     m.usb.raw_count += 1;
-    // v12 udi_hid_raw_report_rcvd(status=OK, nb_rcvd=32, ep unused)
-    // receives into 0x200023a0. Check the callback and its literal first.
-    assert_eq!(
-        cpu.mem_read_as_vec(0xd04c, 8).unwrap(),
-        [0x20, 0xb9, 0x20, 0x29, 2, 0xd1, 2, 0x48]
-    );
-    assert_eq!(crate::word(cpu, 0xd05c), 0x200023a0);
     let mut request = packet(n);
     let mut expected = reply(n);
     // v12 starts at full intensity. A VIA write of 255 actually reduces
@@ -105,18 +98,7 @@ pub(super) fn qmk(cpu: &mut Cpu) {
         request[3] = 0;
         expected[0] = 8;
     }
-    cpu.mem_write(0x200023a0, &request).unwrap();
-    let ctx = cpu.context_init().unwrap();
-    cpu.get_data_mut().irq_deadline = cpu.get_data().count + 100_000;
-    cpu.reg_write(Reg::R0, 0).unwrap();
-    cpu.reg_write(Reg::R1, 32).unwrap();
-    cpu.reg_write(Reg::R2, 0).unwrap();
-    cpu.reg_write(Reg::LR, 0x1001).unwrap();
-    cpu.emu_start(0xd04d, 0x1000, 0, 0).unwrap();
-    assert_eq!(cpu.reg_read(Reg::PC).unwrap(), 0x1000);
-    assert_eq!(cpu.mem_read_as_vec(0x200023a0, 32).unwrap(), expected);
-    cpu.context_restore(&ctx).unwrap();
-    cpu.get_data_mut().irq_deadline = 0;
+    crate::usb::qmk_exchange(cpu, request, expected);
 }
 
 // v12 piecewise sine coefficients at 0xf97c. Reconstruct the expected

@@ -183,8 +183,10 @@ mod tests {
                     })
             })
             .collect();
-        assert!(changes.is_empty(), "VIA differences: {changes:?}");
-        assert_eq!(c, Config::default());
+        assert_eq!(changes, [(2, 0, 1, 0x7c00)]);
+        let mut saved = Config::default();
+        saved.map.keys[2][0] = isycat::binding(1);
+        assert_eq!(c, saved);
         let yaml = crate::profiles::export(&c);
         assert_eq!(crate::profiles::import(&yaml).unwrap(), c);
         if let Some(path) = std::env::var_os("DITTOKEYS_PROFILE_EXPORT") {

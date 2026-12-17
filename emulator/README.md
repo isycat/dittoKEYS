@@ -34,6 +34,26 @@ $env:CTRL_BEHAVIOR = "1"
 & $emu $elf $qmk
 Remove-Item Env:CTRL_BEHAVIOR
 
+# Default Fn+Esc requests loader entry on press, even for a short tap.
+# Use just $qmk as the only argument to test the compiled v12 alone.
+$env:CTRL_BOOT_FACTORY = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_BOOT_FACTORY
+$env:CTRL_BOOT_FACTORY_HOLD = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_BOOT_FACTORY_HOLD
+
+# Default Fn+B waits for release after at least 500 ms.
+$env:CTRL_BOOT_B = "1"
+& $emu $elf $qmk
+Remove-Item Env:CTRL_BOOT_B
+
+# For the separate saved VIA layout only, use an ELF with transparent
+# Fn+Esc. The emulator applies that same edit to v12 through simulated VIA.
+$env:CTRL_BOOT_HOLD = "1"
+& $emu $savedViaElf $qmk
+Remove-Item Env:CTRL_BOOT_HOLD
+
 # Hold modifiers through repeated taps and overlapping arrow presses
 $env:CTRL_NAVIGATION = "1"
 & $emu $elf $qmk
@@ -129,6 +149,7 @@ Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_MACRO
 ```
 
 - The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
+- The boot traces model the June 2018 loader version string and stop at the system reset request. They check the SRAM cookie and reset key. No loader executes. The v12 firmware adds about 250 ms of shutdown delay. Rust requests reset immediately after debounce. The Fn+B traces check 30, 470 and 560 ms presses, with reset only on the final release.
 - Set `CTRL_EXPECT_PROTOCOL` to `native`, `via` or `both` on the default trace to verify the exact interfaces in the Rust image. This checks the native handshake against the configurator's layout and protocol versions. Single-protocol builds must reject reads and a write request for the disabled protocol with `0xff`. The build-check replay sets this option on all three baselines.
 - `CTRL_BEHAVIOR` checks all 119 LEDs against the personal dark profile with lavender Esc and blue F1 in game mode, or the factory horizontal gradient with green F1. The emulator reads the LED positions from the v12 binary to validate the board description. Set `CTRL_TRACE=1` to print the timestamp, driver index and 192 PWM bytes per page.
 - `CTRL_BENCH` and `CTRL_LIGHTING` use the first 100 ms for eight VIA setup packets to select the full-brightness horizontal gradient and clear paint. A brightness write of 255 on v12 yields a peak PWM value of 253. The v12 script therefore reads and verifies the factory brightness of 255 while Rust receives a write of 255. The benchmark excludes setup from scan and page counts. It infers phase from Esc and F2, checks speed and verifies all 119 RGB triplets in every complete measured frame.
