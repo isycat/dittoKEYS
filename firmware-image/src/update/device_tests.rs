@@ -110,7 +110,7 @@ impl Peer {
                 assert_ne!(self.ahbmask & 0x100, 0, "access to unclocked CMCC");
                 self.cache_status
             }
-            0x41002018 => 0x6006_0006,
+            0x41002018 => 0x6006_0306,
             0x41004008 => 0x8006_0200,
             0x41004014 => self.addr as u32,
             0x41004018 => self.locks,
@@ -226,7 +226,7 @@ fn hex(field: &str, digits: usize) -> Result<u32, Error> {
 
 impl Link for Peer {
     async fn version(&mut self) -> Result<Vec<u8>, Error> {
-        Ok(b"v2.18Jun 22 2018 17:28:08\n\r".to_vec())
+        Ok(b"v2.20 Mar 27 2019 10:04:47 [ctrl]\n\r".to_vec())
     }
 
     async fn exchange(&mut self, command: &str, reply: &mut [u8]) -> Result<(), Error> {
@@ -282,6 +282,8 @@ fn v12_install_and_recovery_all_protocols() {
         let mut peer = Peer::new(&backup, span);
         let original = peer.flash.clone();
         let id = complete(identify(&mut peer)).unwrap();
+        assert_eq!(id.loader, Loader::March2019);
+        assert_eq!(id.chip, 0x6006_0306);
         let plan = complete(prepare(&mut peer, id, &candidate, &backup)).unwrap();
         let record = plan.record().to_vec();
         let mut steps = 0;
