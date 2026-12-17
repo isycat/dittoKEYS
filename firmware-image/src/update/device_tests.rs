@@ -54,6 +54,10 @@ struct Peer {
     see: u32,
     chip: u32,
     flags: u16,
+    interrupts: u16,
+    polls: u64,
+    busy_until: u64,
+    frozen: bool,
     addr: usize,
     page: [u8; ROW],
     loaded: Option<usize>,
@@ -84,6 +88,10 @@ impl Peer {
             see: 0x0004_0100,
             chip: 0x6006_0306,
             flags: 1, // DONE is sticky, including before the first command.
+            interrupts: 0,
+            polls: 0,
+            busy_until: 0,
+            frozen: false,
             addr: 0,
             page: [0xff; ROW],
             loaded: None,
@@ -120,9 +128,11 @@ impl Peer {
     fn half(&mut self, address: usize) -> Result<u16, Error> {
         Ok(match address {
             0x41004000 => self.ctrl,
+            0x4100400e => self.interrupts,
             0x41004010 => self.flags,
             0x41004012 => {
-                let ready = !self.busy;
+                self.polls += 1;
+                let ready = !self.busy && self.polls > self.busy_until;
                 if self.busy && self.fault == Fault::StuckBusy {
                     self.injected = true;
                 } else {
@@ -257,6 +267,10 @@ fn hex(field: &str, digits: usize) -> Result<u32, Error> {
 }
 
 impl Link for Peer {
+    fn now_ms(&self) -> u64 {
+        if self.frozen { 0 } else { self.polls }
+    }
+
     async fn version(&mut self) -> Result<Vec<u8>, Error> {
         Ok(b"v2.20 Mar 27 2019 10:04:47 [ctrl]\n\r".to_vec())
     }
@@ -424,6 +438,38 @@ fn stale_preparation_prevents_first_write() {
         assert!(complete(plan.install(&mut peer, &record, |_| {})).is_err());
         assert_eq!(peer.writes, 0);
     }
+}
+
+#[test]
+fn erase_busy_deadline_and_frozen_clock() {
+    let mut peer = Peer::owner(&[], SECTOR);
+    let id = complete(identify(&mut peer)).unwrap();
+    peer.busy_until = peer.polls + 200;
+    complete(ready(&mut peer, id, false)).unwrap();
+    assert_eq!(peer.polls, peer.busy_until + 1);
+    peer.busy_until = u64::MAX;
+    let before = peer.polls;
+    assert!(complete(ready(&mut peer, id, false)).is_err());
+    assert_eq!(peer.polls - before, 501);
+    peer.frozen = true;
+    let before = peer.polls;
+    assert!(complete(ready(&mut peer, id, false)).is_err());
+    assert_eq!(peer.polls - before, 65_536);
+}
+
+#[test]
+fn enabled_interrupts_prevent_first_control_write() {
+    let backup = image(960, 0x21);
+    let mut peer = Peer::owner(&backup, SECTOR);
+    let id = complete(identify(&mut peer)).unwrap();
+    let plan = complete(prepare(&mut peer, id, &image(1025, 0xcc), &backup)).unwrap();
+    let record = plan.record().to_vec();
+    peer.interrupts = 1;
+    assert_eq!(
+        complete(plan.install(&mut peer, &record, |_| {})),
+        Err(Error::Register(RegisterError::Intenset(1)))
+    );
+    assert_eq!(peer.writes, 0);
 }
 
 #[test]

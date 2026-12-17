@@ -8,6 +8,8 @@ use alloc::format;
 
 #[allow(async_fn_in_trait)]
 pub trait Link {
+    /// Monotonic milliseconds, independent of the transport's I/O timeouts.
+    fn now_ms(&self) -> u64;
     /// Exact-length binary response. An empty buffer means no reply.
     /// The transport must bound every I/O and never retry a failed write.
     async fn exchange(&mut self, command: &str, reply: &mut [u8]) -> Result<(), Error>;
@@ -16,6 +18,7 @@ pub trait Link {
 
 const CTRL: u32 = 0x41004000;
 const CMD: u32 = CTRL + 4;
+const INTENSET: u32 = CTRL + 0x0e;
 const FLAGS: u32 = CTRL + 0x10;
 const STATUS: u32 = CTRL + 0x12;
 const ADDR: u32 = CTRL + 0x14;
@@ -143,7 +146,11 @@ pub async fn identify(link: &mut impl Link) -> Result<Identity, Error> {
 
 async fn ready(link: &mut impl Link, id: Identity, loading: bool) -> Result<(), Error> {
     let mut value = 0;
-    for _ in 0..32 {
+    // DS60001507F table 54-40 allows 200 ms for a block erase. A loader
+    // running in the other bank may answer many polls within that interval.
+    // The iteration limit is a backstop for a broken or frozen host clock.
+    let mut first_busy = None;
+    for _ in 0..65_536 {
         value = half(link, STATUS).await?;
         if !id.hardware_boot_protected && value & !0xf != 0x0f10 {
             break;
@@ -152,6 +159,11 @@ async fn ready(link: &mut impl Link, id: Identity, loading: bool) -> Result<(), 
             break;
         }
         if value & 1 == 0 {
+            let now = link.now_ms();
+            let start = *first_busy.get_or_insert(now);
+            if now < start || now - start >= 500 {
+                break;
+            }
             continue;
         }
         if value & 0xe != if loading { 4 } else { 0 } {
@@ -385,6 +397,10 @@ async fn apply(
     let value = word(link, RUNLOCK).await?;
     if value & mask != mask {
         return Err(Error::Register(RegisterError::Runlock { value, mask }));
+    }
+    let enabled = half(link, INTENSET).await?;
+    if enabled != 0 {
+        return Err(Error::Register(RegisterError::Intenset(enabled)));
     }
     let ctrl = half(link, CTRL).await?;
     let manual = (ctrl & !0x30) | 0xc000;

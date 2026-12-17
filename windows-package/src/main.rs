@@ -7,7 +7,6 @@ use std::{
 };
 
 const EXE: &str = "dittoKEYS.exe";
-const TEST: bool = cfg!(feature = "loader-test");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result<()> {
@@ -19,18 +18,8 @@ fn main() -> Result<()> {
         return Err("Use a 64-bit Windows MSVC Rust toolchain.".into());
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    // Keep an experimental updater out of both normal release locations,
-    // even when a test build is cancelled before packaging.
-    let target = root.join(if TEST {
-        "target/loader-test/windows"
-    } else {
-        "target"
-    });
-    let dist = root.join(if TEST {
-        "dist/windows-test"
-    } else {
-        "dist/windows"
-    });
+    let target = root.join("target");
+    let dist = root.join("dist/windows");
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(root)
@@ -47,9 +36,6 @@ fn main() -> Result<()> {
             "--target-dir",
         ])
         .arg(&target);
-    if TEST {
-        cargo.args(["--features", "loader-test"]);
-    }
     let status = cargo
         .args(["--", "-C", "target-feature=+crt-static"])
         .status()?;

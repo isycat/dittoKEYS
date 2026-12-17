@@ -1,5 +1,4 @@
-//! Read-only Drop loader connection. Hardware updates require the
-//! explicit loader-test build and a separate confirmation.
+//! Drop CTRL updater. Detection never opens a serial port.
 use super::*;
 use firmware_image::{Image, samba::Error as ProbeError};
 #[cfg(target_family = "wasm")]
@@ -30,6 +29,10 @@ use job::{Job, execute};
 pub(super) struct Check {
     #[cfg(windows)]
     ports: Vec<String>,
+    #[cfg(windows)]
+    interfaces: Vec<(String, std::ffi::OsString)>,
+    #[cfg(windows)]
+    port_error: Option<String>,
     running: bool,
     generation: u64,
     status: Option<Result<String>>,
@@ -40,7 +43,6 @@ pub(super) struct Check {
 }
 
 impl Check {
-    #[cfg(feature = "loader-test")]
     pub(super) fn running(&self) -> bool {
         self.running
     }
@@ -63,10 +65,7 @@ fn reason(e: ProbeError) -> String {
         }
         ProbeError::Chip => "Unexpected chip. Expected a SAMD51J18A.".into(),
         ProbeError::Version(reply) => format!("Unknown bootloader version {reply}"),
-        ProbeError::Geometry | ProbeError::Protection | ProbeError::Locked => {
-            "Flash layout or protection is incompatible.".into()
-        }
-        ProbeError::Busy => "Flash controller is busy.".into(),
+        ProbeError::Register(issue) => issue.to_string(),
         ProbeError::Image | ProbeError::Recovery => "Invalid application or recovery file.".into(),
         _ => "Invalid or incomplete bootloader reply.".into(),
     }
@@ -149,8 +148,6 @@ fn check(ui: Ui, name: String) {
         ui.with_mut(|s| {
             let state = &mut s.files.loader;
             state.running = false;
-            #[cfg(windows)]
-            state.ports.clear();
             if state.generation == generation {
                 state.status = Some(result);
             }
@@ -172,124 +169,356 @@ fn check(ui: Ui, name: String) {
     }
 }
 
-pub(super) fn panel(ui: Ui, width: f64) {
-    card(width, PANEL, move || {
-        weighted("Update firmware", 23., INK, 600);
+impl Check {
+    pub(super) fn reviewing(&self) -> bool {
+        #[cfg(feature = "loader-test")]
+        return self.approval.is_some();
         #[cfg(not(feature = "loader-test"))]
-        note(
-            "Read-only build · You can check the keyboard but cannot flash it here.",
-            MUTED,
-        );
-        let (state, ready) = ui.with(|s| {
-            (
-                s.files.loader.clone(),
-                !s.busy && s.files.simulation.backup.is_some() && s.files.flash_image().is_ok(),
-            )
+        false
+    }
+}
+
+use compost_components::md3::list_item::{
+    ListItemDefaults, ListItemPosition, ListItemVerticalAlignment, list_item,
+};
+
+fn item(
+    position: ListItemPosition,
+    asset: Asset,
+    label: &'static str,
+    detail: String,
+    action: impl Fn() + Send + Sync + 'static,
+) {
+    let mut colors = ListItemDefaults::colors(&MaterialColorScheme::dark());
+    colors.container_color = color(PANEL);
+    list_item()
+        .modifier(Modifier::new().fill_max_width())
+        .position(position)
+        .colors(colors)
+        .min_height(Dp(80.))
+        .vertical_alignment(ListItemVerticalAlignment::Center)
+        .leading(move || {
+            surface()
+                .style(fill(CHIP))
+                .shape(rounded(20.))
+                .modifier(size(40., 40.))
+                .content_alignment(Alignment::Center)
+                .child(move || symbol(asset, ACCENT, 22.));
+        })
+        .content(move || weighted(label, 16., INK, 500))
+        .supporting_content(move || {
+            text(detail.clone())
+                .style(compost_components::md3::theme::TextStyle {
+                    font_size: Dp(14.),
+                    line_height: Some(Dp(20.)),
+                    font_weight: 400,
+                    font_family: Some("Roboto"),
+                    letter_spacing: Dp(0.),
+                })
+                .color(color(MUTED));
+        })
+        .trailing(action);
+}
+
+fn action(
+    label: &'static str,
+    name: &'static str,
+    primary: bool,
+    enabled: bool,
+    click: impl Fn() + Send + Sync + 'static,
+) {
+    use compost_components::md3::button::{ButtonSize, ButtonVariant, button};
+    button()
+        .modifier(Modifier::new().width(Dp(152.)))
+        .content_padding(compost_foundation::modifier::Padding::symmetric(
+            Dp(10.),
+            Dp(8.),
+        ))
+        .size(ButtonSize::Small)
+        .variant(if primary {
+            ButtonVariant::Filled
+        } else {
+            ButtonVariant::Tonal
+        })
+        .color(color(if primary { ACCENT } else { 0x343243 }))
+        .content_color(color(if primary { DARK } else { INK }))
+        .animate_pressed_shape(remember(editor::motion_enabled).get())
+        .enabled(enabled)
+        .accessibility_label(name)
+        .on_click(click)
+        .child(move || {
+            text(label).single_line(true);
         });
-        if state.running {
-            #[cfg(feature = "loader-test")]
-            if let Some(Ok(s)) = &state.status {
-                note(s, INK);
-                return;
-            }
-            note("Checking bootloader…", ACCENT);
-            return;
-        }
-        #[cfg(feature = "loader-test")]
-        if state.approval.is_some() {
-            job::controls(ui, &state, ready);
-            return;
-        }
-        firmware_file(ui, Kind::Firmware, width);
-        firmware_divider();
-        firmware_file(ui, Kind::Recovery, width);
-        firmware_divider();
-        #[cfg(windows)]
-        let search = state.ports.is_empty();
-        row()
-            .modifier(
-                Modifier::new()
-                    .fill_max_width()
-                    .padding_symmetric(Dp(0.), Dp(6.)),
-            )
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .item_spacing(Dp(16.))
-            .children(move || {
-                if width > 520. {
-                    symbol(round::USB_SVG, MUTED, 22.);
-                }
-                column()
-                    .modifier(Modifier::new().weight(1.))
-                    .item_spacing(Dp(4.))
-                    .children(|| {
-                        weighted("Bootloader", 16., INK, 600);
-                        note(
-                            "Hold Fn+B for half a second and release, or use Fn+Esc.",
-                            MUTED,
-                        );
-                    });
-                #[cfg(target_family = "wasm")]
-                button("Check device", false, ready, move || {
-                    check(ui, String::new())
-                });
-                #[cfg(windows)]
-                button(
-                    if search {
-                        "Find bootloader"
-                    } else {
-                        "Search again"
-                    },
-                    search,
-                    true,
-                    move || {
-                        ui.with_mut(|s| {
-                            s.files.loader.running = true;
-                            s.files.loader.invalidate();
-                        });
-                        run_file_action(move || {
-                            let result = port::discover();
-                            ui.with_mut(|s| {
-                                let state = &mut s.files.loader;
-                                state.running = false;
-                                state.ports.clear();
-                                match result {
-                                    Ok(ports) if ports.is_empty() => {
-                                        state.status =
-                                            Some(Err("No SAM-BA bootloader found.".into()))
-                                    }
-                                    Ok(ports) => state.ports = ports,
-                                    Err(e) => state.status = Some(Err(e)),
-                                }
-                            });
-                        });
-                    },
-                );
-            });
-        #[cfg(feature = "loader-test")]
-        job::controls(ui, &state, ready);
-        #[cfg(windows)]
-        for port in &state.ports {
-            #[cfg(feature = "loader-test")]
-            if !ui.with(|s| s.connected || s.busy) {
-                continue;
-            }
-            let name = port.clone();
-            button(format!("Check {name}"), false, ready, move || {
-                check(ui, name.clone())
-            });
-        }
-        match state.status.as_ref() {
-            Some(Ok(s)) => note(s, INK),
-            Some(Err(e)) => note(e, WARN),
-            None => {}
-        }
+}
+
+fn file(ui: Ui, kind: Kind) {
+    let new = kind == Kind::Firmware;
+    let (position, asset, title, name) = if new {
+        (
+            ListItemPosition::First,
+            round::MEMORY_SVG,
+            "New firmware",
+            "Choose new firmware .bin",
+        )
+    } else {
+        (
+            ListItemPosition::Middle,
+            round::KEYBOARD_SVG,
+            "Backup",
+            "Choose backup .bin",
+        )
+    };
+    let (detail, selected, enabled) = ui.with(|s| {
+        let f = &s.files;
+        let selected = f.selected_name(kind);
+        let description = match (&selected, &f.result[kind as usize]) {
+            (Some(name), _) => name.clone(),
+            (_, Some(Err(e))) => e.clone(),
+            _ if new => format!("Included · {}", f.protocol.label()),
+            _ if cfg!(feature = "loader-test") => "Saved automatically before flashing".into(),
+            _ => "Choose the current firmware file".into(),
+        };
+        (description, selected.is_some(), !s.busy)
+    });
+    let label = if selected {
+        "Change file"
+    } else if new {
+        "Choose firmware"
+    } else {
+        "Choose backup"
+    };
+    item(position, asset, title, detail, move || {
+        action(label, name, false, enabled, move || {
+            run_file_action(move || platform::open(ui, kind))
+        });
     });
 }
 
+fn reset_file(ui: Ui, kind: Kind) {
+    ui.with_mut(|s| {
+        if s.busy || s.files.loader.running {
+            return;
+        }
+        s.files.result[kind as usize] = None;
+        s.files.simulation.clear(kind);
+        s.files.loader.invalidate();
+    });
+}
+
+pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
+    #[cfg(windows)]
+    port::watch(ui);
+    let (state, ready, idle, backup, show_backup) = ui.with(|s| {
+        let f = &s.files;
+        let backup = f.simulation.backup.is_some();
+        let recovery_ok = backup
+            || (cfg!(feature = "loader-test") && f.result[Kind::Recovery as usize].is_none());
+        (
+            f.loader.clone(),
+            recovery_ok && f.flash_image().is_ok(),
+            !s.busy && !s.connected,
+            backup,
+            advanced
+                || !cfg!(feature = "loader-test")
+                || f.result[Kind::Recovery as usize].is_some(),
+        )
+    });
+    if state.running {
+        let progress = state
+            .status
+            .and_then(|s| s.ok())
+            .unwrap_or_else(|| "Checking keyboard…".into());
+        card(width, PANEL, move || note(progress.clone(), INK));
+        return;
+    }
+    #[cfg(feature = "loader-test")]
+    if state.reviewing() {
+        card(width, PANEL, move || job::controls(ui, &state));
+        return;
+    }
+    #[cfg(windows)]
+    let ports = state.ports.clone();
+    #[cfg(target_family = "wasm")]
+    let ports = vec![String::new()];
+    let detected = !ports.is_empty();
+    let single = ports.len() == 1;
+    let port = ports.first().cloned().unwrap_or_default();
+    let (status, hint) = if !detected {
+        (
+            "Waiting for update mode",
+            "Press Fn+Esc or hold Fn+B for half a second and release.",
+        )
+    } else if !single {
+        ("Multiple keyboards", "Choose a keyboard below to continue.")
+    } else if !idle {
+        (
+            "Waiting for disconnect",
+            "Finish the current keyboard session.",
+        )
+    } else if cfg!(windows) {
+        ("Update mode detected", "Review the update before flashing.")
+    } else {
+        (
+            "Update mode",
+            "Press Fn+Esc, then select your keyboard when prompted.",
+        )
+    };
+    let label = if cfg!(feature = "loader-test") {
+        "Flash firmware"
+    } else {
+        "Check keyboard"
+    };
+    column()
+        .modifier(Modifier::new().fill_max_width())
+        .item_spacing(ListItemDefaults::SEGMENTED_GAP)
+        .children(move || {
+            file(ui, Kind::Firmware);
+            if show_backup {
+                file(ui, Kind::Recovery);
+            }
+            let port = port.clone();
+            item(
+                ListItemPosition::Last,
+                round::USB_SVG,
+                status,
+                hint.into(),
+                move || {
+                    let name = port.clone();
+                    action(label, label, true, single && idle && ready, move || {
+                        #[cfg(feature = "loader-test")]
+                        job::review(ui, name.clone(), false);
+                        #[cfg(not(feature = "loader-test"))]
+                        check(ui, name.clone());
+                    });
+                },
+            );
+        });
+    #[cfg(windows)]
+    if let Some(error) = state.port_error.as_ref() {
+        note(error, INK);
+    }
+    match state.status.as_ref() {
+        Some(Ok(s)) => note(s, INK),
+        Some(Err(e)) => note(e, INK),
+        None => {}
+    }
+    #[cfg(feature = "loader-test")]
+    if state.verified.is_some() && idle {
+        job::controls(ui, &state);
+    }
+    if advanced
+        && ui.with(|s| {
+            [Kind::Firmware, Kind::Recovery]
+                .iter()
+                .any(|k| s.files.result[*k as usize].is_some())
+        })
+    {
+        wrap(move || {
+            for (kind, title) in [
+                (Kind::Firmware, "Use included firmware"),
+                (Kind::Recovery, "Use automatic backup"),
+            ] {
+                if ui.with(|s| s.files.result[kind as usize].is_some()) {
+                    button(title, false, true, move || reset_file(ui, kind));
+                }
+            }
+        });
+    }
+    for port in ports {
+        if !single || advanced {
+            wrap(move || {
+                if !single {
+                    let name = port.clone();
+                    button(
+                        format!("{label} · {port}"),
+                        true,
+                        idle && ready,
+                        move || {
+                            #[cfg(feature = "loader-test")]
+                            job::review(ui, name.clone(), false);
+                            #[cfg(not(feature = "loader-test"))]
+                            check(ui, name.clone());
+                        },
+                    );
+                }
+                if advanced {
+                    let name = port.clone();
+                    button(
+                        format!("Compare backup {port}").trim(),
+                        false,
+                        idle && backup,
+                        move || check(ui, name.clone()),
+                    );
+                    #[cfg(feature = "loader-test")]
+                    {
+                        let name = port.clone();
+                        button(
+                            format!("Restore backup {port}").trim(),
+                            false,
+                            idle,
+                            move || job::review(ui, name.clone(), true),
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
 #[cfg(all(test, bundled, windows))]
 mod tests {
     use super::*;
     use std::io::{self, Cursor};
+
+    #[cfg(feature = "loader-test")]
+    #[compost]
+    fn detected_keyboard() {
+        let ui = remember(|| {
+            let mut editor = Editor::default();
+            editor.navigate(Page::Update);
+            editor.files.loader.ports.push("COM7".into());
+            assert!(editor.files.simulation.backup.is_none());
+            editor
+        });
+        material_theme()
+            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+            .child(move || crate::workspace(ui, 1120.));
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[test]
+    #[ignore = "Requires a graphics adapter"]
+    fn detected_port_enables_flash_with_automatic_backup() {
+        use compost_ui::headless::{HeadlessConfig, write_png_file};
+        // The watcher is disabled under cfg(test). Inspect the enabled
+        // action without clicking it or attempting to open a port.
+        let mut renderer = EntryPoint::new(detected_keyboard)
+            .package(ComponentsPackage)
+            .into_headless(HeadlessConfig {
+                width: 1120,
+                height: 540,
+                scale_factor: 1.,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.render_frames(6);
+        let tree = renderer.inspect_components();
+        assert!(tree.matching_label("Update mode detected").next().is_some());
+        assert!(tree.matching_label("Choose backup .bin").next().is_none());
+        let flash = tree
+            .matching_label("Flash firmware")
+            .filter_map(|n| n.semantics())
+            .find(|s| !s.actions.is_empty())
+            .expect("Flash firmware must be actionable");
+        assert!(!flash.disabled);
+        write_png_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/firmware-screen-detected.png"),
+            1120,
+            540,
+            &renderer.read_pixels().unwrap(),
+        )
+        .unwrap();
+    }
 
     #[cfg(feature = "loader-test")]
     #[compost]

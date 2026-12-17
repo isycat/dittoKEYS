@@ -1,4 +1,4 @@
-//! Dedicated test-build controls. Every confirmation opens a fresh session
+//! Every confirmation opens a fresh session
 //! and checks the full UID and immutable recovery record again.
 use super::*;
 use firmware_image::update::{
@@ -41,9 +41,13 @@ pub(super) struct Job {
 #[cfg(windows)]
 use firmware_image::update::Error;
 #[cfg(windows)]
-struct Serial(std::fs::File);
+struct Serial(std::fs::File, Instant);
 #[cfg(windows)]
 impl Link for Serial {
+    fn now_ms(&self) -> u64 {
+        self.1.elapsed().as_millis() as u64
+    }
+
     async fn exchange(
         &mut self,
         command: &str,
@@ -97,13 +101,11 @@ pub(super) async fn execute(link: &mut impl Link, job: Job) -> Result<String> {
     let mut prepared = None;
     let record: Arc<[u8]> = match job.mode {
         Mode::Install => {
-            let backup = job
-                .recovery
-                .as_deref()
-                .ok_or("Choose the installed application first.")?;
-            let plan = device::prepare(link, id, &job.candidate, backup)
-                .await
-                .map_err(|e| e.to_string())?;
+            let plan = match job.recovery.as_deref() {
+                Some(backup) => device::prepare(link, id, &job.candidate, backup).await,
+                None => device::prepare_auto(link, id, &job.candidate).await,
+            }
+            .map_err(|e| e.to_string())?;
             let record = Arc::from(plan.record());
             prepared = Some(plan);
             record
@@ -206,6 +208,9 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
             None
         };
         let candidate = if mode == Mode::Install {
+            if matches!(f.result[Kind::Recovery as usize], Some(Err(_))) {
+                return None;
+            }
             f.flash_image().ok()?.to_vec()
         } else {
             Vec::new()
@@ -249,14 +254,27 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
     #[cfg(windows)]
     run_file_action(move || {
         let result = port::open(&job.port)
-            .and_then(|link| pollster::block_on(execute(&mut Serial(link), job)));
+            .and_then(|link| pollster::block_on(execute(&mut Serial(link, Instant::now()), job)));
         finish(result)
     });
     #[cfg(target_family = "wasm")]
     wasm_bindgen_futures::spawn_local(async move { finish(web::update(job).await) });
 }
 
-pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
+pub(super) fn review(ui: Ui, port: String, restore: bool) {
+    start(
+        ui,
+        if restore {
+            Mode::Restore
+        } else {
+            Mode::Install
+        },
+        port,
+        false,
+    )
+}
+
+pub(super) fn controls(ui: Ui, state: &Check) {
     if ui.with(|s| s.connected || s.busy) {
         note("Waiting for the keyboard session to end.", MUTED);
         return;
@@ -267,34 +285,11 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
         });
     }
     if let Some(a) = &state.approval {
-        note(
-            "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
-            WARN,
-        );
-        #[cfg(target_family = "wasm")]
-        note("Select the same bootloader again when confirming.", MUTED);
         let mode = a.mode;
         let name = a.port.clone();
         let label = if mode == Mode::Restore {
             "Restore saved application".into()
         } else {
-            note(
-                "Only the matching v12 or dittoKEYS backup can be restored. Keep the original .bin separately.",
-                MUTED,
-            );
-            #[cfg(target_family = "wasm")]
-            note(
-                "Browser recovery needs this site and browser profile.",
-                MUTED,
-            );
-            note(
-                format!(
-                    "Backup · {}",
-                    ui.with(|s| s.files.selected_name(Kind::Recovery))
-                        .unwrap_or_default()
-                ),
-                MUTED,
-            );
             ui.with(|s| {
                 if let Some(name) = s.files.selected_name(Kind::Firmware) {
                     return format!("Install {name}");
@@ -310,6 +305,7 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
                 )
             })
         };
+        weighted("Review update", 18., INK, 500);
         note(label, INK);
         note(
             format!(
@@ -317,6 +313,31 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
                 u32::from_be_bytes(a.id.uid[12..].try_into().unwrap())
             ),
             MUTED,
+        );
+        if mode == Mode::Install {
+            let source = ui
+                .with(|s| s.files.selected_name(Kind::Recovery))
+                .unwrap_or_else(|| "Automatic copy from this keyboard".into());
+            note(format!("Backup · {source}"), MUTED);
+            note(
+                "Restore supports QMK v12 and dittoKEYS. Keep your original .bin.",
+                MUTED,
+            );
+        }
+        #[cfg(target_family = "wasm")]
+        note(
+            "Select the same keyboard again. Recovery needs this site and browser profile.",
+            MUTED,
+        );
+        if !a.id.hardware_boot_protected() {
+            note(
+                "This keyboard has no hardware bootloader protection. dittoKEYS limits writes to the application area.",
+                INK,
+            );
+        }
+        note(
+            "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
+            INK,
         );
         wrap(move || {
             let name = name.clone();
@@ -327,28 +348,5 @@ pub(super) fn controls(ui: Ui, state: &Check, ready: bool) {
                 start(ui, mode, name.clone(), true)
             });
         });
-        return;
-    }
-    #[cfg(windows)]
-    let ports = state.ports.clone();
-    #[cfg(target_family = "wasm")]
-    let ports = [String::new()];
-    for port in ports {
-        wrap(move || {
-            let name = port.clone();
-            button(
-                format!("Review flash {port}").trim(),
-                true,
-                ready,
-                move || start(ui, Mode::Install, name.clone(), false),
-            );
-            let name = port.clone();
-            button(
-                format!("Restore backup {port}").trim(),
-                false,
-                true,
-                move || start(ui, Mode::Restore, name.clone(), false),
-            );
-        })
     }
 }

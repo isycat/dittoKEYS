@@ -1,5 +1,4 @@
-//! A single user-selected Web Serial session. The normal build only issues
-//! read-only Probe requests. The optional updater reuses the same stream locks.
+//! A single user-selected Web Serial session for checking or updating a CTRL.
 use super::{Result, reason};
 use firmware_image::{
     Image,
@@ -152,6 +151,15 @@ impl Port {
 
 #[cfg(feature = "loader-test")]
 impl firmware_image::update::device::Link for Port {
+    fn now_ms(&self) -> u64 {
+        // performance.now is monotonic, including when wall time changes.
+        get(&js_sys::global(), "performance")
+            .and_then(|p| call(&p, "now", &Array::new()))
+            .ok()
+            .and_then(|time| time.as_f64())
+            .unwrap_or_else(Date::now) as u64
+    }
+
     async fn exchange(
         &mut self,
         command: &str,
