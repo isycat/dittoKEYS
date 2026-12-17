@@ -3,7 +3,7 @@
 //! SAM D5x/E5x DS60001507 section 25, not mdloader's bulk erase applet.
 //! No commands for fuses, unlock, bank swap, chip erase or SmartEEPROM.
 use super::*;
-use crate::samba::Loader;
+use crate::samba::{Loader, RegisterError};
 use alloc::format;
 
 #[allow(async_fn_in_trait)]
@@ -48,8 +48,12 @@ async fn put(link: &mut impl Link, address: u32, value: u32) -> Result<(), Error
 async fn control(link: &mut impl Link, value: u16) -> Result<(), Error> {
     link.exchange(&format!("H{CTRL:08x},{value:04x}#"), &mut [])
         .await?;
-    if half(link, CTRL).await? != value {
-        return Err(Error::Controller);
+    let actual = half(link, CTRL).await?;
+    if actual != value {
+        return Err(Error::Register(RegisterError::Ctrla {
+            value: actual,
+            expected: value,
+        }));
     }
     Ok(())
 }
@@ -57,8 +61,13 @@ async fn control(link: &mut impl Link, value: u16) -> Result<(), Error> {
 // CMCC is independent. Require a clocked, inactive controller before
 // trusting flash reads. Never change the loader's clocks or cache state.
 async fn require_uncached(link: &mut impl Link) -> Result<(), Error> {
-    if word(link, MCLK_AHBMASK).await? & (1 << 8) == 0 || word(link, CMCC_SR).await? != 0 {
-        return Err(Error::Controller);
+    let clocks = word(link, MCLK_AHBMASK).await?;
+    if clocks & (1 << 8) == 0 {
+        return Err(Error::Register(RegisterError::Ahbmask(clocks)));
+    }
+    let cache = word(link, CMCC_SR).await?;
+    if cache != 0 {
+        return Err(Error::Register(RegisterError::Cmcc(cache)));
     }
     Ok(())
 }
@@ -98,26 +107,32 @@ pub async fn identify(link: &mut impl Link) -> Result<Identity, Error> {
         };
         probe.receive(&bytes, true).map_err(|e| match e {
             crate::samba::Error::Version(reply) => Error::Version(reply),
+            crate::samba::Error::Register(issue) => Error::Register(issue),
             _ => Error::Probe,
         })?;
     }
 }
 
 async fn ready(link: &mut impl Link, loading: bool) -> Result<(), Error> {
+    let mut value = 0;
     for _ in 0..32 {
-        let s = half(link, STATUS).await?;
-        if s & 0x0f30 != 0x0d10 {
-            return Err(Error::Protected);
+        value = half(link, STATUS).await?;
+        if value & 0x0f30 != 0x0d10 {
+            break;
         }
-        if s & 1 == 0 {
+        if value & 1 == 0 {
             continue;
         }
-        if s & 0xe != if loading { 4 } else { 0 } || half(link, FLAGS).await? & 0x02fe != 0 {
-            return Err(Error::Controller);
+        if value & 0xe != if loading { 4 } else { 0 } {
+            break;
+        }
+        let flags = half(link, FLAGS).await?;
+        if flags & 0x02fe != 0 {
+            return Err(Error::Register(RegisterError::Intflag(flags)));
         }
         return require_uncached(link).await;
     }
-    Err(Error::Controller)
+    Err(Error::Register(RegisterError::Status { value, loading }))
 }
 
 async fn read(link: &mut impl Link, start: usize, out: &mut [u8]) -> Result<(), Error> {
@@ -128,6 +143,10 @@ async fn read(link: &mut impl Link, start: usize, out: &mut [u8]) -> Result<(), 
     ready(link, false).await
 }
 
+fn mapped_end(id: Identity) -> usize {
+    SIZE - 2 * BLOCK * usize::from(id.sblk)
+}
+
 async fn snapshot(link: &mut impl Link, id: Identity) -> Result<Vec<u8>, Error> {
     if id.sblk > 7 || uid(link).await? != id.uid {
         return Err(Error::Device);
@@ -136,8 +155,7 @@ async fn snapshot(link: &mut impl Link, id: Identity) -> Result<Vec<u8>, Error> 
     // Use identical padding across snapshots. Never address the virtual
     // EEPROM or claim its contents were read through the main array.
     let mut bytes = vec![0; SIZE];
-    let end = SIZE - 2 * BLOCK * usize::from(id.sblk);
-    read(link, 0, &mut bytes[..end]).await?;
+    read(link, 0, &mut bytes[..mapped_end(id)]).await?;
     Ok(bytes)
 }
 
@@ -153,7 +171,45 @@ pub async fn prepare(
     backup: &[u8],
 ) -> Result<Prepared, Error> {
     let flash = snapshot(link, id).await?;
-    let plan = Simulator::from_flash(candidate, backup, id.sblk, &flash)?;
+    prepare_snapshot(id, candidate, backup, &flash)
+}
+
+/// Read the installed application without erasing or programming anything.
+/// Only v12 has an exact fingerprint. Other backups must pass the same
+/// structural and CTRL marker checks as a manually supplied application.
+pub async fn prepare_auto(
+    link: &mut impl Link,
+    id: Identity,
+    candidate: &[u8],
+) -> Result<Prepared, Error> {
+    const V12_LEN: usize = 56_108;
+    let flash = snapshot(link, id).await?;
+    let app = &flash[BASE..mapped_end(id).min(APPLICATION.end as usize)];
+    let backup = if let Some(v12) = app
+        .get(..V12_LEN)
+        .filter(|bytes| fingerprint::is_v12(bytes))
+    {
+        // Keep the exact length so unaccounted bytes in the erase span
+        // still fail the erased-tail check in Simulator::from_flash.
+        v12
+    } else {
+        // A previous application can extend beyond the new erase span.
+        let last = app
+            .iter()
+            .rposition(|&b| b != 0xff)
+            .ok_or(Error::Recovery)?;
+        &app[..=last]
+    };
+    prepare_snapshot(id, candidate, backup, &flash)
+}
+
+fn prepare_snapshot(
+    id: Identity,
+    candidate: &[u8],
+    backup: &[u8],
+    flash: &[u8],
+) -> Result<Prepared, Error> {
+    let plan = Simulator::from_flash(candidate, backup, id.sblk, flash)?;
     let record = plan.recovery_record(id.uid)?;
     Ok(Prepared { id, plan, record })
 }
@@ -202,8 +258,12 @@ async fn command(link: &mut impl Link, cmd: u16) -> Result<(), Error> {
     ready(link, false).await
 }
 async fn ensure_address(link: &mut impl Link, addr: usize) -> Result<(), Error> {
-    if word(link, ADDR).await? != addr as u32 {
-        return Err(Error::Controller);
+    let value = word(link, ADDR).await?;
+    if value != addr as u32 {
+        return Err(Error::Register(RegisterError::Addr {
+            value,
+            expected: addr as u32,
+        }));
     }
     Ok(())
 }
@@ -254,8 +314,9 @@ async fn apply(
         return Err(Error::Protected);
     }
     let mask = ((1u32 << plan.progress.blocks) - 1) << (BASE / BLOCK);
-    if word(link, RUNLOCK).await? & mask != mask {
-        return Err(Error::Protected);
+    let value = word(link, RUNLOCK).await?;
+    if value & mask != mask {
+        return Err(Error::Register(RegisterError::Runlock { value, mask }));
     }
     let ctrl = half(link, CTRL).await?;
     let manual = (ctrl & !0x30) | 0xc000;

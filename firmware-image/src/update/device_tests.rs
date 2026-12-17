@@ -7,6 +7,9 @@ use crate::update::tests::image;
 use alloc::{vec, vec::Vec};
 use core::task::{Context, Poll, Waker};
 
+#[path = "auto_tests.rs"]
+mod auto_tests;
+
 const START: usize = 0x4000;
 const SECTOR: usize = 8192;
 const ROW: usize = 512;
@@ -357,10 +360,15 @@ fn cache_must_be_observable_and_inactive() {
         let id = complete(identify(&mut peer)).unwrap();
         peer.ahbmask = mask;
         peer.cache_status = status;
-        assert_eq!(complete(identify(&mut peer)), Err(Error::Controller));
+        let expected = Error::Register(if mask & 0x100 == 0 {
+            RegisterError::Ahbmask(mask)
+        } else {
+            RegisterError::Cmcc(status)
+        });
+        assert_eq!(complete(identify(&mut peer)), Err(expected));
         let candidate = image(1025, 0xcc);
         let result = complete(prepare(&mut peer, id, &candidate, &backup));
-        assert!(matches!(result, Err(Error::Controller)));
+        assert_eq!(result.err(), Some(expected));
         assert_eq!(peer.writes, 0);
     }
 }
@@ -424,7 +432,25 @@ fn register_and_readback_faults_stop_installation() {
             BadRead(at) => Error::Mismatch(at as u32),
             StorageChanged => Error::Protected,
             Disconnect => Error::Transport,
-            _ => Error::Controller,
+            IgnoreManual => Error::Register(RegisterError::Ctrla {
+                value: ORIGINAL,
+                expected: MANUAL,
+            }),
+            WrongAddress | DropWord(_) => Error::Register(RegisterError::Addr {
+                value: peer.addr as u32,
+                expected: match fault {
+                    DropWord(at) => at as u32,
+                    _ => START as u32,
+                },
+            }),
+            StuckBusy => Error::Register(RegisterError::Status {
+                value: 0x0d10,
+                loading: false,
+            }),
+            CacheEnabledAfterErase => Error::Register(RegisterError::Cmcc(1)),
+            Flags(bits) => Error::Register(RegisterError::Intflag(bits | 1)),
+            ReadEcc => Error::Register(RegisterError::Intflag(0x11)),
+            None => unreachable!(),
         };
         assert_eq!(result, Err(expected), "{fault:?}");
         if matches!(fault, IgnoreManual | WrongAddress) {

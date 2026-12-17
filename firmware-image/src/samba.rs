@@ -59,6 +59,100 @@ impl core::fmt::Display for VersionReply {
     }
 }
 
+/// Failed read-only checks. Keep the actual register contents available
+/// without exposing the controller's unique ID or the application bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisterError {
+    Param(u32),
+    Status { value: u16, loading: bool },
+    Seestat { value: u32, required: usize },
+    Runlock { value: u32, mask: u32 },
+    Ahbmask(u32),
+    Cmcc(u32),
+    Intflag(u16),
+    Ctrla { value: u16, expected: u16 },
+    Addr { value: u32, expected: u32 },
+}
+
+impl core::fmt::Display for RegisterError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::Param(value) => write!(
+                f,
+                "NVMCTRL.PARAM at 0x41004008 read {value:#010X}. Expected 0x80060200 for 512 pages of 512 bytes with SmartEEPROM support."
+            ),
+            Self::Status { value, loading } => {
+                write!(f, "NVMCTRL.STATUS at 0x41004012 read {value:#06X}. ")?;
+                let bootprot = value >> 8 & 15;
+                if bootprot != 13 {
+                    write!(
+                        f,
+                        "BOOTPROT={bootprot} reserves {} KiB. Expected 16 KiB.",
+                        (15 - bootprot) * 8
+                    )
+                } else if value & 0x20 != 0 {
+                    f.write_str("Bootloader protection is disabled (BPDIS=1).")
+                } else if value & 0x10 == 0 {
+                    f.write_str("Expected bank A first (AFIRST=1).")
+                } else {
+                    write!(
+                        f,
+                        "Expected READY=1, PRM=0, SUSP=0 and LOAD={}.",
+                        u8::from(loading)
+                    )
+                }
+            }
+            Self::Seestat { value, required } => {
+                let sblk = value >> 8 & 15;
+                let psz = value >> 16 & 7;
+                write!(
+                    f,
+                    "NVMCTRL.SEESTAT at 0x4100402C read {value:#010X} (SBLK={sblk}, PSZ={psz}). "
+                )?;
+                if value & 6 != 0 {
+                    f.write_str("SmartEEPROM is busy or has buffered data.")
+                } else if sblk > 7 {
+                    f.write_str("The reserved sectors exceed the supported bank layout.")
+                } else if sblk > 1 && psz < 4 {
+                    f.write_str("This layout needs at least 8 KiB of virtual SmartEEPROM.")
+                } else {
+                    let available = (256 - 16 - 16 * sblk) * 1024;
+                    write!(
+                        f,
+                        "Need {required} bytes after the loader. Only {available} bytes precede SmartEEPROM."
+                    )
+                }
+            }
+            Self::Runlock { value, mask } => write!(
+                f,
+                "NVMCTRL.RUNLOCK at 0x41004018 read {value:#010X}. Application regions are locked (missing bits {:#010X}).",
+                mask & !value
+            ),
+            Self::Ahbmask(value) => write!(
+                f,
+                "MCLK.AHBMASK at 0x40000810 read {value:#010X}. Cannot verify the cache with its clock disabled."
+            ),
+            Self::Cmcc(value) => write!(
+                f,
+                "CMCC.SR at 0x4100600C read {value:#010X}. Expected an inactive cache (0)."
+            ),
+            Self::Intflag(value) => write!(
+                f,
+                "NVMCTRL.INTFLAG at 0x41004010 read {value:#06X}. Controller fault bits {:#06X}.",
+                value & 0x02fe
+            ),
+            Self::Ctrla { value, expected } => write!(
+                f,
+                "NVMCTRL.CTRLA at 0x41004000 read {value:#06X}. Expected {expected:#06X}."
+            ),
+            Self::Addr { value, expected } => write!(
+                f,
+                "NVMCTRL.ADDR at 0x41004014 read {value:#010X}. Expected {expected:#010X}."
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Image,
@@ -67,10 +161,7 @@ pub enum Error {
     Timeout,
     Chip,
     Version(VersionReply),
-    Geometry,
-    Protection,
-    Busy,
-    Locked,
+    Register(RegisterError),
     Mismatch(u32),
 }
 
@@ -269,34 +360,36 @@ impl<'a> Probe<'a> {
             Step::Parameters => {
                 // PARAM.SEE, PSZ=6 (512 B), NVMP=512 (256 KiB).
                 if word() != 0x8006_0200 {
-                    return Err(Error::Geometry);
+                    return Err(Error::Register(RegisterError::Param(word())));
                 }
                 Step::Status
             }
             Step::Status => {
                 let status = u16::from_le_bytes(bytes.try_into().unwrap());
                 // BOOTPROT=13 (16 KiB), protection active, BANKA first.
-                if status & 0x0f30 != 0x0d10 {
-                    return Err(Error::Protection);
-                }
-                if status & 0x0f != 1 {
-                    return Err(Error::Busy);
+                if status & 0x0f30 != 0x0d10 || status & 0x0f != 1 {
+                    return Err(Error::Register(RegisterError::Status {
+                        value: status,
+                        loading: false,
+                    }));
                 }
                 Step::Eeprom
             }
             Step::Eeprom => {
                 let status = word();
-                if status & 6 != 0 {
-                    return Err(Error::Busy);
-                }
                 self.sblk = ((status >> 8) & 15) as u8;
                 let psz = (status >> 16) & 7;
-                if self.sblk > 1 && psz < 4 {
-                    return Err(Error::Geometry);
-                }
                 // Identity-only requests validate the minimum erase span.
-                check_reservation(self.compare_len().max(BLOCK), self.sblk)
-                    .map_err(|_| Error::Geometry)?;
+                let required = self.compare_len().max(BLOCK);
+                if status & 6 != 0
+                    || (self.sblk > 1 && psz < 4)
+                    || check_reservation(required, self.sblk).is_err()
+                {
+                    return Err(Error::Register(RegisterError::Seestat {
+                        value: status,
+                        required,
+                    }));
+                }
                 Step::Locks
             }
             Step::Locks => {
@@ -304,7 +397,10 @@ impl<'a> Probe<'a> {
                 let first = APPLICATION.start as usize / BLOCK;
                 let mask = ((1u32 << (self.erase_len() / BLOCK)) - 1) << first;
                 if word() & mask != mask {
-                    return Err(Error::Locked);
+                    return Err(Error::Register(RegisterError::Runlock {
+                        value: word(),
+                        mask,
+                    }));
                 }
                 Step::Compare(0)
             }
