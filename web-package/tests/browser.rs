@@ -3,6 +3,41 @@
 use std::{path::Path, process::Command};
 
 #[test]
+#[ignore = "requires target/web, Node.js 20+ and the DITTOKEYS_BUNDLE used to build it"]
+fn packaged_configurator() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let bundle = std::env::var_os("DITTOKEYS_BUNDLE").expect("missing firmware bundle");
+    // Load the actual generated bindings in memory. Only expose the import
+    // factory to the test so it can instantiate without starting a browser UI.
+    let status = Command::new("node")
+        .current_dir(root.join("target/web"))
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(r#"
+            import {readFileSync} from "node:fs";
+            import {join} from "node:path";
+            import {gzipSync} from "node:zlib";
+            const bytes = readFileSync("configurator_bg.wasm");
+            const js = readFileSync("configurator.js", "utf8");
+            const module = await WebAssembly.compile(bytes);
+            const source = Buffer.from(js + "\nexport {__wbg_get_imports};");
+            const bindings = await import("data:text/javascript;base64," + source.toString("base64"));
+            const instance = await WebAssembly.instantiate(module, bindings.__wbg_get_imports());
+            if (typeof instance.exports.__wbindgen_start !== "function" || !instance.exports.memory)
+                throw Error("Missing WASM startup or memory");
+            console.log(bytes.length, "WASM bytes,", gzipSync(bytes).length, "gzipped");
+            for (const asset of ["both/isycat.bin", "native/isycat.bin", "via/isycat.bin", "both/via.json"]) {
+                const data = readFileSync(join(process.env.DITTOKEYS_BUNDLE, asset));
+                if (!data.length || !bytes.includes(data)) throw Error("Missing or stale " + asset);
+            }
+        "#)
+        .env("DITTOKEYS_BUNDLE", std::fs::canonicalize(bundle).unwrap())
+        .status()
+        .expect("Install Node.js 20+ to check the packaged web build");
+    assert!(status.success(), "Packaged configurator failed validation");
+}
+
+#[test]
 fn offline_browser_transports() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = root.join("target/browser");

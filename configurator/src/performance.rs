@@ -1,5 +1,6 @@
 //! Local GPU benchmark. Run with an optimized build on an otherwise idle machine.
 //! Set CARGO_PROFILE_RELEASE_OPT_LEVEL=3 to match optimized desktop packaging.
+//! Use DITTOKEYS_BENCH_SCALE=1 or 1.5 to measure one scale in a fresh process.
 //! cargo test --release --locked -p configurator performance::interactions -- --ignored --nocapture --test-threads=1
 //! Times include host-side rendering and submission, including any queue backpressure.
 //! There is no window, display synchronization or timed pixel readback.
@@ -171,8 +172,14 @@ fn scroll(r: &mut HeadlessRenderer, label: &str, marker: &str) {
 #[test]
 #[ignore = "Local performance benchmark, requires a graphics adapter"]
 fn interactions() {
-    for scale in [1., 1.5] {
-        measure(scale);
+    match std::env::var("DITTOKEYS_BENCH_SCALE").as_deref() {
+        Ok("1") => measure(1.),
+        Ok("1.5") => measure(1.5),
+        Err(std::env::VarError::NotPresent) => {
+            measure(1.);
+            measure(1.5);
+        }
+        _ => panic!("DITTOKEYS_BENCH_SCALE must be 1 or 1.5"),
     }
 }
 
