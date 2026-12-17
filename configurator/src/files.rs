@@ -54,6 +54,38 @@ struct Prepared {
     bytes: Result<Arc<[u8]>>,
 }
 impl Files {
+    #[cfg(feature = "loader-test")]
+    fn flash_protocol(&self) -> Option<Protocol> {
+        if self.result[Kind::Firmware as usize].is_none() {
+            return Some(self.protocol);
+        }
+        let bytes = self.flash_image().ok()?;
+        [Protocol::Native, Protocol::Both, Protocol::Via]
+            .into_iter()
+            .find(|p| p.image().is_some_and(|(image, _)| image == bytes))
+    }
+
+    fn flash_image(&self) -> Result<&[u8]> {
+        match &self.result[Kind::Firmware as usize] {
+            Some(Ok(_)) => self
+                .simulation
+                .imported
+                .as_deref()
+                .ok_or_else(|| "Choose new firmware.".into()),
+            Some(Err(e)) => Err(e.clone()),
+            None => self.bundled(),
+        }
+    }
+
+    fn selected_name(&self, kind: Kind) -> Option<String> {
+        self.result[kind as usize]
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .lines()
+            .next()
+            .map(str::to_owned)
+    }
     pub(crate) fn loader_running(&self) -> bool {
         #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
         return self.loader.running();
@@ -160,8 +192,8 @@ fn defaults_switch(ui: Ui) {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Protocol {
-    #[default]
     Native,
+    #[default]
     Both,
     Via,
 }
@@ -508,6 +540,34 @@ fn stage_via(editor: &mut Editor, name: &str, data: &[u8]) -> Result<String> {
 mod via_tests {
     use super::*;
     #[test]
+    #[cfg(all(feature = "loader-test", bundled))]
+    fn selected_file_overrides_bundle_and_failed_import_blocks_review() {
+        let mut files = Files::default();
+        files.protocol = Protocol::Native;
+        let imported = Protocol::Both.image().unwrap().0;
+        let backup = Protocol::Via.image().unwrap().0;
+        files.simulation.load(Kind::Firmware, Arc::from(imported));
+        files.result[Kind::Firmware as usize] = Some(Ok("new.bin\nDetails".into()));
+        files.simulation.load(Kind::Recovery, Arc::from(backup));
+        files.result[Kind::Recovery as usize] = Some(Ok("old.bin\nDetails".into()));
+        assert_eq!(
+            files.selected_name(Kind::Firmware).as_deref(),
+            Some("new.bin")
+        );
+        assert_eq!(
+            files.selected_name(Kind::Recovery).as_deref(),
+            Some("old.bin")
+        );
+        assert!(files.flash_image().unwrap() == imported);
+        assert!(files.flash_protocol() == Some(Protocol::Both));
+        assert!(files.simulation.backup.as_deref() == Some(backup));
+        files.simulation.clear(Kind::Firmware);
+        files.result[Kind::Firmware as usize] = Some(Err("invalid".into()));
+        assert!(files.flash_image().is_err());
+        assert!(files.flash_protocol().is_none());
+        assert!(files.simulation.backup.as_deref() == Some(backup));
+    }
+    #[test]
     fn layout_is_one_edit_while_the_keyboard_snapshot_stays_intact() {
         let mut editor = Editor::default();
         editor.connected = true;
@@ -595,9 +655,7 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
                 let (bytes, facts) = inspect(kind, data)?;
                 ui.with_mut(|s| {
                     #[cfg(any(windows, target_family = "wasm"))]
-                    if kind == Kind::Recovery {
-                        s.files.loader.invalidate();
-                    }
+                    s.files.loader.invalidate();
                     s.files.simulation.load(kind, bytes)
                 });
                 Ok(format!("{name}\n{facts}"))
@@ -623,7 +681,7 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
     ui.with_mut(|s| {
         if result.is_err() {
             #[cfg(any(windows, target_family = "wasm"))]
-            if kind == Kind::Recovery {
+            if matches!(kind, Kind::Recovery | Kind::Firmware) {
                 s.files.loader.invalidate();
             }
             s.files.simulation.clear(kind);
@@ -956,61 +1014,151 @@ pub fn profile(ui: Ui, width: f64) {
     })
 }
 
+#[cfg(any(windows, target_family = "wasm"))]
+fn firmware_file(ui: Ui, kind: Kind, width: f64) {
+    let new = kind == Kind::Firmware;
+    let label = if new { "New firmware" } else { "Backup" };
+    let choose = if new {
+        "Choose new firmware .bin"
+    } else {
+        "Choose backup .bin"
+    };
+    let files = ui.with(|s| s.files.clone());
+    let selected = files.selected_name(kind);
+    let has_file = selected.is_some();
+    let description = match (selected, &files.result[kind as usize]) {
+        (Some(name), _) => name,
+        (_, Some(Err(e))) => e.clone(),
+        _ if new => format!("Included with dittoKEYS · {}", files.protocol.label()),
+        _ => "Choose the firmware currently on the keyboard.".into(),
+    };
+    let replace = new && files.result[kind as usize].is_some();
+    let details = move || {
+        weighted(label, 16., INK, 600);
+        note(description.clone(), MUTED);
+    };
+    let picker = move || {
+        surface()
+            .style(fill(CHIP))
+            .shape(rounded(22.))
+            .modifier(size(138., 44.))
+            .content_alignment(Alignment::Center)
+            .enabled(!ui.with(|s| s.busy))
+            .accessibility_label(choose)
+            .on_click(move || run_file_action(move || platform::open(ui, kind)))
+            .child(move || {
+                weighted(
+                    if has_file {
+                        "Change file"
+                    } else {
+                        "Choose .bin"
+                    },
+                    14.,
+                    INK,
+                    500,
+                )
+            });
+    };
+    row()
+        .modifier(
+            Modifier::new()
+                .fill_max_width()
+                .padding_symmetric(Dp(0.), Dp(6.)),
+        )
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .item_spacing(Dp(16.))
+        .children(move || {
+            if width > 520. {
+                symbol(
+                    if new {
+                        round::MEMORY_SVG
+                    } else {
+                        round::KEYBOARD_SVG
+                    },
+                    MUTED,
+                    22.,
+                );
+            }
+            column()
+                .modifier(Modifier::new().weight(1.))
+                .item_spacing(Dp(4.))
+                .children(details.clone());
+            picker();
+        });
+    if replace {
+        chip("Use included firmware", false, move || {
+            ui.with_mut(|s| {
+                s.files.result[kind as usize] = None;
+                s.files.simulation.clear(kind);
+                s.files.loader.invalidate();
+            })
+        });
+    }
+}
+
+fn firmware_divider() {
+    surface()
+        .modifier(Modifier::new().fill_max_width().height(Dp(1.)))
+        .style(fill(CHIP));
+}
+
 pub fn firmware(ui: Ui, width: f64) {
+    let width = width.min(840.);
+    boxed()
+        .modifier(Modifier::new().fill_max_width())
+        .alignment(Alignment::TopCenter)
+        .children(move || {
+            column()
+                .modifier(Modifier::new().width(Dp(width)))
+                .item_spacing(Dp(16.))
+                .children(move || firmware_content(ui, width));
+        });
+}
+fn firmware_content(ui: Ui, width: f64) {
     #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
     if ui.with(|s| s.files.loader_running()) {
         loader::panel(ui, width);
         return;
     }
     sync_bundle(ui);
-    card(width, PANEL, move || {
-        heading("Firmware export", true);
-        #[cfg(not(feature = "loader-test"))]
-        note(
-            "This app can save a firmware file. It cannot flash the keyboard yet.",
-            MUTED,
+    #[cfg(any(windows, target_family = "wasm"))]
+    loader::panel(ui, width);
+    let more = remember(|| false);
+    let expanded = remember(|| false);
+    #[cfg(any(windows, target_family = "wasm"))]
+    {
+        chip(
+            if more.get() {
+                "Hide advanced options"
+            } else {
+                "Advanced options"
+            },
+            more.get(),
+            move || more.set(!more.get()),
         );
+        if !more.get() {
+            return;
+        }
+    }
+    card(width, PANEL, move || {
+        weighted("Export firmware", 17., INK, 600);
         let protocol = ui.with(|s| s.files.protocol);
         select_protocol(ui, protocol, width < 500.);
         let Some((_, definition)) = protocol.image() else {
-            note(
-                "No firmware is bundled with this build of the configurator.",
-                MUTED,
-            );
+            note("No firmware is bundled with this build.", MUTED);
             return;
         };
         defaults_switch(ui);
         let files = ui.with(|s| s.files.clone());
-        let Ok(bytes) = files.bundled() else {
-            return;
-        };
+        let Ok(bytes) = files.bundled() else { return };
         if let Err(e) = board::check_binary(bytes) {
             note(e.to_string(), WARN);
             return;
         }
-        note(
-            format!("{}   ·   {} bytes", protocol.label(), bytes.len()),
-            TEAL,
-        );
-        note(
-            if files.defaults.is_some() {
-                "Editor defaults embedded. This development image still needs hardware verification."
-            } else if protocol == Protocol::Via {
-                "Firmware uses the built-in defaults. This development image still needs hardware verification."
-            } else {
-                "Firmware uses the built-in defaults. Send your edits separately with Apply after connecting. These development images still need hardware verification."
-            },
-            MUTED,
-        );
-        #[cfg(not(any(windows, target_family = "wasm")))]
-        note(
-            "Enter a new export path in the firmware check field below.",
-            MUTED,
-        );
         wrap(move || {
-            button("Save firmware .bin", true, true, move || save_firmware(ui));
+            button("Save firmware .bin", false, true, move || save_firmware(ui));
             if let Some(definition) = definition {
-                chip("Save VIA definition", false, move || {
+                button("Save VIA definition", false, true, move || {
                     save_bundle(
                         ui,
                         if protocol == Protocol::Via {
@@ -1025,21 +1173,17 @@ pub fn firmware(ui: Ui, width: f64) {
         });
         if let Some(result) = ui.with(|s| s.files.exported.clone()) {
             match result {
-                Ok(text) => note(text, TEAL),
+                Ok(text) => note(text, MUTED),
                 Err(error) => note(error, WARN),
             }
         }
     });
-    let expanded = remember(|| false);
-    #[cfg(any(windows, target_family = "wasm"))]
-    if !expanded.get() {
-        loader::panel(ui, width);
-    }
     card(width, PANEL, move || {
-        heading("Firmware check", false);
+        weighted("Firmware check", 17., INK, 600);
         file_controls(ui, Kind::Firmware);
-        let show = expanded.get();
-        chip("Offline simulation", show, move || expanded.set(!show));
+        chip("Offline simulation", expanded.get(), move || {
+            expanded.set(!expanded.get())
+        });
     });
     if expanded.get() {
         simulation::panel(ui, width);

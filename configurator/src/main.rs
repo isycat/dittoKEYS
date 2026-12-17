@@ -8,6 +8,8 @@ mod descriptor;
 mod device;
 mod editor;
 mod files;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod firmware_screen;
 mod keymap;
 #[cfg(all(target_family = "wasm", feature = "loader-test"))]
 mod loader_guard;
@@ -437,7 +439,7 @@ fn preview_snapshot() {
         ("device", "Device", "Load YAML"),
         ("macros", "Macros", "Add delay"),
         ("ide", "Firmware IDE", "Custom Rust"),
-        ("update", "Firmware tools", "Firmware check"),
+        ("update", "Firmware tools", "New firmware"),
         ("layout", "Device|Hardware layout", "Open hardware layout"),
         ("narrow", "Keymap", "a: FX −"),
         ("narrow-behaviour", "Behaviours", "Navigation remaps"),
@@ -458,19 +460,14 @@ fn preview_snapshot() {
         }
         if page == "update" {
             let snapshot = renderer.inspect_components();
-            assert!(
-                snapshot
-                    .matching_label("Offline simulation")
-                    .next()
-                    .is_some()
-            );
+            assert!(snapshot.matching_label("Advanced options").next().is_some());
             assert!(snapshot.matching_label("Simulate update").next().is_none());
             #[cfg(bundled)]
             assert!(
                 snapshot
                     .matching_label("Save firmware .bin")
                     .next()
-                    .is_some()
+                    .is_none()
             );
         }
         if matches!(page, "altgr" | "behaviour" | "typing" | "layout") {

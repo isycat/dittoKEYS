@@ -14,7 +14,7 @@ enum Source {
 #[derive(Clone, Default)]
 pub(super) struct Simulation {
     source: Source,
-    imported: Option<Arc<[u8]>>,
+    pub(super) imported: Option<Arc<[u8]>>,
     pub(super) backup: Option<Arc<[u8]>>,
     // The editor is snapshotted for rendering. Keep the flash buffers out of
     // both the snapshots and the undo history.
