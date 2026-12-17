@@ -1,0 +1,7 @@
+[package]
+name = "aw20216s"
+version = "0.1.0"
+edition = "2024"
+description = "AW20216S LED channel addressing and PWM frames"
+
+[workspace]

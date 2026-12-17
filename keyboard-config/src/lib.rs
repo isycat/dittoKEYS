@@ -196,11 +196,34 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         }
         out += "],";
     }
+    out += "]};";
+    let encoder = board["encoder"]["press"].as_str().map(|name| ids[name]);
+    if encoder.is_some() {
+        let mut turns = Vec::new();
+        for layer in layers.values() {
+            let pair = layer["encoder"]
+                .as_vec()
+                .expect("expected encoder: [counterclockwise, clockwise]");
+            assert_eq!(pair.len(), 2);
+            turns.push([
+                keycode(string(&pair[0]), &custom),
+                keycode(string(&pair[1]), &custom),
+            ]);
+        }
+        out += &format!("pub const ENCODER:[[u16;2];{}]={turns:?};", turns.len());
+    }
     #[cfg(feature = "via")]
     if env::var_os("CARGO_FEATURE_VIA").is_some() {
-        via::export(&board, &positions, &widths, &texts, &custom, rows, cols);
+        via::export(
+            &board,
+            &positions,
+            &widths,
+            &texts,
+            &custom,
+            (rows, cols),
+            encoder,
+        );
     }
-    out += "]};";
     let usb = &board["usb"];
     out += &format!(
         "pub const VID:u16={};pub const PID:u16={};pub const RELEASE:u16={};",
@@ -622,6 +645,9 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
     let Some(chips) = b["leds"]["chips"].as_hash() else {
         return String::new();
     };
+    if b["leds"]["driver"].as_str() == Some("aw20216s") {
+        return aw20216s(b, layout, cols);
+    }
     let fps = index(&b["leds"]["fps"]);
     assert!((1..=255).contains(&fps), "leds.fps must fit in 1..=255");
     let keys = layout["keys"].as_hash().unwrap();
@@ -693,4 +719,50 @@ fn lighting(b: &Yaml, layout: &Yaml, cols: usize) -> String {
     }
     out += "];";
     out
+}
+
+// AW20216S uses a common SW line with separate colour sinks. Keep its
+// channel addressing independent of the CTRL's IS31FL3733 wiring.
+fn aw20216s(board: &Yaml, layout: &Yaml, cols: usize) -> String {
+    let chips = board["leds"]["chips"].as_hash().unwrap();
+    let selects: Vec<_> = chips.values().map(string).collect();
+    let mut channels = std::collections::BTreeSet::new();
+    let mut count = 0;
+    let mut entries = String::new();
+    let keys = layout["keys"].as_hash().unwrap().values();
+    let strip = layout["underglow"].as_vec().into_iter().flatten();
+    for light in keys.chain(strip) {
+        let wire = &light["led"];
+        let key = light["m"]
+            .as_vec()
+            .map(|m| index(&m[0]) * cols + index(&m[1]));
+        if wire.is_null() && key.is_some() {
+            continue;
+        }
+        let chip = chips
+            .keys()
+            .position(|v| v == &wire[0])
+            .expect("unknown AW20216S");
+        let sw = index(&wire[1]);
+        let cs: Vec<_> = wire[2].as_vec().unwrap().iter().map(index).collect();
+        assert_eq!(cs.len(), 3);
+        for &sink in &cs {
+            assert!(
+                (1..=12).contains(&sw)
+                    && (1..=18).contains(&sink)
+                    && channels.insert((selects[chip], sw, sink)),
+                "invalid or reused AW20216S channel"
+            );
+        }
+        let pixel = [index(&light["pixel"][0]), index(&light["pixel"][1])];
+        assert!(pixel[0] <= 224 && pixel[1] <= 64);
+        count += 1;
+        entries += &format!(
+            "aw20216s::Led{{key:{key:?},pixel:{pixel:?},chip:{chip},channels:aw20216s::Channels::new({sw},{cs:?})}},"
+        );
+    }
+    format!(
+        "pub const CHIP_SELECT:[&str;{}]={selects:?};pub const LEDS:[aw20216s::Led;{count}]=[{entries}];",
+        selects.len()
+    )
 }

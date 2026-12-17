@@ -16,8 +16,8 @@ pub(super) fn export(
     widths: &[f32],
     texts: &[(&str, &str)],
     actions: &[&str],
-    rows: usize,
-    cols: usize,
+    (rows, cols): (usize, usize),
+    encoder: Option<usize>,
 ) {
     let mut layout = Vec::new();
     let mut next_y = 0.;
@@ -38,7 +38,11 @@ pub(super) fn export(
             if options != json!({}) {
                 items.push(options)
             }
-            items.push(json!(format!("{},{}", id / cols, id % cols)));
+            let mut label = format!("{},{}", id / cols, id % cols);
+            if encoder == Some(id) {
+                label.push_str("\n\n\n\n\n\n\n\n\ne0");
+            }
+            items.push(json!(label));
             next_x = x + widths[id];
         }
         next_y = row[0].0 + 1.;
