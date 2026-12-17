@@ -96,7 +96,10 @@ pub async fn identify(link: &mut impl Link) -> Result<Identity, Error> {
         } else {
             link.version().await?
         };
-        probe.receive(&bytes, true).map_err(|_| Error::Probe)?;
+        probe.receive(&bytes, true).map_err(|e| match e {
+            crate::samba::Error::Version(reply) => Error::Version(reply),
+            _ => Error::Probe,
+        })?;
     }
 }
 
