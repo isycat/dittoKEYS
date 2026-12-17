@@ -191,6 +191,10 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 3. **AK820 Pro**: HFD80CP100 (Sonix SN32F29x-class clone, SN32F290 stock fw) + WCH CH582F radio over UART (own firmware, never touched). **Bluetooth is its most important mode.** LCD with assets on external 16 MB SPI flash (two panel revisions); knob; battery. Sonix boot ROM 0C45:7140, separate from user flash; stock (PID 8009) enters it via a 64-byte vendor HID feature report on usage page 0xFF13, so no pins needed. C drivers via FFI first.
 4. **RP2040 / RP2350** boards, including the owner's own PCB. UF2 bootloader.
 
+The [rev1 ANSI definition](../../gmmk-pro-rev1/board.yaml) has 83 switches, including the unlit knob press. The [layout](../../gmmk-pro-rev1/hardware_layout.yaml) routes 82 key LEDs and 16 side LEDs through two AW20216S chips. Keep the two encoder directions independently assignable per layer. The base turns adjust volume and Fn selects the previous or next track. Neither a shared USB ID nor a matching matrix establishes that an image is safe for another revision.
+
+The [AK820 Pro radio interface](../../ak820-pro/README.md) runs on the keyboard side. Queue Bluetooth reports in order through reconnection, including each press and release of an Alt code. Preserve the radio firmware. For RP2350 boards requiring the [E10 workaround](https://github.com/raspberrypi/picotool/blob/master/elf2uf2/elf2uf2.cpp), specify a dedicated unpartitioned erase sector outside the application. Never derive that sector from an imported file.
+
 ## 8. Companion app
 
 ### Platform (DECIDED)
@@ -209,6 +213,7 @@ Beat the owner's QMK firmware on the same board. Measure scan time and input-to-
 ### Screens and interactions
 - Keep connection feedback inside the device header at its normal height. The connected and saved states acknowledge successful transfers. Present errors with a dismiss action and show choices for unsent edits in the same space. Never insert a status line above the workspace.
 - While updating, keep the page, header, navigation and file choices in place. Disable navigation and edits. Show the operation and progress in the update row. Use “Writing firmware” when writing. Keep verification and restart feedback in that row until a successful keyboard read or a new operation supersedes it.
+- Include elapsed time in the verified result. Measure the confirmed serial session from identification through final readback, including the recovery copy. Exclude the initial review, time spent in dialogs and the subsequent HID connection.
 - The desktop window opens without a console. Match the dittoCODE host frame with a plain keyboard icon, dittoKEYS title, menu, undo and redo with history, and window controls. Omit document tabs. The browser uses its own frame.
 - On wide screens the navigation rail starts directly below the desktop title bar and spans the device header and editor. Centre the 36 dp firmware button on the rail and device header with a 48 dp hit target. Keep the compact navigation row on narrow screens.
 - Place the firmware title and Advanced options above a centered Material 3 segmented list. Keep New firmware, Fallback and update mode visible. Align the file actions and show Flash firmware beside update mode. Use lavender for the primary action. New firmware and Fallback have independent picker histories and inline reset controls. Cancelling leaves the selected file intact. The included image defaults to native HID + VIA. A file selection overrides that image until reset. A failed import blocks use of that file. Show filenames before confirmation.

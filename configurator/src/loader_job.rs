@@ -117,6 +117,9 @@ fn activity(ui: Ui, label: &'static str, percent: Option<u8>) {
 }
 
 pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
+    // Measure the confirmed serial session from identity check to readback.
+    // Exclude the chooser, human review time and the later HID reconnect.
+    let started = wire.now_ms();
     let mut ram = if job.approved.is_some() && job.mode != Mode::Backup {
         Ram::confirmed(wire)
     } else {
@@ -207,6 +210,7 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
     result.map_err(|e| {
         format!("{e}. Restart the bootloader before retrying. Keep the saved recovery data.")
     })?;
+    let elapsed = link.now_ms().saturating_sub(started);
     ui.with_mut(|s| {
         s.files.loader.verified = Some(match job.mode {
             Mode::Install => Verified::Installed(job.image_protocol),
@@ -219,16 +223,23 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
     if link.exchange("X#", &mut []).await.is_err() {
         return Ok("Restart could not be confirmed. Check the USB connection.".into());
     }
-    Ok(if matches!(job.mode, Mode::Restore | Mode::Fallback) {
-        "Restart requested. Check the restored keyboard."
+    let next = if matches!(job.mode, Mode::Restore | Mode::Fallback) {
+        "Check the restored keyboard."
     } else if job.image_protocol.is_none() {
-        "Restart requested. Check the keyboard in its companion app."
+        "Check the keyboard in its companion app."
     } else if job.image_protocol == Some(Protocol::Via) {
-        "Restart requested. Check the keyboard in VIA."
+        "Check the keyboard in VIA."
     } else {
-        "Restart requested. Connect the keyboard above to read settings."
-    }
-    .into())
+        "Connect above to read settings."
+    };
+    Ok(verified_message(elapsed, next))
+}
+
+pub(super) fn verified_message(elapsed_ms: u64, next: &str) -> String {
+    format!(
+        "{:.1} s · Restart requested. {next}",
+        elapsed_ms as f64 / 1000.
+    )
 }
 
 fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
