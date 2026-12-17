@@ -822,9 +822,10 @@ mod tests {
             if stage == "success" {
                 editor.files.loader.verified =
                     Some(job::Verified::Installed(Some(Protocol::Native)));
-                editor.files.loader.status = Some(Ok(
-                    "Restart requested. Connect the keyboard above to read settings.".into(),
-                ));
+                editor.files.loader.status = Some(Ok(job::verified_message(
+                    3260,
+                    "Connect above to read settings.",
+                )));
                 return editor;
             }
             editor.files.loader.ports.push("COM7".into());
@@ -981,6 +982,15 @@ mod tests {
             )
             .unwrap();
             let tree = r.inspect_components();
+            if stage == "success" {
+                assert!(
+                    tree.matching_label(
+                        "3.3 s · Restart requested. Connect above to read settings."
+                    )
+                    .next()
+                    .is_some()
+                );
+            }
             for label in [
                 "New firmware",
                 "Fallback",
