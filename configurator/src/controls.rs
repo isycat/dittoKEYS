@@ -237,6 +237,14 @@ pub fn text_input(
         });
 }
 pub fn toggle(label: impl Into<String>, value: bool, set: impl Fn(bool) + Send + Sync + 'static) {
+    toggle_enabled(label, value, true, set);
+}
+pub fn toggle_enabled(
+    label: impl Into<String>,
+    value: bool,
+    enabled: bool,
+    set: impl Fn(bool) + Send + Sync + 'static,
+) {
     let label = label.into();
     let set = std::sync::Arc::new(set);
     row()
@@ -253,7 +261,7 @@ pub fn toggle(label: impl Into<String>, value: bool, set: impl Fn(bool) + Send +
                 .size(Dp(15.))
                 .color(color(INK));
             let set = set.clone();
-            switch(value).on_toggle(move |v| set(v));
+            switch(value).enabled(enabled).on_toggle(move |v| set(v));
         });
 }
 pub fn range(

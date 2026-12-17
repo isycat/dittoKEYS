@@ -188,7 +188,7 @@ mod desktop {
                 control(
                     Glyph::Menu,
                     "Main menu",
-                    true,
+                    !ui.with(|s| s.files.loader_running()),
                     controller.with(MenuController::is_open),
                     move || controller.with_mut(MenuController::toggle),
                 );
@@ -387,15 +387,11 @@ mod desktop {
                                 weighted("dittoKEYS", 11., CONTROL, 400);
                             });
                         spacer().modifier(caption(ui, size(8., HEIGHT)));
-                        if !running {
-                            main_menu(ui);
-                        }
+                        main_menu(ui);
                         spacer()
                             .modifier(caption(ui, Modifier::new().weight(1.).fill_max_height()));
-                        if !running {
-                            history(ui, true);
-                            history(ui, false);
-                        }
+                        history(ui, true);
+                        history(ui, false);
                         if !cfg!(target_os = "macos") {
                             spacer().modifier(caption(ui, size(8., HEIGHT)));
                             window_buttons(ui, running);

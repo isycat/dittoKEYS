@@ -340,11 +340,12 @@ pub(super) fn panel(ui: Ui, width: f64) {
             let m = m.lock().unwrap();
             (m.progress(), m.protected_unchanged(), m.recovery_is_v12())
         });
+        let locked = files.firmware_locked();
         let busy = progress.as_ref().is_some_and(|(p, _, _)| running(p.phase))
             && simulation.error.is_none();
         let epoch = simulation.epoch;
-        compost_ui::launch((epoch, busy), async move {
-            if !busy {
+        compost_ui::launch((epoch, busy, locked), async move {
+            if !busy || locked {
                 return;
             }
             loop {
@@ -363,16 +364,16 @@ pub(super) fn panel(ui: Ui, width: f64) {
                     column()
                         .modifier(Modifier::new().weight(1.))
                         .item_spacing(Dp(12.))
-                        .children(move || firmware_source(ui, busy));
+                        .children(move || firmware_source(ui, busy || locked));
                     column()
                         .modifier(Modifier::new().weight(1.))
                         .item_spacing(Dp(12.))
-                        .children(move || recovery_file(ui, busy));
+                        .children(move || recovery_file(ui, busy || locked));
                 });
         } else {
-            firmware_source(ui, busy);
+            firmware_source(ui, busy || locked);
             divider();
-            recovery_file(ui, busy);
+            recovery_file(ui, busy || locked);
         }
         divider();
         if let Some(error) = &simulation.error {
@@ -391,7 +392,7 @@ pub(super) fn panel(ui: Ui, width: f64) {
         });
         wrap(move || {
             if busy {
-                button("Interrupt simulation", false, true, move || {
+                button("Interrupt simulation", false, !locked, move || {
                     ui.with_mut(|s| {
                         if let Some(m) = &s.files.simulation.machine {
                             m.lock().unwrap().interrupt();
@@ -400,16 +401,21 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 });
             } else {
                 if can_recover {
-                    button("Simulate recovery", true, true, move || {
+                    button("Simulate recovery", true, !locked, move || {
                         ui.with_mut(|s| s.files.simulation.recover())
                     });
                 }
-                button("Simulate update", !can_recover, ready, move || {
-                    ui.with_mut(|s| {
-                        s.files.sync(&s.config, s.device.as_deref());
-                        s.files.start_simulation();
-                    })
-                });
+                button(
+                    "Simulate update",
+                    !can_recover,
+                    ready && !locked,
+                    move || {
+                        ui.with_mut(|s| {
+                            s.files.sync(&s.config, s.device.as_deref());
+                            s.files.start_simulation();
+                        })
+                    },
+                );
             }
         });
     });

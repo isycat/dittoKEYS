@@ -1,10 +1,13 @@
 //! Drop CTRL updater. Detection never opens a serial port.
 use super::*;
-use firmware_image::{Image, samba::Error as ProbeError};
+#[cfg(any(not(feature = "loader-test"), all(windows, test)))]
+use firmware_image::Image;
+#[cfg(any(not(feature = "loader-test"), test, target_family = "wasm"))]
+use firmware_image::samba::Error as ProbeError;
 #[cfg(target_family = "wasm")]
 #[path = "loader_web.rs"]
 mod web;
-#[cfg(windows)]
+#[cfg(all(windows, any(not(feature = "loader-test"), test)))]
 use firmware_image::samba::{Preview, Probe};
 #[cfg(windows)]
 use std::{
@@ -37,10 +40,14 @@ pub(super) struct Check {
     #[cfg(windows)]
     port_error: Option<String>,
     running: bool,
+    activity: &'static str,
+    percent: Option<u8>,
     generation: u64,
     status: Option<Result<String>>,
     #[cfg(feature = "loader-test")]
     approval: Option<job::Approval>,
+    #[cfg(all(feature = "loader-test", test))]
+    review_example: bool,
     #[cfg(feature = "loader-test")]
     verified: Option<job::Verified>,
     #[cfg(feature = "loader-test")]
@@ -48,6 +55,15 @@ pub(super) struct Check {
 }
 
 impl Check {
+    #[cfg(feature = "loader-test")]
+    pub(super) fn keyboard_read(&mut self) {
+        // A fresh HID session supersedes any previous serial session,
+        // including a pending approval or a disconnected loader.
+        if !self.running {
+            self.invalidate();
+        }
+    }
+
     pub(super) fn running(&self) -> bool {
         self.running
     }
@@ -55,6 +71,8 @@ impl Check {
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.status = None;
+        self.percent = None;
+        self.activity = "";
         #[cfg(feature = "loader-test")]
         {
             self.approval = None;
@@ -64,6 +82,7 @@ impl Check {
     }
 }
 
+#[cfg(any(not(feature = "loader-test"), test, target_family = "wasm"))]
 fn reason(e: ProbeError) -> String {
     match e {
         ProbeError::Mismatch(address) => {
@@ -72,12 +91,12 @@ fn reason(e: ProbeError) -> String {
         ProbeError::Chip => "Unexpected chip. Expected a SAMD51J18A.".into(),
         ProbeError::Version(reply) => format!("Unknown bootloader version {reply}"),
         ProbeError::Register(issue) => issue.to_string(),
-        ProbeError::Image | ProbeError::Recovery => "Invalid application or recovery file.".into(),
+        ProbeError::Image | ProbeError::Recovery => "Invalid firmware or fallback file.".into(),
         _ => "Invalid or incomplete bootloader reply.".into(),
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, any(not(feature = "loader-test"), test)))]
 fn compare(link: &mut (impl Read + Write), image: &Image, backup: &[u8]) -> Result<Preview> {
     let mut probe = Probe::new(image, backup).map_err(reason)?;
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -117,6 +136,7 @@ fn compare(link: &mut (impl Read + Write), image: &Image, backup: &[u8]) -> Resu
         .ok_or_else(|| "Bootloader check incomplete.".into())
 }
 
+#[cfg(not(feature = "loader-test"))]
 fn check(ui: Ui, name: String) {
     let request = ui.with_mut(|s| {
         let files = &mut s.files;
@@ -132,6 +152,7 @@ fn check(ui: Ui, name: String) {
         let bytes = files.flash_image().ok()?.to_vec();
         files.loader.invalidate();
         files.loader.running = true;
+        s.busy = true;
         Some((files.loader.generation, bytes, backup))
     });
     let Some((generation, bytes, backup)) = request else {
@@ -154,6 +175,7 @@ fn check(ui: Ui, name: String) {
         ui.with_mut(|s| {
             let state = &mut s.files.loader;
             state.running = false;
+            s.busy = false;
             if state.generation == generation {
                 state.status = Some(result);
             }
@@ -177,6 +199,10 @@ fn check(ui: Ui, name: String) {
 
 impl Check {
     pub(super) fn reviewing(&self) -> bool {
+        #[cfg(all(feature = "loader-test", test))]
+        if self.review_example {
+            return true;
+        }
         #[cfg(feature = "loader-test")]
         return self.approval.is_some();
         #[cfg(not(feature = "loader-test"))]
@@ -286,7 +312,11 @@ fn file(ui: Ui, kind: Kind) {
             }
             _ => "Choose the current firmware file".into(),
         };
-        (description, f.result[kind as usize].is_some(), !s.busy)
+        (
+            description,
+            f.result[kind as usize].is_some(),
+            !s.busy && !f.loader.running && !f.loader.reviewing(),
+        )
     });
     let label = if selected {
         "Change file"
@@ -329,7 +359,9 @@ fn file(ui: Ui, kind: Kind) {
                         });
                 }
                 action(label, name, false, enabled, move || {
-                    run_file_action(move || platform::open(ui, kind))
+                    if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
+                        run_file_action(move || platform::open(ui, kind))
+                    }
                 });
             });
     });
@@ -337,13 +369,36 @@ fn file(ui: Ui, kind: Kind) {
 
 fn reset_file(ui: Ui, kind: Kind) {
     ui.with_mut(|s| {
-        if s.busy || s.files.loader.running {
+        if s.busy || s.files.loader.running || s.files.loader.reviewing() {
             return;
         }
         s.files.result[kind as usize] = None;
         s.files.simulation.clear(kind);
         s.files.loader.invalidate();
     });
+}
+
+fn progress(percent: Option<u8>) {
+    use compost_components::md3::progress::linear_progress_indicator;
+    column()
+        .modifier(Modifier::new().width(Dp(152.)))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .item_spacing(Dp(6.))
+        .children(move || {
+            if let Some(value) = percent {
+                weighted(format!("{value}%"), 14., ACCENT, 600);
+                linear_progress_indicator()
+                    .accessibility_label("Firmware progress")
+                    .modifier(size(152., 4.))
+                    .progress(f32::from(value) / 100.);
+            } else if editor::motion_enabled() {
+                linear_progress_indicator()
+                    .accessibility_label("Firmware progress")
+                    .modifier(size(152., 4.));
+            } else {
+                weighted("Please wait", 14., MUTED, 500);
+            }
+        });
 }
 
 pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
@@ -355,24 +410,11 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
         let recovery_ok = cfg!(feature = "loader-test") || backup;
         (
             f.loader.clone(),
-            recovery_ok && f.flash_image().is_ok(),
-            !s.busy && !s.connected,
+            !f.loader.running && recovery_ok && f.flash_image().is_ok(),
+            !s.busy && !s.connected && !f.loader.running && !f.loader.reviewing(),
             backup,
         )
     });
-    if state.running {
-        let progress = state
-            .status
-            .and_then(|s| s.ok())
-            .unwrap_or_else(|| "Checking keyboard…".into());
-        card(width, PANEL, move || note(progress.clone(), INK));
-        return;
-    }
-    #[cfg(feature = "loader-test")]
-    if state.reviewing() {
-        card(width, PANEL, move || job::controls(ui, &state));
-        return;
-    }
     #[cfg(windows)]
     let ports = state.ports.clone();
     #[cfg(target_family = "wasm")]
@@ -380,7 +422,70 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
     let detected = !ports.is_empty();
     let single = ports.len() == 1;
     let port = ports.first().cloned().unwrap_or_default();
-    let (status, hint) = if !detected {
+    let running = state.running;
+    let percent = state.percent;
+    let connected = ui.with(|s| s.connected);
+    // Discovery keeps polling. A dismissal applies to this error only and
+    // must not change the watcher's knowledge of the current interfaces.
+    let dismissed = remember(|| None::<String>);
+    #[cfg(windows)]
+    let port_error = state.port_error.as_deref();
+    #[cfg(not(windows))]
+    let port_error: Option<&str> = None;
+    if dismissed.with(|e| e.is_some() && e.as_deref() != port_error) {
+        dismissed.set(None);
+    }
+    let discovery = port_error.filter(|_| dismissed.with(Option::is_none));
+    let result = state
+        .status
+        .as_ref()
+        .filter(|_| !running && !state.reviewing());
+    #[cfg(feature = "loader-test")]
+    let result_title = state
+        .verified
+        .filter(|_| !running)
+        .map(|result| match result {
+            job::Verified::Installed(Some(Protocol::Via)) => "VIA firmware verified",
+            job::Verified::Installed(_) => "Firmware verified",
+            job::Verified::Restored => "Recovery verified",
+        });
+    #[cfg(not(feature = "loader-test"))]
+    let result_title: Option<&'static str> = None;
+    let verified = result_title.is_some();
+    let (status, hint) = if running {
+        (
+            if state.activity.is_empty() {
+                "Checking keyboard"
+            } else {
+                state.activity
+            },
+            "Keep this window open and the keyboard plugged in.",
+        )
+    } else if state.reviewing() {
+        ("Drop CTRL detected", "No changes have been made yet.")
+    } else if let Some(title) = result_title {
+        (title, "Check the keyboard after it restarts.")
+    } else if let Some(Err(_)) = result {
+        ("Firmware operation stopped", "")
+    } else if let Some(Ok(_)) = result {
+        (
+            if !cfg!(feature = "loader-test") {
+                "Firmware checked"
+            } else if cfg!(windows) {
+                "Backup saved"
+            } else {
+                "Backup download requested"
+            },
+            "",
+        )
+    } else if let Some(error) = discovery {
+        ("Couldn’t detect update mode", error)
+    } else if connected {
+        (
+            "Keyboard connected",
+            "Press Fn+Esc or hold Fn+B for half a second to enter update mode.",
+        )
+    } else if !detected {
         (
             "Waiting for update mode",
             "Press Fn+Esc or hold Fn+B for half a second and release.",
@@ -405,6 +510,16 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
     } else {
         "Check keyboard"
     };
+    let detail = match result {
+        Some(Ok(s) | Err(s)) => s.clone(),
+        None => hint.into(),
+    };
+    let discovery_error =
+        !running && !state.reviewing() && !verified && result.is_none() && discovery.is_some();
+    let error = matches!(result, Some(Err(_))) || discovery_error;
+    let dismissible = error || (!verified && result.is_some());
+    let generation = state.generation;
+    let reviewing = state.reviewing();
     column()
         .modifier(Modifier::new().fill_max_width())
         .item_spacing(ListItemDefaults::SEGMENTED_GAP)
@@ -414,32 +529,70 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
             let port = port.clone();
             item(
                 ListItemPosition::Last,
-                round::USB_SVG,
+                if error {
+                    round::ERROR_OUTLINE_SVG
+                } else if verified {
+                    round::CHECK_CIRCLE_SVG
+                } else {
+                    round::USB_SVG
+                },
                 status,
-                hint.into(),
+                detail.clone(),
                 move || {
-                    let name = port.clone();
-                    action(label, label, true, single && idle && ready, move || {
-                        #[cfg(feature = "loader-test")]
-                        job::review(ui, name.clone(), false);
-                        #[cfg(not(feature = "loader-test"))]
-                        check(ui, name.clone());
-                    });
+                    if running {
+                        progress(percent);
+                        return;
+                    }
+                    if reviewing {
+                        return;
+                    }
+                    let port = port.clone();
+                    row()
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .item_spacing(Dp(4.))
+                        .children(move || {
+                            if dismissible {
+                                icon_button(
+                                    round::CLOSE_SVG,
+                                    "Dismiss firmware message",
+                                    true,
+                                    move || {
+                                        if discovery_error {
+                                            #[cfg(windows)]
+                                            dismissed.set(
+                                                ui.with(|s| s.files.loader.port_error.clone()),
+                                            );
+                                        } else {
+                                            ui.with_mut(|s| {
+                                                let current = &mut s.files.loader;
+                                                if current.generation == generation
+                                                    && !current.running
+                                                {
+                                                    current.status = None;
+                                                }
+                                            });
+                                        }
+                                    },
+                                );
+                            }
+                            if verified && !detected {
+                                return;
+                            }
+                            let name = port.clone();
+                            action(label, label, true, single && idle && ready, move || {
+                                #[cfg(feature = "loader-test")]
+                                job::review(ui, name.clone(), false);
+                                #[cfg(not(feature = "loader-test"))]
+                                check(ui, name.clone());
+                            });
+                        });
                 },
             );
         });
-    #[cfg(windows)]
-    if let Some(error) = state.port_error.as_ref() {
-        note(error, INK);
-    }
-    match state.status.as_ref() {
-        Some(Ok(s)) => note(s, INK),
-        Some(Err(e)) => note(e, INK),
-        None => {}
-    }
     #[cfg(feature = "loader-test")]
-    if state.verified.is_some() && idle {
-        job::controls(ui, &state);
+    if state.reviewing() && !running {
+        let review = state.clone();
+        card(width, PANEL, move || job::controls(ui, &review));
     }
     if ports.len() > 1 {
         for port in &ports {
@@ -583,18 +736,268 @@ mod tests {
     }
 
     #[cfg(feature = "loader-test")]
+    #[test]
+    fn reconnect_clears_verified_result_only_after_keyboard_read() {
+        let mut editor = Editor::default();
+        editor.navigate(Page::Update);
+        editor.files.loader.verified = Some(job::Verified::Installed(Some(Protocol::Native)));
+        editor.files.loader.status = Some(Ok("Firmware verified. Restart requested.".into()));
+        crate::finish_transfer(&mut editor, Err("Disconnected".into()), false, false);
+        assert!(editor.files.loader.verified.is_some());
+        assert!(editor.files.loader.status.is_some());
+        let device = Device::parse(&std::array::from_fn(|i| {
+            isycat::descriptor(i as u8).unwrap().to_string()
+        }))
+        .unwrap();
+        let read = crate::connection::Read {
+            snapshot: (Config::default(), 0, 0),
+            device: Arc::new(device),
+            link: None,
+        };
+        crate::finish_transfer(&mut editor, Ok(read), false, false);
+        assert!(editor.page == Page::Update);
+        assert!(editor.connected && editor.status.is_empty());
+        assert!(editor.files.loader.verified.is_none());
+        assert!(editor.files.loader.status.is_none());
+    }
+
+    #[cfg(feature = "loader-test")]
     #[compost]
     fn active_update() {
-        let ui = remember(|| {
+        update_fixture("progress")
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[compost]
+    fn pending_review() {
+        update_fixture("review")
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[compost]
+    fn completed_update() {
+        update_fixture("success")
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[compost]
+    fn failed_update() {
+        update_fixture("error")
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[compost]
+    fn failed_discovery() {
+        update_fixture("discovery")
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[compost]
+    fn connected_keyboard() {
+        update_fixture("connected")
+    }
+
+    #[cfg(feature = "loader-test")]
+    fn update_fixture(stage: &'static str) {
+        let ui = remember(move || {
             let mut editor = Editor::default();
+            editor.navigate(Page::Update);
+            match stage {
+                "error" => {
+                    editor.files.loader.status =
+                        Some(Err("Keyboard disconnected during verification.".into()));
+                    return editor;
+                }
+                "discovery" => {
+                    editor.files.loader.port_error =
+                        Some("The USB device list is unavailable.".into());
+                    return editor;
+                }
+                "connected" => {
+                    editor.connected = true;
+                    return editor;
+                }
+                _ => {}
+            }
+            if stage == "success" {
+                editor.files.loader.verified =
+                    Some(job::Verified::Installed(Some(Protocol::Native)));
+                editor.files.loader.status = Some(Ok(
+                    "Restart requested. Connect the keyboard above to read settings.".into(),
+                ));
+                return editor;
+            }
+            editor.files.loader.ports.push("COM7".into());
+            if stage == "review" {
+                editor.files.loader.review_example = true;
+                return editor;
+            }
             editor.files.loader.running = true;
-            editor.files.loader.status = Some(Ok("Verifying application".into()));
+            editor.files.loader.activity = "Verifying firmware";
+            editor.files.loader.percent = Some(74);
             editor.busy = true;
+            editor.navigate(Page::Keymap);
+            assert!(editor.page == Page::Update);
             editor
         });
         material_theme()
             .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
-            .child(move || crate::workspace(ui, 720.));
+            .child(move || {
+                surface()
+                    .style(fill(BG))
+                    .modifier(Modifier::new().fill_max_size())
+                    .child(move || {
+                        column().children(move || {
+                            crate::host::bar(ui);
+                            crate::workspace(ui, 1120.);
+                        });
+                    });
+            });
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[test]
+    #[ignore = "Requires a graphics adapter"]
+    fn inline_messages_can_be_dismissed_without_moving_file_rows() {
+        use compost_ui::{
+            MOUSE_POINTER_ID, PressKeyEventType, PxPosition,
+            headless::{HeadlessConfig, write_png_file},
+        };
+        for (entry, stage, marker) in [
+            (
+                EntryPoint::new(failed_update),
+                "error",
+                "Keyboard disconnected during verification.",
+            ),
+            (
+                EntryPoint::new(failed_discovery),
+                "discovery",
+                "The USB device list is unavailable.",
+            ),
+            (
+                EntryPoint::new(connected_keyboard),
+                "connected",
+                "Keyboard connected",
+            ),
+        ] {
+            let mut r = entry
+                .package(ComponentsPackage)
+                .into_headless(HeadlessConfig {
+                    width: 1120,
+                    height: 720,
+                    scale_factor: 1.,
+                    ..Default::default()
+                })
+                .unwrap();
+            r.render_frames(6);
+            write_png_file(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../target/firmware-screen-{stage}.png")),
+                1120,
+                720,
+                &r.read_pixels().unwrap(),
+            )
+            .unwrap();
+            let tree = r.inspect_components();
+            assert!(
+                tree.matching_label("Waiting for update mode")
+                    .next()
+                    .is_none()
+            );
+            let text = tree
+                .matching_label(marker)
+                .find_map(|n| n.bounds())
+                .unwrap();
+            let row = tree
+                .matching_label("Fallback")
+                .find_map(|n| n.bounds())
+                .unwrap();
+            assert!(text.y > row.y && text.y + text.height <= 435.);
+            if stage == "connected" {
+                continue;
+            }
+            let b = tree
+                .matching_label("Dismiss firmware message")
+                .find_map(|n| n.bounds())
+                .unwrap();
+            let point = PxPosition::from_f32_xy(b.x + b.width / 2., b.y + b.height / 2.);
+            r.pointer_move(MOUSE_POINTER_ID, point);
+            r.pointer_press(MOUSE_POINTER_ID, point, PressKeyEventType::Left);
+            r.step_frame();
+            r.pointer_release(MOUSE_POINTER_ID, point, PressKeyEventType::Left);
+            r.render_frames(4);
+            let after = r.inspect_components();
+            assert!(after.matching_label(marker).next().is_none());
+            assert!(
+                after
+                    .matching_label("Waiting for update mode")
+                    .next()
+                    .is_some()
+            );
+            assert_eq!(
+                after
+                    .matching_label("Fallback")
+                    .find_map(|n| n.bounds())
+                    .unwrap()
+                    .y,
+                row.y
+            );
+        }
+    }
+
+    #[cfg(feature = "loader-test")]
+    #[test]
+    #[ignore = "Requires a graphics adapter"]
+    fn update_review_and_result_keep_files_visible() {
+        use compost_ui::headless::{HeadlessConfig, write_png_file};
+        for (entry, stage, marker) in [
+            (
+                EntryPoint::new(pending_review),
+                "review",
+                "Flash and restart",
+            ),
+            (
+                EntryPoint::new(completed_update),
+                "success",
+                "Firmware verified",
+            ),
+        ] {
+            let mut r = entry
+                .package(ComponentsPackage)
+                .into_headless(HeadlessConfig {
+                    width: 1120,
+                    height: 720,
+                    scale_factor: 1.,
+                    ..Default::default()
+                })
+                .unwrap();
+            r.render_frames(6);
+            write_png_file(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../target/firmware-screen-{stage}.png")),
+                1120,
+                720,
+                &r.read_pixels().unwrap(),
+            )
+            .unwrap();
+            let tree = r.inspect_components();
+            for label in [
+                "New firmware",
+                "Fallback",
+                "Device settings",
+                "Connect keyboard",
+                marker,
+            ] {
+                let b = tree
+                    .matching_label(label)
+                    .find_map(|n| n.bounds())
+                    .unwrap_or_else(|| panic!("Missing {label}"));
+                assert!(b.y >= 0. && b.y + b.height <= 720., "{label} offscreen");
+            }
+            for label in ["Waiting for update mode", "Reconnect keyboard"] {
+                assert!(tree.matching_label(label).next().is_none(), "{label}");
+            }
+        }
     }
 
     #[cfg(feature = "loader-test")]
@@ -604,24 +1007,55 @@ mod tests {
         let mut renderer = EntryPoint::new(active_update)
             .package(ComponentsPackage)
             .into_headless(compost_ui::headless::HeadlessConfig {
-                width: 1080,
-                height: 600,
+                width: 1680,
+                height: 900,
                 scale_factor: 1.5,
                 ..Default::default()
             })
             .unwrap();
-        renderer.render_frames(3);
+        renderer.render_frames(6);
+        compost_ui::headless::write_png_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/firmware-screen-progress.png"),
+            1680,
+            900,
+            &renderer.read_pixels().unwrap(),
+        )
+        .unwrap();
         let tree = renderer.inspect_components();
         let progress = tree
-            .matching_label("Verifying application")
+            .matching_label("Verifying firmware")
             .find_map(|n| n.bounds())
             .unwrap();
-        assert!(progress.y >= 0. && progress.y + progress.height <= 600.);
+        assert!(progress.y >= 0. && progress.y + progress.height <= 900.);
+        for label in ["New firmware", "Fallback", "Update firmware", "74%"] {
+            assert!(tree.matching_label(label).next().is_some(), "{label}");
+        }
         for label in [
-            "Find bootloader",
+            "Device settings",
+            "Firmware tools",
+            "Keymap",
+            "Lighting",
+            "Advanced options",
+            "Choose new firmware .bin",
+            "Choose fallback .bin",
+            "Connect keyboard",
+            "Main menu",
+            "Undo",
+            "Redo",
+            "Close",
+        ] {
+            assert!(
+                tree.matching_label(label)
+                    .filter_map(|n| n.semantics())
+                    .any(|s| s.disabled),
+                "{label} must remain visible and disabled"
+            );
+        }
+        for label in [
+            "Flash firmware",
             "Save firmware .bin",
             "Offline update simulation",
-            "Keymap",
         ] {
             assert!(tree.matching_label(label).next().is_none(), "{label}");
         }

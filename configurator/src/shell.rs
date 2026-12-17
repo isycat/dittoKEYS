@@ -8,7 +8,7 @@ const HEADER_INSET: f64 = if cfg!(target_family = "wasm") {
 } else {
     8.
 };
-fn locks(ui: Ui) {
+fn locks(ui: Ui, enabled: bool) {
     let e = ui.get();
     row()
         .item_spacing(Dp(4.))
@@ -34,10 +34,11 @@ fn locks(ui: Ui) {
                     .shape(rounded(18.))
                     .modifier(Modifier::new().height(Dp(36.)))
                     .accessibility_label(format!("{label} {}", if on { "on" } else { "off" }))
+                    .enabled(enabled)
                     .content_alignment(Alignment::Center)
                     .on_click(move || {
                         ui.with_mut(|s| {
-                            if !s.connected && !s.busy {
+                            if !s.connected && !s.busy && !s.files.loader_running() {
                                 s.locks ^= 1 << index;
                             }
                         })
@@ -55,7 +56,7 @@ fn locks(ui: Ui) {
             }
         });
 }
-fn device(ui: Ui, small: bool) {
+fn device_details(ui: Ui, small: bool, enabled: bool) {
     let e = ui.get();
     let name = e
         .device
@@ -82,6 +83,7 @@ fn device(ui: Ui, small: bool) {
                                 .style(fill(ACCENT_BG))
                                 .content_alignment(Alignment::Center)
                                 .accessibility_label("Device settings")
+                                .enabled(enabled)
                                 .on_click(move || ui.with_mut(|s| s.navigate(Page::Device)))
                                 .child(|| symbol(round::KEYBOARD_ALT_SVG, ON_SECONDARY, 22.));
                             let name = name.clone();
@@ -108,14 +110,139 @@ fn device(ui: Ui, small: bool) {
                                     .style(fill(0x363545))
                                     .modifier(size(1., 28.))
                                     .child(|| {});
-                                locks(ui);
+                                locks(ui, enabled);
                             }
                         });
                     if small {
-                        locks(ui);
+                        locks(ui, enabled);
                     }
                 });
         });
+}
+fn dismiss(ui: Ui) {
+    ui.with_mut(|s| {
+        s.request_read = false;
+        s.status.clear();
+    });
+}
+
+fn read_choice(ui: Ui, small: bool) {
+    let prompt = move || {
+        row()
+            .item_spacing(Dp(8.))
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(|| {
+                symbol(round::KEYBOARD_SVG, ACCENT, 20.);
+                weighted("Unsent edits", 14., INK, 600);
+            });
+    };
+    let actions = move || {
+        row()
+            .item_spacing(Dp(6.))
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(move || {
+                for (keep, label, name, w) in [
+                    (
+                        true,
+                        if small {
+                            "Keep edits"
+                        } else {
+                            "Keep local edits"
+                        },
+                        "Keep local edits",
+                        if small { 92. } else { 124. },
+                    ),
+                    (
+                        false,
+                        "Use keyboard",
+                        "Replace with keyboard settings",
+                        110.,
+                    ),
+                ] {
+                    surface()
+                        .modifier(size(w, 36.))
+                        .shape(rounded(18.))
+                        .style(fill(if keep { ACCENT } else { SECONDARY }))
+                        .content_alignment(Alignment::Center)
+                        .accessibility_label(name)
+                        .on_click(move || transfer(ui, false, keep))
+                        .child(move || weighted(label, 13., if keep { DARK } else { INK }, 600));
+                }
+                icon_button(round::CLOSE_SVG, "Cancel", true, move || dismiss(ui));
+            });
+    };
+    if small {
+        column()
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(move || {
+                prompt();
+                actions();
+            });
+    } else {
+        row()
+            .item_spacing(Dp(20.))
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(move || {
+                prompt();
+                actions();
+            });
+    }
+}
+
+fn device(ui: Ui, small: bool) {
+    let e = ui.get();
+    let running = e.files.loader_running();
+    let feedback = !running && (!e.status.is_empty() || e.request_read);
+    // Measure the normal capsule even during feedback. Its locked controls
+    // are replaced in place, without changing header wrapping or key bounds.
+    boxed().children(move || {
+        device_details(ui, small, !running && !feedback);
+        if !feedback {
+            return;
+        }
+        let busy = e.busy;
+        let choosing = e.request_read && !busy;
+        let message = e.status.clone();
+        surface()
+            .modifier(Modifier::new().match_parent_size())
+            .shape(rounded(24.))
+            .style(fill(if busy || choosing { HIGH } else { 0x412835 }))
+            .content_alignment(Alignment::Center)
+            .child(move || {
+                if choosing {
+                    read_choice(ui, small);
+                    return;
+                }
+                let message = message.clone();
+                let scroll = remember(ScrollableController::new);
+                row()
+                    .modifier(
+                        Modifier::new()
+                            .fill_max_size()
+                            .padding_symmetric(Dp(10.), Dp(2.)),
+                    )
+                    .item_spacing(Dp(10.))
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .children(move || {
+                        symbol(
+                            if busy {
+                                round::KEYBOARD_SVG
+                            } else {
+                                round::ERROR_OUTLINE_SVG
+                            },
+                            if busy { ACCENT } else { 0xffb4ab },
+                            22.,
+                        );
+                        let message = message.clone();
+                        boxed()
+                            .modifier(Modifier::new().weight(1.).vertical_scroll(scroll))
+                            .children(move || note(message.clone(), INK));
+                        if !busy {
+                            icon_button(round::CLOSE_SVG, "Dismiss", true, move || dismiss(ui));
+                        }
+                    });
+            });
+    });
 }
 fn update(ui: Ui, wide: bool) {
     surface()
@@ -131,6 +258,7 @@ fn update(ui: Ui, wide: bool) {
             fill(ACCENT)
         })
         .accessibility_label("Firmware tools")
+        .enabled(!ui.with(|s| s.files.loader_running()))
         .content_alignment(Alignment::Center)
         .on_click(move || ui.with_mut(|s| s.navigate(Page::Update)))
         .child(move || {
@@ -155,9 +283,10 @@ fn update(ui: Ui, wide: bool) {
 pub(super) fn header(ui: Ui, width: f64, wide: bool) {
     let e = ui.get();
     let margin = (width * 0.015).max(16.);
-    let ready = !e.busy && !e.request_read;
+    let running = e.files.loader_running();
+    let ready = !e.busy && !e.request_read && !running;
     let layout = e.page == Page::Layout;
-    let (label, ink) = if e.busy {
+    let (label, ink) = if e.busy && !running {
         ("Working…", TEAL)
     } else if e.connected && e.telemetry.save_failed {
         ("Save failed", WARN)
@@ -215,7 +344,7 @@ pub(super) fn header(ui: Ui, width: f64, wide: bool) {
                 .children(move || {
                     surface()
                         .style(fill(BG))
-                        .modifier(Modifier::new().height(Dp(44.)))
+                        .modifier(size(148., 44.))
                         .shape(rounded(22.))
                         .enabled(ready)
                         .content_alignment(Alignment::Center)
@@ -250,7 +379,7 @@ pub(super) fn header(ui: Ui, width: f64, wide: bool) {
                                 round::REDO_SVG
                             },
                             if undo { "Undo" } else { "Redo" },
-                            ui.with(|s| s.has(undo) && !s.busy),
+                            ui.with(|s| s.has(undo) && !s.busy && !s.files.loader_running()),
                             move || ui.with_mut(|s| s.history(undo)),
                         );
                     }
@@ -261,6 +390,7 @@ pub(super) fn header(ui: Ui, width: f64, wide: bool) {
         });
 }
 pub(super) fn nav(ui: Ui, wide: bool) {
+    let enabled = !ui.with(|s| s.files.loader_running());
     const ITEM_HEIGHT: f64 = 54.;
     const IDE_INSET: f64 = 8.;
     let active = ui.with(|s| s.page);
@@ -295,6 +425,7 @@ pub(super) fn nav(ui: Ui, wide: bool) {
                 .shape(rounded(22.))
                 .style(SurfaceStyle::default())
                 .accessibility_label(name)
+                .enabled(enabled)
                 .content_alignment(Alignment::Center)
                 .on_click(move || ui.with_mut(|s| s.navigate(page)))
                 .child(move || {

@@ -106,8 +106,14 @@ impl Link for Serial {
     }
 }
 
-fn status(ui: Ui, message: String) {
-    ui.with_mut(|s| s.files.loader.status = Some(Ok(message)));
+fn activity(ui: Ui, label: &'static str, percent: Option<u8>) {
+    // An update spans hundreds of pages. Recompose only on visible changes.
+    if ui.with(|s| (s.files.loader.activity, s.files.loader.percent) != (label, percent)) {
+        ui.with_mut(|s| {
+            s.files.loader.activity = label;
+            s.files.loader.percent = percent;
+        });
+    }
 }
 
 pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
@@ -126,7 +132,7 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
         return Err("Bootloader changed. Check the target again.".into());
     }
     let ui = job.ui;
-    status(ui, "Checking application and protected flash…".into());
+    activity(ui, "Checking firmware", None);
     let mut prepared = None;
     let record: Arc<[u8]> = match job.mode {
         Mode::Backup => {
@@ -172,14 +178,15 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
     }
     let mut progress = |p: Progress| {
         let phase = match p.phase {
-            Phase::Erase => "Erasing application",
-            Phase::Program => "Programming application",
-            Phase::Verify => "Verifying application",
-            Phase::Activate => "Writing reset vectors",
-            Phase::Complete => "Flash verified",
+            Phase::Erase => "Erasing old firmware",
+            Phase::Program => "Writing firmware",
+            Phase::Verify => "Verifying firmware",
+            Phase::Activate => "Finishing update",
+            Phase::Complete => "Firmware verified",
             _ => "Stopped",
         };
-        status(ui, format!("{phase} · {}/{}", p.done, p.total));
+        let percent = (100 * p.done / p.total.max(1)).min(100) as u8;
+        activity(ui, phase, Some(percent));
     };
     let current = || {
         ui.with(|s| s.files.loader.generation == job.generation && s.files.protocol == job.protocol)
@@ -188,10 +195,7 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
         return Err("Selection changed. Check again.".into());
     }
     let result = if let Some(plan) = prepared {
-        status(
-            ui,
-            "Saving recovery data and checking the saved copy…".into(),
-        );
+        activity(ui, "Saving and checking backup", None);
         let persisted = backup::save_next(id.uid, &record).await?;
         if !current() {
             return Err("Selection changed. Check again.".into());
@@ -213,16 +217,16 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
     // Massdrop mdloader CMD_LOAD_APP. A successful send only requests a
     // restart. Report a successful reconnect only after an actual handshake.
     if link.exchange("X#", &mut []).await.is_err() {
-        return Ok("Flash verified. Restart could not be confirmed. Check USB enumeration.".into());
+        return Ok("Restart could not be confirmed. Check the USB connection.".into());
     }
     Ok(if matches!(job.mode, Mode::Restore | Mode::Fallback) {
-        "Recovery verified. Restart requested. Check the restored keyboard."
+        "Restart requested. Check the restored keyboard."
     } else if job.image_protocol.is_none() {
-        "Flash verified. Restart requested. Check the keyboard in its companion app."
+        "Restart requested. Check the keyboard in its companion app."
     } else if job.image_protocol == Some(Protocol::Via) {
-        "Flash verified. Restart requested. Check the keyboard in VIA."
+        "Restart requested. Check the keyboard in VIA."
     } else {
-        "Flash verified. Restart requested. Select Connect keyboard to read back settings."
+        "Restart requested. Connect the keyboard above to read settings."
     }
     .into())
 }
@@ -251,7 +255,7 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
         f.loader.invalidate();
         f.loader.running = true;
         s.busy = true;
-        f.loader.status = Some(Ok("Connecting to the selected bootloader…".into()));
+        f.loader.activity = "Connecting to keyboard";
         Some(Job {
             ui,
             mode,
@@ -279,9 +283,7 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
             loader.running = false;
             loader.status = Some(result.map_err(|e| {
                 if loader.verified.is_some() {
-                    format!(
-                        "Flash verified. Check USB enumeration after the serial session ended. {e}"
-                    )
+                    format!("Check the USB connection after the serial session ended. {e}")
                 } else {
                     e
                 }
@@ -323,16 +325,23 @@ pub(super) fn controls(ui: Ui, state: &Check) {
         note("Waiting for the keyboard session to end.", MUTED);
         return;
     }
-    if matches!(state.verified, Some(Verified::Installed(Some(p))) if p != Protocol::Via) {
-        button("Reconnect keyboard", true, true, move || {
-            crate::transfer(ui, false, false)
-        });
+    #[cfg(test)]
+    if state.review_example {
+        review_details(
+            ui,
+            "Install bundled Native HID + VIA with stock defaults".into(),
+            0x12345678,
+            false,
+            false,
+            || panic!("fixture only"),
+        );
+        return;
     }
     if let Some(a) = &state.approval {
         let mode = a.mode;
         let name = a.port.clone();
         let label = if mode == Mode::Restore {
-            "Restore saved application".into()
+            "Restore the last backup for this keyboard".into()
         } else if mode == Mode::Fallback {
             format!(
                 "Install fallback · {}",
@@ -355,44 +364,60 @@ pub(super) fn controls(ui: Ui, state: &Check) {
                 )
             })
         };
-        weighted("Review update", 18., INK, 500);
-        note(label, INK);
-        note(
-            format!(
-                "Drop CTRL · device ending {:08X}",
-                u32::from_be_bytes(a.id.uid[12..].try_into().unwrap())
-            ),
-            MUTED,
+        review_details(
+            ui,
+            label,
+            u32::from_be_bytes(a.id.uid[12..].try_into().unwrap()),
+            a.id.hardware_boot_protected(),
+            mode == Mode::Restore,
+            move || start(ui, mode, name.clone(), true),
         );
-        if mode != Mode::Restore {
-            note(
-                "The current firmware will be backed up before flashing.",
-                MUTED,
-            );
-        }
-        #[cfg(target_family = "wasm")]
+    }
+}
+
+fn review_details(
+    ui: Ui,
+    label: String,
+    suffix: u32,
+    protected: bool,
+    restoring: bool,
+    confirm: impl Fn() + Send + Sync + 'static,
+) {
+    weighted(
+        format!("Review update · Drop CTRL · {suffix:08X}"),
+        18.,
+        INK,
+        500,
+    );
+    note(
+        if restoring {
+            label
+        } else {
+            format!("{label}. The current firmware will be backed up first.")
+        },
+        INK,
+    );
+    #[cfg(target_family = "wasm")]
+    note(
+        "Select the same keyboard again. Recovery needs this site and browser profile.",
+        MUTED,
+    );
+    if !protected {
         note(
-            "Select the same keyboard again. Recovery needs this site and browser profile.",
-            MUTED,
-        );
-        if !a.id.hardware_boot_protected() {
-            note(
-                "This keyboard has no hardware bootloader protection. dittoKEYS limits writes to the application area.",
-                INK,
-            );
-        }
-        note(
-            "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
+            "The bootloader has no hardware write protection. dittoKEYS writes only to the firmware area.",
             INK,
         );
-        wrap(move || {
-            let name = name.clone();
-            button("Cancel", false, true, move || {
-                ui.with_mut(|s| s.files.loader.invalidate())
-            });
-            button("Flash and restart", true, true, move || {
-                start(ui, mode, name.clone(), true)
-            });
-        });
     }
+    note(
+        "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
+        INK,
+    );
+    let confirm = Arc::new(confirm);
+    wrap(move || {
+        let confirm = confirm.clone();
+        button("Cancel", false, true, move || {
+            ui.with_mut(|s| s.files.loader.invalidate())
+        });
+        button("Flash and restart", true, true, move || confirm());
+    });
 }

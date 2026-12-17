@@ -87,9 +87,21 @@ impl Files {
             .map(str::to_owned)
     }
     pub(crate) fn loader_running(&self) -> bool {
-        #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
+        #[cfg(any(windows, target_family = "wasm"))]
         return self.loader.running();
-        #[cfg(not(all(feature = "loader-test", any(windows, target_family = "wasm"))))]
+        #[cfg(not(any(windows, target_family = "wasm")))]
+        false
+    }
+
+    pub(crate) fn keyboard_read(&mut self) {
+        #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
+        self.loader.keyboard_read();
+    }
+
+    fn firmware_locked(&self) -> bool {
+        #[cfg(any(windows, target_family = "wasm"))]
+        return self.loader.running() || self.loader.reviewing();
+        #[cfg(not(any(windows, target_family = "wasm")))]
         false
     }
 
@@ -164,18 +176,27 @@ impl Files {
     }
 }
 fn sync_bundle(ui: Ui) {
-    if ui.with(|s| s.files.needs_sync(&s.config, s.device.as_deref())) {
+    if ui.with(|s| !s.files.firmware_locked() && s.files.needs_sync(&s.config, s.device.as_deref()))
+    {
         ui.with_mut(|s| s.files.sync(&s.config, s.device.as_deref()));
     }
 }
 fn defaults_switch(ui: Ui) {
     let enabled = ui.with(|s| s.files.defaults.is_some());
-    toggle("Use editor settings on first boot", enabled, move |value| {
-        ui.with_mut(|s| {
-            s.files
-                .prepare(value.then_some(&s.config), s.device.as_deref())
-        })
-    });
+    toggle_enabled(
+        "Use editor settings on first boot",
+        enabled,
+        !ui.with(|s| s.files.firmware_locked()),
+        move |value| {
+            ui.with_mut(|s| {
+                if s.files.firmware_locked() {
+                    return;
+                }
+                s.files
+                    .prepare(value.then_some(&s.config), s.device.as_deref())
+            })
+        },
+    );
     if enabled {
         note(
             "The binary contains your keymap, text, macros and settings. Live lock states are excluded. Check for private text before sharing.",
@@ -225,15 +246,16 @@ pub fn protocol_picker(ui: Ui, width: f64) {
     select_protocol(ui, ui.with(|s| s.files.protocol), width < 500.);
 }
 fn select_protocol(ui: Ui, protocol: Protocol, compact: bool) {
+    let editable = !ui.with(|s| s.files.firmware_locked());
     weighted("Protocol", 15., INK, 600);
     simulation::choices(
         protocol,
         compact.then_some(["HID", "Both", "VIA"]),
         [Protocol::Native, Protocol::Both, Protocol::Via]
-            .map(|value| (value, value.label(), value.image().is_some())),
+            .map(|value| (value, value.label(), editable && value.image().is_some())),
         move |value| {
             ui.with_mut(|s| {
-                if s.files.protocol != value {
+                if !s.files.firmware_locked() && s.files.protocol != value {
                     s.files.protocol = value;
                     s.files.prepare(
                         s.files.defaults.is_some().then_some(&s.config),
@@ -644,6 +666,10 @@ mod via_tests {
     }
 }
 fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
+    // A file picker started before confirmation can resolve asynchronously.
+    if ui.with(|s| s.files.firmware_locked()) {
+        return;
+    }
     let result = file.and_then(|(name, data)| {
         if data.len() > kind.limit() {
             return Err("File is too large.".into());
@@ -1234,7 +1260,7 @@ pub fn profile(ui: Ui, width: f64) {
 }
 
 #[cfg(any(windows, target_family = "wasm"))]
-fn firmware_heading(more: State<bool>) {
+fn firmware_heading(ui: Ui, more: State<bool>) {
     use compost_components::md3::button::{ButtonVariant, button};
     let open = more.get();
     row()
@@ -1255,13 +1281,18 @@ fn firmware_heading(more: State<bool>) {
             );
             button()
                 .variant(ButtonVariant::Text)
+                .enabled(!ui.with(|s| s.files.loader.running() || s.files.loader.reviewing()))
                 .animate_pressed_shape(remember(editor::motion_enabled).get())
                 .accessibility_label(if open {
                     "Hide advanced options"
                 } else {
                     "Advanced options"
                 })
-                .on_click(move || more.set(!more.get()))
+                .on_click(move || {
+                    if !ui.with(|s| s.files.loader.running() || s.files.loader.reviewing()) {
+                        more.set(!more.get())
+                    }
+                })
                 .child(move || {
                     row()
                         .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1296,17 +1327,13 @@ pub fn firmware(ui: Ui, width: f64) {
 fn firmware_content(ui: Ui, width: f64) {
     let more = remember(|| false);
     let expanded = remember(|| false);
-    #[cfg(any(windows, target_family = "wasm"))]
-    if ui.with(|s| s.files.loader.running()) {
-        loader::panel(ui, width, false);
-        return;
-    }
+    let editable = !ui.with(|s| s.files.firmware_locked());
     sync_bundle(ui);
     #[cfg(any(windows, target_family = "wasm"))]
     {
-        firmware_heading(more);
+        firmware_heading(ui, more);
         loader::panel(ui, width, more.get());
-        if !more.get() || ui.with(|s| s.files.loader.reviewing()) {
+        if !more.get() {
             return;
         }
     }
@@ -1326,9 +1353,11 @@ fn firmware_content(ui: Ui, width: f64) {
             return;
         }
         wrap(move || {
-            button("Save firmware .bin", false, true, move || save_firmware(ui));
+            button("Save firmware .bin", false, editable, move || {
+                save_firmware(ui)
+            });
             if let Some(definition) = definition {
-                button("Save VIA definition", false, true, move || {
+                button("Save VIA definition", false, editable, move || {
                     save_bundle(
                         ui,
                         if protocol == Protocol::Via {
@@ -1371,7 +1400,7 @@ fn firmware_content(ui: Ui, width: f64) {
                         "Open simulation"
                     },
                     false,
-                    true,
+                    editable,
                     move || expanded.set(!expanded.get()),
                 );
             });

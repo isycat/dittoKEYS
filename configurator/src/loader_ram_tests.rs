@@ -19,6 +19,9 @@ enum Fault {
     BadChecksum,
     BadData,
     Disconnect,
+    // Drop the connection after changing flash but before acknowledging it.
+    AfterErase(usize),
+    AfterPage(usize),
 }
 
 struct Monitor {
@@ -108,6 +111,10 @@ impl Monitor {
                     assert_eq!(n, 8192);
                     dest.fill(0xff);
                     board.erases += 1;
+                    if self.fault == Fault::AfterErase(address) {
+                        self.injected = true;
+                        return Err(Error::Transport);
+                    }
                 }
                 2 | 0x20 => {
                     assert!(dest.iter().all(|b| *b == 0xff));
@@ -130,7 +137,14 @@ impl Monitor {
                         assert_eq!(n, 512);
                     }
                     board.programs.push((address, n as usize));
-                    dest.copy_from_slice(payload);
+                    for (i, page) in payload.chunks_exact(512).enumerate() {
+                        let offset = i * 512;
+                        dest[offset..offset + 512].copy_from_slice(page);
+                        if self.fault == Fault::AfterPage(address + offset) {
+                            self.injected = true;
+                            return Err(Error::Transport);
+                        }
+                    }
                 }
                 _ => panic!("unsupported helper command"),
             }
@@ -148,7 +162,10 @@ impl Monitor {
         if cmd == 2 {
             assert_eq!(sum, expected);
         }
-        self.injected = self.fault != Fault::None;
+        self.injected |= !matches!(
+            self.fault,
+            Fault::None | Fault::AfterPage(_) | Fault::AfterErase(_)
+        );
         match self.fault {
             Fault::Busy => return Ok(()),
             Fault::Disconnect => return Err(Error::Transport),
@@ -288,9 +305,7 @@ fn complete<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-#[test]
-fn windowed_transfers_keep_the_vector_page_separate() {
-    assert_eq!(super::crc32(b"123456789"), 0xcbf43926);
+fn synthetic_update() -> (Vec<u8>, Vec<u8>) {
     let mut image = vec![0x5a; 132644];
     for (i, v) in image[..608].as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let value: u32 = match i {
@@ -305,6 +320,13 @@ fn windowed_transfers_keep_the_vector_page_separate() {
     let mut installed = vec![0xff; 0x34000];
     installed[..128132].copy_from_slice(&image[..128132]);
     image[1024..].fill(0x33);
+    (installed, image)
+}
+
+#[test]
+fn windowed_transfers_keep_the_vector_page_separate() {
+    assert_eq!(super::crc32(b"123456789"), 0xcbf43926);
+    let (installed, image) = synthetic_update();
     replay_update(&installed, &image);
 }
 
@@ -315,22 +337,96 @@ fn captured_update_wire_budget() {
     let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
     let firmware = std::fs::read(root.join("both/isycat.bin")).unwrap();
     replay_update(&dump, &firmware);
+    interrupted_update(&dump, &firmware);
 }
 
-fn replay_update(dump: &[u8], firmware: &[u8]) {
-    use firmware_image::update::device;
-    let mut wire = Monitor::new(Fault::None);
-    let mut flash = vec![0xa5; 0x40000];
-    flash[0x4000..0x38000].copy_from_slice(dump);
-    let mut expected = flash.clone();
-    expected[0x4000..0x4000 + firmware.len().next_multiple_of(8192)].fill(0xff);
-    expected[0x4000..0x4000 + firmware.len()].copy_from_slice(firmware);
+fn boot(flash: Vec<u8>, fault: Fault) -> Monitor {
+    let mut wire = Monitor::new(fault);
     wire.board = Some(Board {
         flash,
         control: 4,
         programs: vec![],
         erases: 0,
     });
+    wire
+}
+
+fn original_flash(dump: &[u8]) -> Vec<u8> {
+    let mut flash = vec![0xa5; 0x40000];
+    flash[0x4000..0x38000].copy_from_slice(dump);
+    flash
+}
+
+#[test]
+fn cold_restore_after_lost_batch_replies() {
+    let (installed, image) = synthetic_update();
+    interrupted_update(&installed, &image);
+}
+
+fn interrupted_update(dump: &[u8], firmware: &[u8]) {
+    use firmware_image::update::device;
+    let original = original_flash(dump);
+    let last = 0x4000 + (firmware.len() - 1) / 512 * 512;
+    let mut review = boot(original.clone(), Fault::None);
+    let mut reader = Ram::new(&mut review);
+    let id = complete(device::identify(&mut reader)).unwrap();
+    let record = complete(device::prepare_auto(&mut reader, id, firmware))
+        .unwrap()
+        .record()
+        .to_vec();
+    assert!(review.board.unwrap().flash == original);
+    for fault in [
+        Fault::AfterErase(0x4000),
+        Fault::AfterErase(last & !8191),
+        Fault::AfterPage(0x4200),
+        Fault::AfterPage(0x5e00),
+        Fault::AfterPage(0x7000),
+        Fault::AfterPage(last),
+        Fault::AfterPage(0x4000),
+    ] {
+        let mut wire = boot(original.clone(), fault);
+        let mut writer = Ram::confirmed(&mut wire);
+        let id = complete(device::identify(&mut writer)).unwrap();
+        let plan = complete(device::prepare_auto(&mut writer, id, firmware)).unwrap();
+        assert_eq!(
+            complete(plan.install(&mut writer, &record, |_| {})),
+            Err(Error::Transport)
+        );
+        assert!(wire.injected, "{fault:?}");
+        let interrupted = wire.board.unwrap().flash;
+        assert!(interrupted[..0x4000] == original[..0x4000]);
+        assert!(interrupted[0x38000..] == original[0x38000..]);
+        if fault != Fault::AfterPage(0x4000) {
+            assert!(interrupted[0x4000..0x4200].iter().all(|b| *b == 0xff));
+        }
+        // Lose the helper, all RAM, and the host plan. Interrupt the first
+        // restore too, then retry with just the persisted recovery record.
+        let mut cold = boot(interrupted, Fault::AfterPage(0x4400));
+        let mut restore = Ram::confirmed(&mut cold);
+        let id = complete(device::identify(&mut restore)).unwrap();
+        assert_eq!(
+            complete(device::recover(&mut restore, id, &record, |_| {})),
+            Err(Error::Transport)
+        );
+        assert!(cold.injected);
+        let mut retry = boot(cold.board.unwrap().flash, Fault::None);
+        let mut restore = Ram::confirmed(&mut retry);
+        let id = complete(device::identify(&mut restore)).unwrap();
+        complete(device::recover(&mut restore, id, &record, |_| {})).unwrap();
+        let board = retry.board.unwrap();
+        assert!(board.flash == original, "{fault:?}");
+        assert_eq!(board.control, 4);
+        assert_eq!(board.programs.last(), Some(&(0x4000, 512)));
+    }
+}
+
+fn replay_update(dump: &[u8], firmware: &[u8]) {
+    use firmware_image::update::device;
+    let flash = original_flash(dump);
+    let mut expected = flash.clone();
+    expected[0x4000..0x4000 + firmware.len().next_multiple_of(8192)].fill(0xff);
+    expected[0x4000..0x4000 + firmware.len()].copy_from_slice(firmware);
+    let mut wire = boot(flash, Fault::None);
     let mut review = Ram::new(&mut wire);
     let id = complete(device::identify(&mut review)).unwrap();
     let record = complete(device::prepare_auto(&mut review, id, firmware))
