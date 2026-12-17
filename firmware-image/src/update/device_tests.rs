@@ -49,6 +49,10 @@ struct Peer {
     ahbmask: u32,
     cache_status: u32,
     ctrl: u16,
+    initial: u16,
+    boot: u16,
+    see: u32,
+    chip: u32,
     flags: u16,
     addr: usize,
     page: [u8; ROW],
@@ -75,6 +79,10 @@ impl Peer {
             ahbmask: 0x00ff_ffff,
             cache_status: 0,
             ctrl: ORIGINAL,
+            initial: ORIGINAL,
+            boot: 0x0d10,
+            see: 0x0004_0100,
+            chip: 0x6006_0306,
             flags: 1, // DONE is sticky, including before the first command.
             addr: 0,
             page: [0xff; ROW],
@@ -85,6 +93,27 @@ impl Peer {
             writes: 0,
             erased: Vec::new(),
             programmed: Vec::new(),
+        }
+    }
+
+    fn owner(backup: &[u8], span: usize) -> Self {
+        Self {
+            boot: 0x0f10,
+            see: 0x0003_0111,
+            locks: 0xffff_ffff,
+            ctrl: 4,
+            initial: 4,
+            flags: 0,
+            ahbmask: 0x00f8_bfff,
+            ..Self::new(backup, span)
+        }
+    }
+
+    fn manual(&self) -> u16 {
+        match self.initial {
+            4 => 0xc004,
+            ORIGINAL => MANUAL,
+            _ => unreachable!(),
         }
     }
 
@@ -99,7 +128,7 @@ impl Peer {
                 } else {
                     self.busy = false;
                 }
-                0x0d10 | (u16::from(self.loaded.is_some()) << 2) | u16::from(ready)
+                self.boot | (u16::from(self.loaded.is_some()) << 2) | u16::from(ready)
             }
             _ => return Err(Error::Transport),
         })
@@ -113,11 +142,11 @@ impl Peer {
                 assert_ne!(self.ahbmask & 0x100, 0, "access to unclocked CMCC");
                 self.cache_status
             }
-            0x41002018 => 0x6006_0306,
+            0x41002018 => self.chip,
             0x41004008 => 0x8006_0200,
             0x41004014 => self.addr as u32,
             0x41004018 => self.locks,
-            0x4100402c => 0x0004_0100,
+            0x4100402c => self.see,
             0x008061fc => uid(0),
             0x00806010 => uid(4),
             0x00806014 => uid(8),
@@ -130,10 +159,10 @@ impl Peer {
         self.writes += 1;
         if address == 0x41004000 {
             assert!(
-                matches!(value, MANUAL | ORIGINAL),
+                value == self.initial || value == self.manual(),
                 "unexpected CTRLA {value:04x}"
             );
-            if value == MANUAL && self.fault == Fault::IgnoreManual {
+            if value == self.manual() && self.fault == Fault::IgnoreManual {
                 self.injected = true;
             } else {
                 self.ctrl = value;
@@ -143,7 +172,7 @@ impl Peer {
         if address != 0x41004004 {
             return Err(Error::Transport);
         }
-        assert_eq!(self.ctrl, MANUAL);
+        assert_eq!(self.ctrl, self.manual());
         assert!(!self.busy, "command before READY");
         match value {
             0xa501 => {
@@ -193,7 +222,7 @@ impl Peer {
 
     fn write_word(&mut self, address: usize, value: u32) -> Result<(), Error> {
         self.writes += 1;
-        assert_eq!(self.ctrl, MANUAL);
+        assert_eq!(self.ctrl, self.manual());
         assert!(!self.busy, "write before READY");
         if address == 0x41004014 {
             self.addr = value as usize;
@@ -282,40 +311,43 @@ fn v12_install_and_recovery_all_protocols() {
     for mode in ["native", "both", "via"] {
         let candidate = std::fs::read(root.join(mode).join("isycat.bin")).unwrap();
         let span = candidate.len().next_multiple_of(SECTOR);
-        let mut peer = Peer::new(&backup, span);
-        let original = peer.flash.clone();
-        let id = complete(identify(&mut peer)).unwrap();
-        assert_eq!(id.loader, Loader::March2019);
-        assert_eq!(id.chip, 0x6006_0306);
-        let plan = complete(prepare(&mut peer, id, &candidate, &backup)).unwrap();
-        let record = plan.record().to_vec();
-        let mut steps = 0;
-        complete(plan.install(&mut peer, &record, |p| {
-            assert_eq!(p.done, steps);
-            steps += 1;
-        }))
-        .unwrap();
-        assert_eq!(
-            &peer.flash[START..START + candidate.len()],
-            candidate.as_slice()
-        );
-        assert_eq!(&peer.flash[peer.end..], &original[peer.end..]);
-        assert_eq!(&peer.flash[..START], &original[..START]);
-        assert_eq!(peer.programmed.last(), Some(&START));
-        let mut cold = Peer::new(&[], span);
-        cold.flash = peer.flash;
-        let id = complete(identify(&mut cold)).unwrap();
-        let p = complete(check_recovery(&mut cold, id, &record)).unwrap();
-        assert!(p.recovering);
-        assert_eq!(cold.writes, 0);
-        complete(recover(&mut cold, id, &record, |_| {})).unwrap();
-        assert_eq!(cold.flash, original);
-        std::println!(
-            "{mode} · {} bytes · {} blocks · {} pages · v12 restored",
-            candidate.len(),
-            peer.erased.len(),
-            peer.programmed.len()
-        );
+        for factory in [Peer::new, Peer::owner] {
+            let mut peer = factory(&backup, span);
+            let original = peer.flash.clone();
+            let id = complete(identify(&mut peer)).unwrap();
+            assert_eq!(id.loader, Loader::March2019);
+            assert_eq!(id.chip, 0x6006_0306);
+            let plan = complete(prepare(&mut peer, id, &candidate, &backup)).unwrap();
+            let record = plan.record().to_vec();
+            let mut steps = 0;
+            complete(plan.install(&mut peer, &record, |p| {
+                assert_eq!(p.done, steps);
+                steps += 1;
+            }))
+            .unwrap();
+            assert_eq!(
+                &peer.flash[START..START + candidate.len()],
+                candidate.as_slice()
+            );
+            assert_eq!(&peer.flash[peer.end..], &original[peer.end..]);
+            assert_eq!(&peer.flash[..START], &original[..START]);
+            assert_eq!(peer.programmed.last(), Some(&START));
+            let mut cold = factory(&[], span);
+            cold.flash = peer.flash;
+            let id = complete(identify(&mut cold)).unwrap();
+            let p = complete(check_recovery(&mut cold, id, &record)).unwrap();
+            assert!(p.recovering);
+            assert_eq!(cold.writes, 0);
+            complete(recover(&mut cold, id, &record, |_| {})).unwrap();
+            assert_eq!(cold.flash, original);
+            std::println!(
+                "{mode} · STATUS {:#06x} · {} bytes · {} blocks · {} pages · v12 restored",
+                cold.boot | 1,
+                candidate.len(),
+                peer.erased.len(),
+                peer.programmed.len()
+            );
+        }
     }
 }
 
@@ -472,4 +504,103 @@ fn register_and_readback_faults_stop_installation() {
             assert_eq!(cold.flash, original);
         }
     }
+}
+
+#[test]
+fn march_ctrl_unprotected_boot_is_a_distinct_identity() {
+    let candidate = image(1025, 0xa2);
+    let backup = image(960, 0xb7);
+    for changed in [
+        "none",
+        "revision",
+        "geometry",
+        "bank",
+        "bpdis",
+        "protection",
+        "loader",
+        "locks",
+    ] {
+        let mut peer = Peer::owner(&backup, SECTOR);
+        let original = peer.flash.clone();
+        let id = complete(identify(&mut peer)).unwrap();
+        assert!(!id.hardware_boot_protected());
+        let plan = complete(prepare_auto(&mut peer, id, &candidate)).unwrap();
+        let record = plan.record().to_vec();
+        match changed {
+            "revision" => peer.chip ^= 0x100,
+            "geometry" => peer.see ^= 1 << 16,
+            "bank" => peer.boot ^= 0x10,
+            "bpdis" => peer.boot |= 0x20,
+            "protection" => {
+                peer.boot = 0x0d10;
+                let other = complete(identify(&mut peer)).unwrap();
+                assert!(other.hardware_boot_protected());
+                assert_ne!(other, id);
+            }
+            "loader" => peer.flash[START - 1] ^= 1,
+            "locks" => peer.locks &= !(1 << 2),
+            _ => {}
+        }
+        let result = complete(plan.install(&mut peer, &record, |_| {}));
+        if changed != "none" {
+            assert!(result.is_err(), "{changed}");
+            assert_eq!(peer.writes, 0);
+            continue;
+        }
+        result.unwrap();
+        assert_eq!(&peer.flash[..START], &original[..START]);
+        assert_eq!(&peer.flash[peer.end..], &original[peer.end..]);
+        assert_eq!(peer.ctrl, 4);
+        let mut cold = Peer::owner(&[], SECTOR);
+        cold.flash = peer.flash;
+        let next = complete(identify(&mut cold)).unwrap();
+        assert_eq!(next, id);
+        complete(recover(&mut cold, next, &record, |_| {})).unwrap();
+        assert_eq!(cold.flash, original);
+        assert_eq!(cold.ctrl, 4);
+    }
+}
+
+#[test]
+fn independent_transport_boundaries() {
+    let mut peer = Peer::owner(&[], SECTOR);
+    let mut id = complete(identify(&mut peer)).unwrap();
+    for bad in [
+        0,
+        START - 4,
+        START - ROW,
+        START - SECTOR,
+        START + 1,
+        0x38000,
+        0x3c000,
+        0x0080_4000,
+        0xffff_fffc,
+    ] {
+        assert_eq!(
+            complete(put(&mut peer, id, bad as u32, 0)),
+            Err(Error::Geometry)
+        );
+        assert_eq!(
+            complete(put(&mut peer, id, ADDR, bad as u32)),
+            Err(Error::Geometry)
+        );
+        assert_eq!(
+            complete(command(&mut peer, id, Command::Erase(bad))),
+            Err(Error::Geometry)
+        );
+        assert_eq!(
+            complete(command(&mut peer, id, Command::Write(bad))),
+            Err(Error::Geometry)
+        );
+        assert_eq!(
+            complete(program(&mut peer, id, bad, &[0; ROW])),
+            Err(Error::Geometry)
+        );
+    }
+    assert_eq!(writable(id, 0x38000 - 4, 4), Ok(()));
+    assert_eq!(writable(id, 0x38000 - SECTOR, SECTOR), Ok(()));
+    id.sblk = 3;
+    assert_eq!(writable(id, 0x34000, 4), Err(Error::Geometry));
+    assert_eq!(writable(id, 0x34000 - 4, 4), Ok(()));
+    assert_eq!(peer.writes, 0);
 }
