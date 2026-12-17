@@ -1,6 +1,50 @@
 //! Automatic preparation uses only the in-memory SAM-BA peer.
 use super::*;
 
+// Keep the owner's readback outside version control. The local fixture is
+// the whole application region, without the loader or settings sectors.
+#[test]
+#[ignore = "requires DITTOKEYS_CTRL_DUMP, DITTOKEYS_BUNDLE and DITTOKEYS_V12"]
+fn captured_ctrl_update_fallback_and_cold_restore() {
+    extern crate std;
+    let dump = std::fs::read(std::env::var_os("DITTOKEYS_CTRL_DUMP").unwrap()).unwrap();
+    assert_eq!(dump.len(), APPLICATION.len());
+    let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
+    let new = std::fs::read(root.join("both/isycat.bin")).unwrap();
+    let fallback = std::fs::read(std::env::var_os("DITTOKEYS_V12").unwrap()).unwrap();
+    let old_len = dump.iter().rposition(|&b| b != 0xff).unwrap() + 1;
+    for (candidate, use_fallback) in [(&new, false), (&fallback, true)] {
+        let span = candidate.len().next_multiple_of(SECTOR);
+        let mut peer = Peer::owner(&dump, span);
+        let id = complete(identify(&mut peer)).unwrap();
+        let original = peer.flash.clone();
+        assert!(complete(backup(&mut peer, id)).unwrap() == dump[..old_len]);
+        // Reproduce the old error when comparing the installed Rust
+        // image to QMK v12, then use the actual automatic snapshot.
+        assert_eq!(
+            complete(prepare(&mut peer, id, &new, &fallback)).err(),
+            Some(Error::BackupMismatch(START as u32))
+        );
+        let plan = if use_fallback {
+            complete(prepare_fallback(&mut peer, id, candidate))
+        } else {
+            complete(prepare_auto(&mut peer, id, candidate))
+        }
+        .unwrap();
+        assert_eq!(peer.writes, 0);
+        let record = plan.record().to_vec();
+        complete(plan.install(&mut peer, &record, |_| {})).unwrap();
+        assert!(complete(backup(&mut peer, id)).unwrap() == *candidate);
+        assert!(peer.flash[..START] == original[..START]);
+        assert!(peer.flash[peer.end..] == original[peer.end..]);
+        let mut cold = Peer::owner(&[], span);
+        cold.flash = peer.flash;
+        let cold_id = complete(identify(&mut cold)).unwrap();
+        complete(recover(&mut cold, cold_id, &record, |_| {})).unwrap();
+        assert!(cold.flash == original);
+    }
+}
+
 #[test]
 fn automatic_matches_manual_through_last_mapped_application_byte() {
     let candidate = image(1000, 0x23);
