@@ -279,3 +279,107 @@ fn measure(scale_factor: f64) {
     assert!(present(&r, "Pause preview"));
     lighting(&mut r, "Horizontal rainbow live", true);
 }
+
+// Compare the keyboard and page controls with the same navigation, viewport
+// and input sequence. The isolated timings include shared runtime overhead.
+mod breakdown {
+    use super::*;
+    use crate::*;
+    use compost_components::md3::modifier::ModifierExt as _;
+    use compost_foundation::modifier::ModifierExt as _;
+
+    fn fixture(stage: bool, controls: bool) {
+        let ui = remember(|| {
+            let mut s = Editor::default();
+            s.animate = false;
+            s
+        });
+        material_theme()
+            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+            .child(move || {
+                row()
+                    .modifier(Modifier::new().fill_max_size())
+                    .children(move || {
+                        nav(ui, true);
+                        let scroll = remember(ScrollableController::new);
+                        column()
+                            .modifier(Modifier::new().width(Dp(1165.)).vertical_scroll(scroll))
+                            .children(move || {
+                                let page = ui.with(|s| s.page);
+                                text(format!("Page {}", page as usize));
+                                if stage {
+                                    keymap::stage(ui, 1165.);
+                                }
+                                if controls {
+                                    compost_ui::key(page as usize, || match page {
+                                        Page::Keymap => keymap::panel(ui, 1165.),
+                                        _ => panels::show(ui, page, 1165.),
+                                    });
+                                }
+                            });
+                    });
+            });
+    }
+    #[compost]
+    fn both() {
+        fixture(true, true);
+    }
+    #[compost]
+    fn controls_only() {
+        fixture(false, true);
+    }
+    #[compost]
+    fn keyboard_only() {
+        fixture(true, false);
+    }
+    #[compost]
+    fn neither() {
+        fixture(false, false);
+    }
+
+    #[test]
+    #[ignore = "Local performance benchmark, requires a graphics adapter"]
+    fn switch_costs() {
+        for (case, entry) in [
+            ("Full", EntryPoint::new(both)),
+            ("Controls", EntryPoint::new(controls_only)),
+            ("Keyboard", EntryPoint::new(keyboard_only)),
+            ("Nav", EntryPoint::new(neither)),
+        ] {
+            let mut r = entry
+                .package(ComponentsPackage)
+                .into_headless(HeadlessConfig {
+                    width: 1280,
+                    height: 900,
+                    frame_time: BUDGET,
+                    ..Default::default()
+                })
+                .unwrap();
+            r.render_frames(6);
+            const ROUTE: [(&str, Page); 5] = [
+                ("Behaviours", Page::Behaviour),
+                ("Typing", Page::Typing),
+                ("Lighting", Page::Lighting),
+                ("Game mode", Page::Game),
+                ("Keymap", Page::Keymap),
+            ];
+            let mut samples = [[Duration::ZERO; ROUNDS]; ROUTE.len()];
+            for round in 0..=ROUNDS {
+                for ((label, page), row) in ROUTE.into_iter().zip(&mut samples) {
+                    let elapsed = switch(&mut r, label, &format!("Page {}", page as usize));
+                    if round > 0 {
+                        row[round - 1] = elapsed;
+                    } else {
+                        println!(
+                            "{case} {label} {} nodes",
+                            r.inspect_components().nodes().len()
+                        );
+                    }
+                }
+            }
+            for ((label, _), row) in ROUTE.into_iter().zip(&mut samples) {
+                report(&format!("{case} {label}"), row);
+            }
+        }
+    }
+}
