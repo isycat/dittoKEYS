@@ -28,6 +28,17 @@ struct Monitor {
     fault: Fault,
     injected: bool,
     transfers: Vec<(usize, usize)>,
+    board: Option<Board>,
+    commands: usize,
+    replies: usize,
+    sleeps: u64,
+}
+
+struct Board {
+    flash: Vec<u8>,
+    control: u16,
+    programs: Vec<(usize, usize)>,
+    erases: usize,
 }
 
 fn flash_byte(address: usize) -> u8 {
@@ -44,6 +55,10 @@ impl Monitor {
             fault,
             injected: false,
             transfers: Vec::new(),
+            board: None,
+            commands: 0,
+            replies: 0,
+            sleeps: 0,
         }
     }
 
@@ -65,7 +80,6 @@ impl Monitor {
     fn run(&mut self) -> Result<(), Error> {
         assert!(self.ram[..64].iter().any(|&b| b != 0));
         let cmd = self.get(0);
-        assert_eq!(cmd, 3, "export attempted a non-read mailbox command");
         let n = self.get(3);
         let addr = self.get(4);
         assert_eq!(self.get(2), DATA as u32);
@@ -76,12 +90,63 @@ impl Monitor {
         assert_eq!((addr | n) & 3, 0);
         assert!(addr <= 0x40000 - n);
         self.transfers.push((addr as usize, n as usize));
-        let mut sum = 0u32;
-        for (i, word) in self.bytes(DATA, n as usize).chunks_exact_mut(4).enumerate() {
-            for (j, b) in word.iter_mut().enumerate() {
-                *b = flash_byte(addr as usize + 4 * i + j);
+        let expected = self.get(8);
+        let payload = &mut self.ram[DATA - RAM..DATA - RAM + n as usize];
+        if let Some(board) = &mut self.board {
+            let address = addr as usize;
+            let end = address + n as usize;
+            assert!(end <= 0x3c000);
+            let dest = &mut board.flash[address..end];
+            if cmd != 3 {
+                assert!(address >= 0x4000 && end <= 0x38000);
+                assert_eq!(board.control, 0xc004);
+                assert_eq!(address / 8192, (end - 1) / 8192);
             }
-            sum = sum.rotate_left(5) ^ u32::from_le_bytes(word.try_into().unwrap());
+            match cmd {
+                3 => payload.copy_from_slice(dest),
+                0x13 => {
+                    assert_eq!(n, 8192);
+                    dest.fill(0xff);
+                    board.erases += 1;
+                }
+                2 | 0x20 => {
+                    assert!(dest.iter().all(|b| *b == 0xff));
+                    assert_eq!((addr | n) % 512, 0);
+                    if cmd == 0x20 {
+                        assert_ne!(addr, 0x4000);
+                        let mut crc = !0u32;
+                        for &byte in payload.iter() {
+                            crc ^= u32::from(byte);
+                            for _ in 0..8 {
+                                crc = if crc & 1 != 0 {
+                                    (crc >> 1) ^ 0xedb88320
+                                } else {
+                                    crc >> 1
+                                };
+                            }
+                        }
+                        assert_eq!(!crc, expected);
+                    } else {
+                        assert_eq!(n, 512);
+                    }
+                    board.programs.push((address, n as usize));
+                    dest.copy_from_slice(payload);
+                }
+                _ => panic!("unsupported helper command"),
+            }
+        } else {
+            assert_eq!(cmd, 3, "export attempted a non-read command");
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b = flash_byte(addr as usize + i);
+            }
+        }
+        let mut sum = payload
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(0u32, |s, b| s.rotate_left(5) ^ u32::from_le_bytes(*b));
+        if cmd == 2 {
+            assert_eq!(sum, expected);
         }
         self.injected = self.fault != Fault::None;
         match self.fault {
@@ -118,13 +183,45 @@ impl Link for Monitor {
     }
 
     async fn version(&mut self) -> Result<Vec<u8>, Error> {
-        panic!("unexpected version request")
+        assert!(self.board.is_some());
+        self.commands += 1;
+        self.replies += 1;
+        Ok(b"v2.20 Mar 27 2019 10:04:47 [ctrl]\n\r".to_vec())
     }
 
     async fn exchange(&mut self, command: &str, reply: &mut [u8]) -> Result<(), Error> {
         self.time += 1;
+        self.commands += 1;
+        self.replies += usize::from(!reply.is_empty());
         assert!(self.time < 120_000, "unbounded monitor polling");
         assert!(self.pending.is_none(), "missing binary payload");
+        if let Some(board) = &mut self.board {
+            let value: u32 = match command {
+                "N#" => 0x0d0a,
+                "w41002018,#" => 0x60060306,
+                "w41004008,#" => 0x80060200,
+                "h41004012,#" => 0x0f11,
+                "w4100402c,#" => 0x30111,
+                "w41004018,#" => u32::MAX,
+                "w40000810,#" => 0x00f8bfff,
+                "w4100600c,#" | "h4100400e,#" | "h41004010,#" => 0,
+                "h41004000,#" => board.control as u32,
+                "w008061fc,#" | "w00806010,#" | "w00806014,#" | "w00806018,#" => 1,
+                "H41004000,c004#" => {
+                    board.control = 0xc004;
+                    return Ok(());
+                }
+                "H41004000,0004#" => {
+                    board.control = 4;
+                    return Ok(());
+                }
+                _ => 0,
+            };
+            if value != 0 || command.starts_with("h41") || command == "w4100600c,#" {
+                reply.copy_from_slice(&value.to_le_bytes()[..reply.len()]);
+                return Ok(());
+            }
+        }
         if command == "G20018000#" {
             assert!(reply.is_empty());
             return self.run();
@@ -174,6 +271,7 @@ impl Wire for Monitor {
     }
 
     async fn pause(&mut self, ms: u32) -> Result<(), Error> {
+        self.sleeps += u64::from(ms);
         self.time += u64::from(ms);
         Ok(())
     }
@@ -188,6 +286,85 @@ fn complete<T>(future: impl Future<Output = T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("memory monitor never yields"),
     }
+}
+
+#[test]
+fn windowed_transfers_keep_the_vector_page_separate() {
+    assert_eq!(super::crc32(b"123456789"), 0xcbf43926);
+    let mut image = vec![0x5a; 132644];
+    for (i, v) in image[..608].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let value: u32 = match i {
+            0 => 0x2001_fff8,
+            7..=10 | 13 => 0,
+            _ => 0x4000 + 609,
+        };
+        v.copy_from_slice(&value.to_le_bytes());
+    }
+    let tags = b"Massdrop\0CTRL Keyboard\0v2.18Jun 22 2018 17:28:08";
+    image[700..700 + tags.len()].copy_from_slice(tags);
+    let mut installed = vec![0xff; 0x34000];
+    installed[..128132].copy_from_slice(&image[..128132]);
+    image[1024..].fill(0x33);
+    replay_update(&installed, &image);
+}
+
+#[test]
+#[ignore = "requires DITTOKEYS_CTRL_DUMP and DITTOKEYS_BUNDLE"]
+fn captured_update_wire_budget() {
+    let dump = std::fs::read(std::env::var_os("DITTOKEYS_CTRL_DUMP").unwrap()).unwrap();
+    let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
+    let firmware = std::fs::read(root.join("both/isycat.bin")).unwrap();
+    replay_update(&dump, &firmware);
+}
+
+fn replay_update(dump: &[u8], firmware: &[u8]) {
+    use firmware_image::update::device;
+    let mut wire = Monitor::new(Fault::None);
+    let mut flash = vec![0xa5; 0x40000];
+    flash[0x4000..0x38000].copy_from_slice(dump);
+    let mut expected = flash.clone();
+    expected[0x4000..0x4000 + firmware.len().next_multiple_of(8192)].fill(0xff);
+    expected[0x4000..0x4000 + firmware.len()].copy_from_slice(firmware);
+    wire.board = Some(Board {
+        flash,
+        control: 4,
+        programs: vec![],
+        erases: 0,
+    });
+    let mut review = Ram::new(&mut wire);
+    let id = complete(device::identify(&mut review)).unwrap();
+    let record = complete(device::prepare_auto(&mut review, id, firmware))
+        .unwrap()
+        .record()
+        .to_vec();
+    assert_eq!(wire.board.as_ref().unwrap().erases, 0);
+    println!(
+        "Review: {} commands, {} replies",
+        wire.commands, wire.replies
+    );
+    let mut confirmed = Ram::confirmed(&mut wire);
+    assert_eq!(complete(device::identify(&mut confirmed)).unwrap(), id);
+    let plan = complete(device::prepare_auto(&mut confirmed, id, firmware)).unwrap();
+    complete(plan.install(&mut confirmed, &record, |_| {})).unwrap();
+    let board = wire.board.unwrap();
+    assert!(board.flash == expected);
+    assert_eq!(board.control, 4);
+    assert_eq!(board.erases, firmware.len().div_ceil(8192));
+    assert_eq!(board.programs.last(), Some(&(0x4000, 512)));
+    assert_eq!(board.programs.len(), board.erases + 1);
+    if firmware.len() <= 17 * 8192 {
+        assert!(wire.commands <= if cfg!(windows) { 5400 } else { 9600 });
+        assert!(wire.sleeps < 400);
+    }
+    println!(
+        "Review + install: {} bytes, {} commands, {} replies, {} requested sleep ms, {} RAM calls, {} program calls",
+        firmware.len(),
+        wire.commands,
+        wire.replies,
+        wire.sleeps,
+        wire.transfers.len(),
+        board.programs.len()
+    );
 }
 
 #[test]
@@ -207,6 +384,10 @@ fn ram_reads_match_flash_across_helper_buffer_boundaries() {
 fn ram_rejects_bad_ranges_before_uploading_any_code() {
     let mut wire = Monitor::new(Fault::None);
     let mut reader = Ram::new(&mut wire);
+    assert_eq!(
+        complete(reader.run(0x20, 0x6000, 8192, 0)),
+        Err(Error::Protected)
+    );
     for (cmd, size) in [(2, 512), (0x13, 8192)] {
         assert_eq!(
             complete(reader.run(cmd, 0x4000, size, 0)),
@@ -218,6 +399,11 @@ fn ram_rejects_bad_ranges_before_uploading_any_code() {
         (2, 0x3e00, 512),
         (2, 0x4004, 512),
         (2, 0x38000, 512),
+        (2, 0x4200, 512),
+        (0x20, 0x4000, 8192),
+        (0x20, 0x4200, 8192),
+        (0x20, 0x6000, 516),
+        (0x20, 0x38000, 512),
         (0x13, 0x2000, 8192),
         (0x13, 0x38000, 8192),
         (0x13, 0x4000, 512),
