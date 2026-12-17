@@ -1,5 +1,67 @@
-//! Stop at the keyed SYSRESETREQ write. No loader code runs.
+//! Stop at the keyed SYSRESETREQ write or watchdog enable. No loader runs.
 use crate::{Cpu, Scenario, usb, word};
+
+pub(super) const WDT: u64 = 0x4000_2000;
+const JUNE: &[u8] = b"v2.18Jun 22 2018 17:28:08";
+const MARCH: &[u8] = b"v2.20 Mar 27 2019 10:04:47 [ctrl]";
+
+#[derive(Default)]
+pub(super) struct Watchdog {
+    march: bool,
+    sync: u8,
+    writes: Vec<(u64, usize, u32)>,
+    unsynced: bool,
+}
+
+impl Watchdog {
+    pub(super) fn new(march: bool) -> Self {
+        Self {
+            march,
+            ..Self::default()
+        }
+    }
+}
+
+pub(super) fn init(cpu: &mut Cpu) {
+    // Both programs compare the version at the June loader's fixed offset.
+    // Model a mismatching March string there, not a complete ROM dump.
+    let version = if cpu.get_data().watchdog.march {
+        MARCH
+    } else {
+        JUNE
+    };
+    cpu.mem_write(0x21a0, version).unwrap();
+    // SAMD51 WDT reset defaults. Nonzero CONFIG and EWCTRL make
+    // missing writes distinguishable from the requested eight cycles.
+    cpu.mem_write(WDT, &[0, 0xbb, 0x0b]).unwrap();
+}
+
+pub(super) fn access(cpu: &mut Cpu, write: bool, address: u64, size: usize, value: u32) {
+    let offset = address - WDT;
+    let m = cpu.get_data_mut();
+    if write {
+        m.watchdog.unsynced |= m.watchdog.sync != 0;
+        if m.watchdog.writes.len() < 6 {
+            m.watchdog.writes.push((offset, size, value));
+        }
+        if offset == 0 {
+            m.watchdog.sync = 2;
+            if value & 2 != 0 {
+                m.stop_at = m.count;
+            }
+        }
+    } else if offset == 8 {
+        // Keep SYNCBUSY.ENABLE asserted across two polls on disable.
+        // This exercises the wait loop without claiming real clock timing.
+        let flags = if m.watchdog.sync != 0 {
+            m.watchdog.sync -= 1;
+            2u32
+        } else {
+            0u32
+        };
+        cpu.mem_write(address, &flags.to_le_bytes()).unwrap();
+    }
+}
 
 pub(super) const B_ONLY: &[(u32, u64, u64)] = &[
     (45, 85, 1550),
@@ -50,16 +112,44 @@ pub(super) fn qmk(cpu: &mut Cpu) {
 pub(super) fn verify(cpu: &Cpu) {
     let m = cpu.get_data();
     let us = m.elapsed_us();
-    assert_eq!(
-        word(cpu, 0x2001_fffc),
-        0x3b9a_ca00,
-        "missing June loader cookie"
-    );
-    assert_eq!(
-        word(cpu, 0xe000_ed0c),
-        0x05fa_0004,
-        "no system reset request"
-    );
+    if m.watchdog.march {
+        assert_eq!(
+            word(cpu, 0x2001_fffc),
+            0,
+            "legacy reset cookie on March loader"
+        );
+        assert_eq!(word(cpu, 0xe000_ed0c), 0, "unexpected system reset request");
+        // QMK clears WINDOW and PER separately. Rust writes CONFIG once.
+        let expected: &[(u64, usize, u32)] = if m.qmk {
+            &[(0, 1, 0), (1, 1, 0x0b), (1, 1, 0), (2, 1, 0), (0, 1, 2)]
+        } else {
+            &[(0, 1, 0), (1, 1, 0), (2, 1, 0), (0, 1, 2)]
+        };
+        assert_eq!(m.watchdog.writes, expected, "WDT programming sequence");
+        assert!(
+            !m.watchdog.unsynced,
+            "changed WDT while ENABLE still synchronizing"
+        );
+        assert_eq!(cpu.mem_read_as_vec(WDT, 3).unwrap(), [2, 0, 0]);
+        println!(
+            "March 2019 [ctrl] watchdog armed for eight cycles. No June cookie or SYSRESETREQ."
+        );
+    } else {
+        assert!(
+            m.watchdog.writes.is_empty(),
+            "unexpected WDT programming on June loader"
+        );
+        assert_eq!(
+            word(cpu, 0x2001_fffc),
+            0x3b9a_ca00,
+            "missing June loader cookie"
+        );
+        assert_eq!(
+            word(cpu, 0xe000_ed0c),
+            0x05fa_0004,
+            "no system reset request"
+        );
+    }
     if m.qmk {
         assert_eq!(
             m.usb.raw_count,

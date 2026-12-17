@@ -405,6 +405,13 @@ fn replay(root: &Path, run: &Path, qmk: &Path) -> Result<()> {
     play("both", "held modifiers", true, &[("CTRL_HELD", "1")])?;
     play("both", "text overlap", true, &[("CTRL_TEXT_OVERLAP", "1")])?;
     play("both", "text release", true, &[("CTRL_TEXT_RELEASE", "1")])?;
+    for (name, flag) in [
+        ("March watchdog Esc tap", "CTRL_BOOT_FACTORY"),
+        ("March watchdog Esc hold", "CTRL_BOOT_FACTORY_HOLD"),
+        ("March watchdog B", "CTRL_BOOT_B"),
+    ] {
+        play("both", name, true, &[(flag, "1"), ("CTRL_BOOT_MARCH", "1")])?;
+    }
     // Independent Unicorn processes share only read-only inputs. Bound the
     // worker count and keep each trace together, even on assertion failures.
     let workers = std::thread::available_parallelism()
