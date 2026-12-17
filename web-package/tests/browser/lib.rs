@@ -45,7 +45,7 @@ async fn execute(link: &mut impl firmware_image::update::device::Link, _: Job) -
     let version = link.version().await.map_err(transport)?;
     assert_eq!(
         version.strip_suffix(b"\n\r").unwrap_or(&version),
-        b"v2.18Jun 22 2018 17:28:08"
+        b"v2.20 Mar 27 2019 10:04:47 [ctrl]"
     );
     let mut block = [0; 500];
     link.exchange("R00004000,000001f4#", &mut block)
@@ -81,8 +81,8 @@ pub fn reply(command: &str, mode: &str) -> Vec<u8> {
         "N#" if mode == "surplus" => b"\n\rX".to_vec(),
         "N#" => b"\n\r".to_vec(),
         "w41002018,#" => 0x6006_0306u32.to_le_bytes().to_vec(),
-        "V#" if mode == "bare" => b"v2.18Jun 22 2018 17:28:08".to_vec(),
-        "V#" => b"v2.18Jun 22 2018 17:28:08\n\r".to_vec(),
+        "V#" if mode == "bare" => b"v2.20 Mar 27 2019 10:04:47 [ctrl]".to_vec(),
+        "V#" => b"v2.20 Mar 27 2019 10:04:47 [ctrl]\n\r".to_vec(),
         "w41004008,#" => 0x8006_0200u32.to_le_bytes().to_vec(),
         "h41004012,#" => 0x0d11u16.to_le_bytes().to_vec(),
         "w4100402c,#" => 0x0003_0100u32.to_le_bytes().to_vec(),
