@@ -43,6 +43,11 @@ impl<P: Io> Inputs<P> {
         core::array::from_fn(|i| self.row(i, &mut delay_us))
     }
 
+    pub(crate) fn reset_rotation(&mut self) {
+        self.previous = ROTARY.levels(self.pins.read(ROTARY.port));
+        self.steps = 0;
+    }
+
     /// Decode one full quadrature cycle per detent. A repeated level is
     /// idle, a reversal cancels bounce and a missed edge loses partial travel.
     pub fn rotation(&mut self, knob: &Knob, map: &Map, layer: usize) -> Option<u16> {

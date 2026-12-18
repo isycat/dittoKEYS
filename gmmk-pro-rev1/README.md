@@ -6,8 +6,44 @@ two AW20216S PWM buffers. The knob press is a switch without a key LED.
 VIA can change clockwise and counterclockwise bindings independently.
 The [input driver](src/input.rs) scans all eleven rows and reads both knob
 contacts. It resolves a full turn step through the active layer's current
-parent chain. The USB runtime and ROM DFU transport still need integration.
-This crate does not yet produce a flashable keyboard image.
+parent chain. The [runtime](src/runtime.rs) feeds this input to the shared
+keyboard engine and queues boot keyboard and consumer reports. The MCU
+entry point, USB endpoint driver, persistent settings and ROM DFU transport
+still need integration. This crate does not yet produce a flashable image.
+
+## Runtime integration
+
+1. Construct `Inputs` from the board I/O implementation and a microsecond
+   delay. Use `runtime::Keyboard::default()` for the neutral keymap with
+   a 5 ms debounce and a 5 ms tap. Alternatively pass application settings
+   and tap time to `Keyboard::new`. The neutral defaults enable AltGr
+   fallthrough and no personal remap rules.
+2. Call `Keyboard::scan` with the inputs, delay and a clock returning
+   wrapping millisecond and microsecond timestamps. It samples the knob
+   after applying layer changes. The knob press is a regular debounced
+   key. Turning it produces a tap over the currently held keys.
+3. Call `Keyboard::poll` with the millisecond clock and a callback that
+   accepts one complete output or returns false. Route `Output::Keyboard`
+   to an eight-byte boot keyboard endpoint and `Output::Consumer` to a
+   separate two-byte little-endian consumer endpoint. Neither packet has
+   a report ID. Local action and text notifications go to the application.
+   Fn+Backslash only reports action `0x7c00` and never invokes the loader.
+4. On `Poll::Blocked`, retry the same output through `poll`. A tap's
+   delay begins after its down report is accepted. Scanning continues
+   through short stalls. When more than 32 items are pending, `scan`
+   returns `Backpressure` before reading any pins, reserving room for
+   the next complete scan. Continue draining output. Brief physical inputs
+   during a prolonged stall can go unobserved. On a host change call
+   `disconnect` to clear held state, partial turns and queued reports.
+   The 32-bit build caps resident `Keyboard` state at 16 KiB. Budget stack,
+   USB buffers and LED state separately.
+5. With `via` enabled, pass each 32-byte raw HID request to
+   `Keyboard::via` and return the resulting packet. Writes affect future
+   presses and completed turns. Matrix writes support basic keys, modifiers,
+   consumer keys, chords, valid layer selection and the bootloader
+   notification. Encoder writes support HID taps. Unsupported writes
+   return `0xff` without partially applying the buffer. Edits live in RAM,
+   survive a host disconnect and reset to defaults with VIA command 6.
 
 The MCU crate compiles the pins from the same board YAML, reserves USB and
 SWD, and checks for overlap with SPI and LED pins. The matrix uses open-drain
@@ -23,4 +59,9 @@ Credit to Glorious and Gigahawk. The owner's VIA file confirms 320F:5044
 and the 11 by 8 matrix. The ISO plate needs its own layout. The rev2 uses
 a different MCU and bootloader.
 
-Run `cargo test --manifest-path gmmk-pro-rev1/Cargo.toml --features via`.
+Run from the repository root, with and without `--features via`.
+
+```powershell
+cargo test --locked --offline --manifest-path gmmk-pro-rev1/Cargo.toml --features via
+cargo build --locked --offline --release --target thumbv7em-none-eabihf --manifest-path gmmk-pro-rev1/Cargo.toml --features via
+```
