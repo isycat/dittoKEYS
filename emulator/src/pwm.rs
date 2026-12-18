@@ -64,6 +64,23 @@ impl Capture {
             })
     }
     pub(super) fn verify_benchmark(&self) {
+        // The second chip completes each frame. Its fixed-length DMA
+        // transfers have identical durations, so start and completion
+        // intervals are equal in the LED bus model.
+        let mut gaps: Vec<_> = self.pages[1]
+            .windows(2)
+            .filter(|pair| pair[0].0 >= crate::lighting::SETUP_US)
+            .map(|pair| pair[1].0 - pair[0].0)
+            .collect();
+        gaps.sort_unstable();
+        let n = gaps.len();
+        assert!(n > 0);
+        println!(
+            "PWM frame spacing median/p99/max µs [{}, {}, {}]",
+            gaps[n / 2],
+            gaps[n * 99 / 100],
+            gaps[n - 1]
+        );
         let mut start = None;
         let mut count = 0;
         for (us, colors) in self
