@@ -28,10 +28,15 @@ mod serial;
 // Exercise the Web Serial Link used by the optional updater, with a fake
 // job in place of the app's flash workflow. No device erase or write opcodes.
 #[cfg(feature = "loader-test")]
-struct Job;
+#[derive(Default)]
+struct Job(std::rc::Rc<std::cell::RefCell<Option<serial::Selection>>>);
 
 #[cfg(feature = "loader-test")]
-async fn execute(link: &mut impl firmware_image::update::device::Link, _: Job) -> Result<String> {
+async fn execute(
+    link: &mut impl firmware_image::update::device::Link,
+    job: Job,
+    selected: serial::Selection,
+) -> Result<String> {
     let transport = |e| {
         assert_eq!(e, firmware_image::update::Error::Transport);
         "Transport".to_string()
@@ -52,6 +57,7 @@ async fn execute(link: &mut impl firmware_image::update::device::Link, _: Job) -
         .await
         .map_err(transport)?;
     assert_eq!(block, image().bytes[..500]);
+    *job.0.borrow_mut() = Some(selected);
     Ok("All replies matched".to_owned())
 }
 
@@ -151,13 +157,28 @@ pub async fn exercise() {
         ("reject", "Transport", 1),
     ] {
         install("serial", mode);
-        let result = serial::update(Job).await;
+        let result = serial::update(Job::default(), None).await;
         if expected.is_empty() {
             assert_eq!(result.unwrap(), "All replies matched");
         } else {
             assert!(result.unwrap_err().contains(expected), "{mode}");
         }
         verify(count != 0, count);
+    }
+    #[cfg(feature = "loader-test")]
+    for mode in ["reopen", "changed_port", "unplugged"] {
+        install("serial", mode);
+        let first = Job::default();
+        let saved = first.0.clone();
+        serial::update(first, None).await.unwrap();
+        let port = saved.borrow_mut().take().unwrap();
+        let result = serial::update(Job::default(), Some(port)).await;
+        match mode {
+            "reopen" => assert_eq!(result.unwrap(), "All replies matched"),
+            "changed_port" => assert!(result.unwrap_err().contains("SAM-BA")),
+            _ => assert!(result.unwrap_err().contains("NetworkError")),
+        }
+        verify(true, if mode == "reopen" { 8 } else { 4 });
     }
     for (mode, expected, count) in [
         ("composite", "", 1),
