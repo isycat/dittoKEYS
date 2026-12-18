@@ -9,7 +9,7 @@ use compost_foundation::{alignment::Alignment as ContentAlignment, modifier::Cli
 mod data;
 #[path = "source_editor.rs"]
 mod source;
-use data::{Board, Fields, LABELS, Plan};
+use data::{Board, Fields, Plan};
 use std::sync::OnceLock;
 
 #[derive(Clone)]
@@ -377,8 +377,9 @@ fn inputs(ui: Ui, indices: &'static [usize]) {
                     .modifier(Modifier::new().weight(1.))
                     .item_spacing(Dp(5.))
                     .children(move || {
-                        title(LABELS[i], 13., MUTED);
-                        field(LABELS[i], w.fields[i].clone(), move |text| {
+                        let label = w.plan.label(i);
+                        title(label, 13., MUTED);
+                        field(label, w.fields[i].clone(), move |text| {
                             edit(ui, |s| {
                                 s.fields[i] = text;
                                 s.message = None;
@@ -423,13 +424,13 @@ fn inspector(ui: Ui, width: f64) {
                 });
             });
             title("Key lighting", 16., INK);
-            note(
-                "Optional effect position (0–224, 0–64). Leave both fields empty to omit it. Clear all five wiring fields for an unlit key.",
-                MUTED,
-            );
             inputs(ui, &[6, 7]);
-            inputs(ui, &[8, 9]);
-            inputs(ui, &[10, 11, 12]);
+            if w.plan.matrix_leds {
+                note("The LED follows the key’s matrix position.", MUTED);
+            } else {
+                inputs(ui, &[8, 9]);
+                inputs(ui, &[10, 11, 12]);
+            }
         });
     });
 }
@@ -495,6 +496,60 @@ pub fn show(ui: Ui, width: f64) {
 mod tests {
     use super::*;
     const PAIR: &str = "---\nunits: key\nkeys:\n  a: {m: [0, 0], at: [0, 0], extra: 7}\n  b: {m: [0, 1], at: [1, 0]}\n...\n";
+
+    #[test]
+    fn additional_board_layouts_keep_driver_wiring_and_unlit_knobs() {
+        for (board, source, count, matrix) in [
+            (
+                include_str!("../../gmmk-pro-rev1/board.yaml"),
+                include_str!("../../gmmk-pro-rev1/hardware_layout.yaml"),
+                83,
+                false,
+            ),
+            (
+                include_str!("../../ak820-pro/board.yaml"),
+                include_str!("../../ak820-pro/hardware_layout.yaml"),
+                82,
+                true,
+            ),
+        ] {
+            let parsed = Arc::new(Board::parse(board).unwrap());
+            let plan = Plan::load(source)
+                .unwrap()
+                .check(Some(parsed.clone()))
+                .unwrap();
+            assert_eq!(plan.keys.len(), count);
+            assert_eq!(plan.matrix_leds, matrix);
+            let knob = plan.keys.iter().position(|k| k.id == "knob").unwrap();
+            let edited = plan.edit(Some(knob), &plan.keys[knob].fields).unwrap();
+            let roundtrip = data::parse(&edited.export().unwrap()).unwrap();
+            assert_eq!(
+                roundtrip["keys"]["knob"]["led"],
+                data::parse(source).unwrap()["keys"]["knob"]["led"]
+            );
+            let swapped = edited.swap(0, 1).unwrap();
+            let yaml = swapped.export().unwrap();
+            let check = Plan::load_with_board(&yaml, Some(parsed)).unwrap();
+            if matrix {
+                assert!(edited.swap(0, knob).is_err());
+                assert_eq!(check.keys[0].fields[8..10], plan.keys[1].fields[8..10]);
+                assert!(Plan::load(&source.replacen("led: [0, 0]", "led: [0, 1]", 1)).is_err());
+            } else {
+                assert_eq!(check.label(9), "SW");
+                assert_eq!(check.label(12), "CS blue");
+                assert_eq!(check.keys[0].fields[8..], plan.keys[0].fields[8..]);
+                for (i, value) in [(9, "13"), (10, "19")] {
+                    let mut fields = plan.keys[0].fields.clone();
+                    fields[i] = value.into();
+                    assert!(
+                        plan.edit(Some(0), &fields)
+                            .unwrap_err()
+                            .contains("AW20216S")
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn ctrl_round_trip_and_wiring_checks() {
