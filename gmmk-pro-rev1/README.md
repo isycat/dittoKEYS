@@ -8,7 +8,7 @@ The [input driver](src/input.rs) scans all eleven rows and reads both knob
 contacts. It resolves a full turn step through the active layer's current
 parent chain. The [runtime](src/runtime.rs) feeds this input to the shared
 keyboard engine and queues boot keyboard and consumer reports. The MCU
-entry point, USB endpoint driver, persistent settings and ROM DFU transport
+entry point, USB endpoint driver, physical storage backend and ROM DFU transport
 still need integration. This crate does not yet produce a flashable image.
 
 ## Runtime integration
@@ -42,8 +42,37 @@ still need integration. This crate does not yet produce a flashable image.
    presses and completed turns. Matrix writes support basic keys, modifiers,
    consumer keys, chords, valid layer selection and the bootloader
    notification. Encoder writes support HID taps. Unsupported writes
-   return `0xff` without partially applying the buffer. Edits live in RAM,
-   survive a host disconnect and reset to defaults with VIA command 6.
+   return `0xff` without partially applying the buffer. Edits take effect
+   in RAM and survive a host disconnect. VIA command 6 restores key and
+   encoder defaults while preserving layer parents.
+
+## Saving VIA edits
+
+The [storage adapter](src/storage.rs) requires the `via` feature. Supply
+two independent slots through `runtime::storage::Storage`. Call
+`keyboard.restore(&mut store)` before scanning. A fresh store returns
+`Ok(false)` and keeps the application defaults. After a successful edit
+or reset, `keyboard.pending_save()` lets the application coalesce changes
+and call `keyboard.save(&mut store)` during an idle period. A VIA reply
+acknowledges the RAM edit. Only a successful save confirms persistence.
+An identical record skips writing. On a storage error, report the failure
+and retry the pending save when the backend is available again.
+
+Each 559-byte record includes all three layers of keycodes in VIA order,
+both turn directions per layer, the parent graph, a layout identifier,
+a wrapping sequence number and a CRC-32. The backend owns an additional
+durable commit marker for each slot. Staging must invalidate the target
+marker before changing its data and must leave the other slot intact.
+The adapter reads back every byte before and after publishing the marker.
+An interrupted marker must read as staged. A lost commit reply can be
+retried without duplicating the write.
+
+The loader ignores incomplete stages and falls back to the previous copy
+on checksum failure. It refuses incompatible layouts, invalid actions,
+cyclic parents and ambiguous generations, leaving live settings untouched.
+CRC detects accidental corruption and provides no authentication.
+The [host tests](tests/storage/mod.rs) use an in-memory backend. No
+physical addresses, erase sizes or flash operations are assigned here.
 
 The MCU crate compiles the pins from the same board YAML, reserves USB and
 SWD, and checks for overlap with SPI and LED pins. The matrix uses open-drain
