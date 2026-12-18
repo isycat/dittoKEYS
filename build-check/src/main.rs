@@ -285,6 +285,22 @@ fn replay(root: &Path, run: &Path, qmk: &Path, compare_remaps: bool) -> Result<(
     for (mode, _) in MODES {
         play(mode, "baseline", true, &[("CTRL_EXPECT_PROTOCOL", mode)])?;
     }
+    let export = qmk.with_file_name("drop_ctrl_v1_isycat.layout.json");
+    for (mode, route) in [
+        ("native", "native"),
+        ("via", "via"),
+        ("both", "both-native"),
+        ("both", "both-via"),
+    ] {
+        let mut flags = vec![("CTRL_STORAGE", "shared"), ("CTRL_LIVE_LAYOUT", route)];
+        if export.is_file() {
+            flags.push((
+                "CTRL_VIA_EXPORT",
+                export.to_str().ok_or("invalid VIA export path")?,
+            ));
+        }
+        play(mode, "saved layout", true, &flags)?;
+    }
     play(
         "both",
         "extended",
