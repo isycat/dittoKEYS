@@ -54,6 +54,10 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub fn remaining(&self) -> usize {
+        CAPACITY - self.len
+    }
+
     pub fn push(&mut self, frame: Frame) -> Result<(), QueueError> {
         if self.len == CAPACITY {
             return Err(QueueError::Full);
