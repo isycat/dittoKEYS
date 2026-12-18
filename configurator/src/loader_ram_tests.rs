@@ -410,9 +410,15 @@ fn interrupted_update(dump: &[u8], firmware: &[u8]) {
         );
         assert!(cold.injected);
         let mut retry = boot(cold.board.unwrap().flash, Fault::None);
+        let mut reader = Ram::new(&mut retry);
+        let id = complete(device::identify(&mut reader)).unwrap();
+        let reviewed = complete(device::prepare_recovery(&mut reader, id, &record)).unwrap();
+        assert_eq!(retry.board.as_ref().unwrap().erases, 0);
         let mut restore = Ram::confirmed(&mut retry);
-        let id = complete(device::identify(&mut restore)).unwrap();
-        complete(device::recover(&mut restore, id, &record, |_| {})).unwrap();
+        let current = complete(device::identify(&mut restore)).unwrap();
+        let plan = complete(device::prepare_recovery(&mut restore, current, &record)).unwrap();
+        assert!(plan.matches_review(id, &record, reviewed.snapshot_digest()));
+        complete(plan.install(&mut restore, &record, |_| {})).unwrap();
         let board = retry.board.unwrap();
         assert!(board.flash == original, "{fault:?}");
         assert_eq!(board.control, 4);
