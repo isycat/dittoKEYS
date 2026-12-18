@@ -5,7 +5,47 @@ use crate::{
     archive::{self, Entry, Files},
     base, runtime, stock, workers,
 };
-use std::{env, fs, path::Path, process::Command};
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::Path,
+    process::Command,
+};
+
+fn checksums(dir: &Path) -> Result<()> {
+    let mut list = fs::File::create_new(dir.join("SHA256SUMS"))?;
+    for name in ["assemble", "kit.tar"] {
+        let mut hash = Sha256::new();
+        io::copy(&mut fs::File::open(dir.join(name))?, &mut hash)?;
+        writeln!(list, "{:x}  {name}", hash.finalize())?;
+    }
+    list.sync_all()?;
+    Ok(())
+}
+
+#[test]
+fn list_covers_only_the_release_artifacts_and_cannot_replace_an_existing_list() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    fs::create_dir_all(&root).unwrap();
+    let dir = root.join(format!("checksums-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("assemble"), b"abc").unwrap();
+    fs::write(dir.join("kit.tar"), b"").unwrap();
+    checksums(&dir).unwrap();
+    assert!(checksums(&dir).is_err());
+    assert_eq!(
+        fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+        concat!(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  assemble\n",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  kit.tar\n"
+        )
+    );
+    for file in ["assemble", "kit.tar", "SHA256SUMS"] {
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}
 
 fn workspace(dir: &Path, name: &str, files: &mut Files) -> Result<()> {
     for item in fs::read_dir(dir)? {
@@ -40,6 +80,8 @@ pub fn run(args: &[String]) -> Result<()> {
     runtime::prepare(&t, &mut system)?;
     let workers = dir.join("workers");
     workers::build(&t, &system, &workers)?;
+    system.retain(|name, _| !archive::assembler_input(name));
+    fs::copy(workers.join("assemble"), dir.join("assemble"))?;
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let stage = dir.join("workspace");
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
@@ -98,6 +140,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut f = fs::File::create_new(&out)?;
     archive::write(&mut f, &files)?;
     f.sync_all()?;
+    checksums(&dir)?;
     println!(
         "Prepared {} ({}, {} files and links, {} bytes)",
         out.display(),
