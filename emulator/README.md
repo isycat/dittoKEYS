@@ -221,6 +221,59 @@ In the A-to-B settings test, the controller holds STATUS.READY low during page p
 
 The host requires a full slot readback before the native commit reply. A positive erase delay starts with eight valid A-to-C records. The test protects the newest block and separately boots from each incomplete prefix of the four replacement pages after erasure. Each boot must still produce C without rewriting storage. This checks recovery at page boundaries only. The model does not simulate torn bits within a page, brownouts, instruction fetch stalls, real erase durations or SmartEEPROM wear leveling.
 
+### Balanced edge timing sweep
+
+Use the combined ARM ELF, the original v12 application and a clean shell
+with the variables from the first example. Keep the 5 ms debounce setting
+in the linked image. This additional diagnostic runs all four USB phases
+internally. Leave `CTRL_FRAME_US` and `CTRL_TRAFFIC` unset.
+
+```powershell
+$env:CTRL_BENCH = "1"
+foreach ($load in "idle", "via") {
+    $env:CTRL_EDGE_SWEEP = $load
+    & $emu $elf $qmk
+    if ($LASTEXITCODE) { throw "A sweep failed" }
+    $env:CTRL_BENCH_REMAP = "1"
+    & $emu $elf $qmk
+    if ($LASTEXITCODE) { throw "Remap sweep failed" }
+    Remove-Item Env:CTRL_BENCH_REMAP
+}
+Remove-Item Env:CTRL_BENCH, Env:CTRL_EDGE_SWEEP
+```
+
+For each group of 16 taps, the sweep uses the original millisecond of each
+press and moves the sub-millisecond offset to the center of a different
+sixteenth of the tick. It preserves the hold duration and physical modifier
+sequence. Each image sees the same 64 taps at each USB frame offset of
+0, 250, 500 and 750 µs. The sweep checks equal coverage of all 16 timer
+bins, every HID packet, gradient and frame workload. It counts faster,
+equal and slower deliveries for 256 matched presses and 256 releases.
+The pooled median, p95 and maximum summarize the distribution. Setting
+`CTRL_COMPARE=1` requires all original strict comparisons to pass at every
+phase. A tie still misses the gate. Without it, the sweep lists misses
+and enforces the correctness and workload checks.
+
+Both modes run the usual lighting setup. After setup, `idle` sends no
+configuration traffic. In `via`, each tap triggers a 28-byte read of the
+first 14 base-layer keycodes on the first USB frame at least 4 ms after
+the edge. Both images must return the same complete 32-byte reply.
+The Rust image polls its emulated USB endpoints. The v12 path invokes
+its original raw HID callback at the scheduled frame and inspects the
+response buffer on return. The reported service interval ends there or
+at Rust's IN submission. It excludes host acknowledgement and the v12
+USB interrupt wrapper. The older `CTRL_TRAFFIC` exercises a different
+mix including native requests on Rust.
+
+The timing breakdown separates the wait for the modeled row strobe, time
+to the first submitted keyboard packet, extra remap packets and the wait
+for USB delivery of the target report. A first submission within 5 ms of
+the strobe fails the Rust sweep. The v12 millisecond counter can produce
+shorter elapsed intervals depending on tick alignment. Those measurements
+remain in the results. The before/on/after counts use the first USB poll
+after the row observation plus 5 ms as a diagnostic bound. Neither the
+debounce code nor the measured latencies are adjusted.
+
 ### Interpreting timing
 
 `CTRL_BENCH_REMAP` adds four holds to the benchmark. Each of Alt, Ctrl, Ctrl+Alt and Ctrl+Shift remains down through four repetitions of Left, Left, Right, Right. The 16 ms taps begin 28,137 µs apart within a group. Latency ends at the report containing the transformed usage or its release. The full packet comparison also checks every intermediate modifier and F22 report. With both images supplied, `CTRL_COMPARE` requires lower scan instruction counts at median and p99 and lower modeled host press and release times at median and p95.
