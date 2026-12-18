@@ -37,6 +37,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .typescript(false)
         .generate(&dir)?;
     fs::write(dir.join("index.html"), include_str!("../index.html"))?;
+    fs::write(
+        dir.join("Inter-LICENSE.txt"),
+        include_bytes!("../../configurator/fonts/Inter-LICENSE"),
+    )?;
     println!("Built {}", dir.display());
     Ok(())
 }

@@ -13,6 +13,10 @@ Use that exact address because the server validates the Host header. Press
 Ctrl+C to stop the server before rebuilding or replacing assets.
 
 The package uses release optimizations for the WASM app and its renderer.
+Ship `Inter-LICENSE.txt` alongside `index.html`, `configurator.js` and
+`configurator_bg.wasm`. The app embeds Inter Regular as a fallback for
+keyboard symbols absent from Roboto. The unmodified font and its SIL Open
+Font License come from `compost-ui-cosmic-text` 0.1.0, under `fonts/`.
 To check an existing package without starting a server, set
 `DITTOKEYS_BUNDLE` to the firmware build directory used to package it.
 This developer test uses Node.js 20+ to instantiate the module with its
@@ -22,6 +26,21 @@ definition. It does not start the UI or contact a keyboard.
 ```powershell
 cargo test --offline --locked --manifest-path web-package/Cargo.toml --test browser packaged_configurator -- --ignored --nocapture
 ```
+
+### Display smoke test
+
+After packaging, use Node.js 22+ and a local Chromium browser to render
+the app at 100% and 150%. The test defaults to Microsoft Edge on Windows.
+For other installations set `DITTOKEYS_CHROMIUM` to the browser executable.
+
+```powershell
+cargo test --offline --locked --manifest-path web-package/Cargo.toml --test display -- --ignored --nocapture
+```
+
+The test starts a temporary loopback server and a headless browser with a
+fresh profile. It blocks external page requests and device permissions,
+checks the canvas dimensions and arrow glyphs, clicks AltGr, and saves
+`target/web-display-*.png`. It closes the server and browser on exit.
 
 ## Optional browser compiler
 

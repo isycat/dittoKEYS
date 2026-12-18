@@ -19,6 +19,7 @@ impl Fixture {
             "index.html",
             "configurator.js",
             "configurator_bg.wasm",
+            "Inter-LICENSE.txt",
             "r-1.ext2",
             "other.ext2",
         ] {
@@ -54,6 +55,7 @@ fn isolated_and_exact_paths_only() {
         ("/index.html", "text/html"),
         ("/configurator.js", "text/javascript"),
         ("/configurator_bg.wasm", "application/wasm"),
+        ("/Inter-LICENSE.txt", "text/plain; charset=utf-8"),
     ] {
         let r = request(&files, "GET", url, "");
         assert!(r.starts_with("HTTP/1.1 200"));
