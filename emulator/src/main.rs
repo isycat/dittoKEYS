@@ -15,6 +15,7 @@ mod peripherals;
 mod power;
 mod pwm;
 mod remote;
+mod settle;
 mod storage;
 mod suspend;
 mod sweep;
@@ -181,6 +182,7 @@ impl Scenario {
 struct Machine {
     qmk: bool,
     sweep: Option<sweep::Sweep>,
+    settle: Option<settle::Rows>,
     via_interrupt: u64,
     remap_bench: bool,
     scenario: Scenario,
@@ -235,6 +237,13 @@ impl Machine {
         });
         assert!(frame < 1000);
         let sweep = phase.map(|us| sweep::Sweep::new(remap_bench, us));
+        let settle = env::var_os("CTRL_SETTLE").map(|_| {
+            assert!(
+                !qmk && sweep.is_none(),
+                "CTRL_SETTLE expects a single packed CTRL ELF"
+            );
+            settle::Rows::default()
+        });
         let mut usb = usb::Host::new(frame, traffic, scenario);
         if let Some(s) = &sweep {
             usb.sweep(s);
@@ -242,6 +251,7 @@ impl Machine {
         Self {
             qmk,
             sweep,
+            settle,
             via_interrupt: u64::MAX,
             remap_bench,
             scenario,
@@ -613,6 +623,9 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
                 m.stop_at = m.count;
             }
             peripherals::access(cpu, kind == MemType::WRITE, address, value as u32);
+            if cpu.get_data().settle.is_some() && cpu.get_data().epoch != 0 {
+                settle::access(cpu, kind == MemType::WRITE, address, value as u32);
+            }
             true
         },
     )
@@ -660,6 +673,9 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
     }
     let m = cpu.get_data();
     assert_ne!(m.epoch, 0, "startup timed out");
+    if let Some(rows) = &m.settle {
+        rows.verify(m.rate);
+    }
     println!(
         "SP minimum {:08x}, stack used {} bytes",
         m.low_sp,

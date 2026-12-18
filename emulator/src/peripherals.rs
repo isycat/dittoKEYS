@@ -194,6 +194,13 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             m.scans.push(m.count)
         }
     }
+    if m.settle.is_none() {
+        sample(cpu, row);
+    }
+}
+
+pub(super) fn sample(cpu: &mut Cpu, row: u32) {
+    let m = cpu.get_data_mut();
     let ms = m.elapsed_us() / 1000;
     let mut pins = 255u8;
     if let Some(t) = &m.usb.transfer {

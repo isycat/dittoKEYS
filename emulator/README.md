@@ -221,6 +221,37 @@ In the A-to-B settings test, the controller holds STATUS.READY low during page p
 
 The host requires a full slot readback before the native commit reply. A positive erase delay starts with eight valid A-to-C records. The test protects the newest block and separately boots from each incomplete prefix of the four replacement pages after erasure. Each boot must still produce C without rewriting storage. This checks recovery at page boundaries only. The model does not simulate torn bits within a page, brownouts, instruction fetch stalls, real erase durations or SmartEEPROM wear leveling.
 
+### Packed CTRL row timing
+
+Run this diagnostic with one Rust ELF in a fresh shell. The default
+scenarios continue to latch key inputs at row selection. Here the emulator
+updates the active-low column bits at the firmware's PA.IN read. It checks
+the order PB04–09, PA10–11, PB10–12 and requires each OUTCLR to be followed
+by one PA.IN read and the matching OUTSET. Every measured read must follow
+OUTCLR by at least 10 µs. The check starts with the first full-speed scan.
+The timed stop may leave the last row or scan incomplete.
+
+```powershell
+$env:CTRL_SETTLE = "1"
+$env:CTRL_MATRIX = "1"
+& $emu $elf
+Remove-Item Env:CTRL_MATRIX
+$env:CTRL_BENCH = "1"
+$env:CTRL_TRAFFIC = "1"
+& $emu $elf
+Remove-Item Env:CTRL_SETTLE, Env:CTRL_BENCH, Env:CTRL_TRAFFIC
+```
+
+The minimum, median, p99 and maximum OUTCLR-to-IN intervals use the
+instruction clock before rounding to microseconds. The check models
+the programmed wait. Physical propagation and contact bounce still need
+board measurements. Do not mix this trace with `CTRL_EDGE_SWEEP`, which
+uses the original row-selection convention for both images.
+
+Benchmarks also report PWM frame spacing at median, p99 and maximum.
+The second LED driver's equal-length DMA transfers mark successive full
+frames. Spacing excludes setup and includes delays during HID processing.
+
 ### Balanced edge timing sweep
 
 Use the combined ARM ELF, the original v12 application and a clean shell
