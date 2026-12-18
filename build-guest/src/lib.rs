@@ -64,6 +64,15 @@ pub fn verify(reply: &[u8]) -> Result<Vec<u8>, String> {
 // request and reply to a single browser build, including compiler errors.
 const PREFIX: usize = 16;
 pub const BROWSER_REQUEST_LIMIT: usize = PREFIX + 5 + LIMIT;
+
+/// Older i686 images use untagged files. Reject them during packaging,
+/// before a browser has downloaded or cached a mismatched compiler.
+pub fn prepared_marker(triple: &str) -> &str {
+    match triple {
+        "i686-unknown-linux-gnu" => "i686-unknown-linux-gnu browser-id-v1",
+        other => other,
+    }
+}
 pub const BROWSER_REPLY_LIMIT: usize =
     PREFIX + 5 + (drop_ctrl_v1::APPLICATION.end - drop_ctrl_v1::APPLICATION.start) as usize;
 

@@ -31,7 +31,7 @@ fn main() -> std::io::Result<()> {
             return Err(std::io::Error::other("expected a fresh guest workspace"));
         }
         compiler::qualify(root, cargo)?;
-        return fs::write("/work/.ditto-prepared", host);
+        return fs::write("/work/.ditto-prepared", build_guest::prepared_marker(host));
     }
     let compile = |source: &str, via: bool| {
         fs::write("/work/dittoKEYS/isycat/src/game_mode.rs", source).map_err(|e| e.to_string())?;

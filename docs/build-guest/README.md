@@ -78,6 +78,8 @@ trap - EXIT
 
 Warmup runs the same six builds and edit checks in the worker's offline build environment. It writes `/work/.ditto-prepared` only after success. Keep the Cargo cache, revision file and compiled artifacts at their original paths. Review the image contents for credentials and unrelated files before packaging.
 
+The i686 marker includes the browser protocol version. Both packagers reject an earlier worker that cannot echo build IDs. Rebuild and warm a fresh disk with the matching worker, then assign a new image name. Retain the original marker on older images.
+
 ## Pack and verify
 
 Use GNU tar and a version of [mke2fs](https://man7.org/linux/man-pages/man8/mke2fs.8.html) built with libarchive support for `-d -`. Set `SOURCE_DATE_EPOCH` to the recorded release timestamp in seconds. A new output file is required.

@@ -139,8 +139,10 @@ pub(super) fn inspect(root: &Path, target: Target, warm: bool) -> Result<()> {
     if !warm {
         return Ok(());
     }
-    if fs::read_to_string(contained("work/.ditto-prepared")?)? != target.triple() {
-        return Err("wrong warm build architecture".into());
+    if fs::read_to_string(contained("work/.ditto-prepared")?)?
+        != build_guest::prepared_marker(target.triple())
+    {
+        return Err("wrong warm build architecture or compiler protocol".into());
     }
     if fs::read_to_string(contained("work/dittoKEYS/.ditto-edit")?)? != "6" {
         return Err("expected six release builds and no user requests".into());

@@ -129,7 +129,11 @@ impl Ext2 {
 
     fn check(&mut self) -> Result<()> {
         let work = self.find(2, "work")?;
-        self.marker(work, ".ditto-prepared", b"i686-unknown-linux-gnu")?;
+        self.marker(
+            work,
+            ".ditto-prepared",
+            build_guest::prepared_marker("i686-unknown-linux-gnu").as_bytes(),
+        )?;
         let project = self.find(work, "dittoKEYS")?;
         self.marker(project, ".ditto-edit", b"6")?;
         for name in ["input", "output"] {
@@ -233,6 +237,73 @@ pub fn prepare(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiler_disk_requires_the_matching_browser_protocol() -> Result<()> {
+        // Model the direct blocks read by the packager. This fixture has
+        // no boot code, block allocation tables or executable payloads.
+        use std::io::Write;
+        const B: usize = 1024;
+        let mut data = vec![0u8; 12 * B];
+        let put = |buf: &mut [u8], at: usize, n: u32| {
+            buf[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        };
+        for (offset, n) in [(0, 8), (4, 12), (40, 8), (56, 0x1ef53), (88, 128)] {
+            put(&mut data, B + offset, n);
+        }
+        put(&mut data, 2 * B + 8, 3);
+        for (id, entries) in [
+            (2, &[(3, "work"), (4, "input"), (5, "output")][..]),
+            (3, &[(6, ".ditto-prepared"), (7, "dittoKEYS")]),
+            (4, &[]),
+            (5, &[]),
+            (7, &[(8, ".ditto-edit")]),
+        ] {
+            let ino = 3 * B + 128 * (id - 1);
+            put(&mut data, ino, 0x4000);
+            put(&mut data, ino + 4, B as u32);
+            put(&mut data, ino + 40, (id + 3) as u32);
+            for (i, &(target, name)) in entries.iter().enumerate() {
+                let at = (id + 3) * B + i * 32;
+                let len = if i + 1 == entries.len() {
+                    B - i * 32
+                } else {
+                    32
+                };
+                put(&mut data, at, target);
+                put(&mut data, at + 4, (name.len() as u32) << 16 | len as u32);
+                data[at + 8..at + 8 + name.len()].copy_from_slice(name.as_bytes());
+            }
+        }
+        let path = env::temp_dir().join(format!("ditto-guest-marker-{}.ext2", std::process::id()));
+        let mut out = File::create_new(&path)?;
+        let current = build_guest::prepared_marker("i686-unknown-linux-gnu");
+        for marker in [
+            "i686-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            current,
+        ] {
+            for (id, text) in [(6, marker), (8, "6")] {
+                let ino = 3 * B + 128 * (id - 1);
+                put(&mut data, ino, 0x8000);
+                put(&mut data, ino + 4, text.len() as u32);
+                put(&mut data, ino + 40, (id + 3) as u32);
+                let at = (id + 3) * B;
+                data[at..at + text.len()].copy_from_slice(text.as_bytes());
+            }
+            out.rewind()?;
+            out.write_all(&data)?;
+            out.flush()?;
+            let result = Ext2::open(&path)?.check();
+            if marker == current {
+                result?;
+            } else {
+                assert!(result.unwrap_err().to_string().contains(".ditto-prepared"));
+            }
+        }
+        drop(out);
+        fs::remove_file(path)
+    }
 
     #[test]
     fn image_id_cannot_be_a_path() {
