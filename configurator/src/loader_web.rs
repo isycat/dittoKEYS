@@ -1,5 +1,10 @@
 //! A single user-selected Web Serial session for checking or updating a CTRL.
-use super::{Result, reason};
+use super::Result;
+#[cfg(not(feature = "loader-test"))]
+use super::reason;
+#[cfg(feature = "loader-test")]
+use firmware_image::update::Error;
+#[cfg(not(feature = "loader-test"))]
 use firmware_image::{
     Image,
     samba::{Preview, Probe},
@@ -101,8 +106,7 @@ pub(super) struct Port {
 
 impl Port {
     #[cfg(feature = "loader-test")]
-    #[allow(dead_code)]
-    pub(super) async fn send_bytes(&mut self, data: &[u8]) -> Result<()> {
+    async fn send_bytes(&mut self, data: &[u8]) -> Result<()> {
         let bytes = Uint8Array::from(data);
         let operation = call(&self.writer, "write", &Array::of1(&bytes))?;
         timed(&operation, 1000)
@@ -112,8 +116,7 @@ impl Port {
     }
 
     #[cfg(feature = "loader-test")]
-    #[allow(dead_code)]
-    pub(super) async fn pause_ms(&mut self, ms: u32) -> Result<()> {
+    async fn pause_ms(&mut self, ms: u32) -> Result<()> {
         let timer = Promise::new(&mut |resolve, reject| {
             if let Err(e) = call(
                 &js_sys::global(),
@@ -220,6 +223,17 @@ impl firmware_image::update::device::Link for Port {
     }
 }
 
+#[cfg(feature = "loader-test")]
+impl super::ram::Wire for Port {
+    async fn send(&mut self, data: &[u8]) -> std::result::Result<(), Error> {
+        self.send_bytes(data).await.map_err(|_| Error::Transport)
+    }
+    async fn pause(&mut self, ms: u32) -> std::result::Result<(), Error> {
+        self.pause_ms(ms).await.map_err(|_| Error::Transport)
+    }
+}
+
+#[cfg(not(feature = "loader-test"))]
 async fn compare(mut probe: Probe<'_>, link: &mut Port) -> Result<Preview> {
     let deadline = Date::now() + 60_000.;
     let mut buf = [0u8; 500];
@@ -293,6 +307,7 @@ async fn with_port<T>(
     Ok(value)
 }
 
+#[cfg(not(feature = "loader-test"))]
 pub(super) async fn check(image: &Image, backup: &[u8]) -> Result<Preview> {
     let probe = Probe::new(image, backup).map_err(reason)?;
     with_port(&select().await?, async move |link| {

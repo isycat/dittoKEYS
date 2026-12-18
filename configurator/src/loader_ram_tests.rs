@@ -1,5 +1,5 @@
-//! In-memory SAM-BA monitor for the host RAM transport. No serial port.
-//! The peer implements the mailbox ABI independently of the host code.
+// In-memory SAM-BA monitor for the host RAM transport. No serial port.
+// The peer implements the mailbox ABI independently of the host code.
 use super::{Ram, Wire};
 use firmware_image::update::{Error, device::Link};
 use std::task::{Context, Poll, Waker};

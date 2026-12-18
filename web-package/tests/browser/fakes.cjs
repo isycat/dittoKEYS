@@ -11,8 +11,14 @@ let session;
 const serial = {
     async requestPort(options) {
         assert.deepEqual(options, {filters: [usb]});
-        assert.equal(++selections, 1, 'Confirmation must reuse the reviewed port');
-        assert(!opened, 'A job must use a single port session');
+        if (mode === 'firmware') {
+            assert.equal(sessions, 2 * selections, 'Only a new review can open the chooser');
+            assert(!opened || closed);
+            selections++;
+        } else {
+            assert.equal(++selections, 1, 'Confirmation must reuse the reviewed port');
+            assert(!opened, 'A job must use a single port session');
+        }
         let reader;
         return {
             getInfo() { return mode === 'wrong' || (closed && mode === 'changed_port') ? {} : usb; },
@@ -27,6 +33,11 @@ const serial = {
                 this.writable = new WritableStream({
                     write(data) {
                         reports++;
+                        if (mode === 'firmware') {
+                            const reply = fixture.monitor_packet(data);
+                            for (let i = 0; i < reply.length; i += 61) reader.enqueue(reply.slice(i, i + 61));
+                            return;
+                        }
                         if (mode === 'reject') throw new DOMException('Disconnected', 'NetworkError');
                         if (mode === 'pending_write') return stalled();
                         if (mode === 'no_reply') return;
@@ -165,5 +176,13 @@ const watchdog = setTimeout(() => { throw Error('Transport test stalled'); }, 45
 const version = new Uint8Array(32);
 version[0] = 1;
 assert.deepEqual([...via.via_reply(version).slice(0, 3)], [1, 0, 12]);
-fixture.session_exercise().then(() => fixture.exercise())
+fixture.session_exercise().then(() => via.exercise_probe()).then(() => fixture.exercise())
+    .then(async () => {
+        install('serial', 'firmware');
+        await fixture.serial_firmware();
+        assert.equal(selections, 2);
+        assert.equal(sessions, 4);
+        assert(closed);
+        console.log('Web Serial review, install and restore passed with', reports, 'stream writes');
+    })
     .then(() => require('./backup.cjs')(fixture)).finally(() => clearTimeout(watchdog));

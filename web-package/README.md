@@ -138,7 +138,7 @@ cargo test --offline --locked --manifest-path web-package/Cargo.toml --bin web-p
 ## Scope and tests
 
 To exercise the actual Web Serial and WebHID Rust modules against simulated
-devices, use Node.js 20+, the `wasm32-unknown-unknown` target and cached Cargo
+devices, use Node.js 20+, the `wasm32-unknown-unknown` and `thumbv7em-none-eabihf` targets and cached Cargo
 dependencies. From the repository root run
 
 ```powershell
@@ -149,6 +149,13 @@ The test substitutes both browser APIs in Node, including streams, composite
 HID devices and permission failures. It checks reply fragmentation, timeouts
 and cleanup without opening hardware or using the network. A real browser's
 permission prompts, USB drivers and hardware timing remain untested.
+
+The Web Serial test runs install and restore against an in-memory CTRL.
+Each action opens a fresh chooser for review and reopens its selected port
+for confirmation. The production WASM transport sends the compiled SRAM
+helpers and receives fragmented replies. The peer models the mailbox
+commands without executing ARM instructions. It compares all 256 KiB after
+each session and checks that the reset vector page is programmed last.
 
 The server opens only `index.html`, `configurator.js`,
 `configurator_bg.wasm` and the explicitly selected image. It rejects symlinks

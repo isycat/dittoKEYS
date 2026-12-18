@@ -2,7 +2,7 @@
 use super::*;
 #[cfg(any(not(feature = "loader-test"), all(windows, test)))]
 use firmware_image::Image;
-#[cfg(any(not(feature = "loader-test"), test, target_family = "wasm"))]
+#[cfg(any(not(feature = "loader-test"), test))]
 use firmware_image::samba::Error as ProbeError;
 #[cfg(target_family = "wasm")]
 #[path = "loader_web.rs"]
@@ -82,7 +82,7 @@ impl Check {
     }
 }
 
-#[cfg(any(not(feature = "loader-test"), test, target_family = "wasm"))]
+#[cfg(any(not(feature = "loader-test"), test))]
 fn reason(e: ProbeError) -> String {
     match e {
         ProbeError::Mismatch(address) => {
