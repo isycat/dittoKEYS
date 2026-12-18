@@ -97,6 +97,7 @@ pub(super) struct Job {
 }
 
 use super::ram::{Ram, Wire};
+#[cfg(windows)]
 use firmware_image::update::Error;
 #[cfg(windows)]
 impl Wire for Serial {
@@ -109,15 +110,6 @@ impl Wire for Serial {
     async fn pause(&mut self, ms: u32) -> std::result::Result<(), Error> {
         std::thread::sleep(Duration::from_millis(ms.into()));
         Ok(())
-    }
-}
-#[cfg(target_family = "wasm")]
-impl Wire for web::Port {
-    async fn send(&mut self, data: &[u8]) -> std::result::Result<(), Error> {
-        self.send_bytes(data).await.map_err(|_| Error::Transport)
-    }
-    async fn pause(&mut self, ms: u32) -> std::result::Result<(), Error> {
-        self.pause_ms(ms).await.map_err(|_| Error::Transport)
     }
 }
 #[cfg(windows)]

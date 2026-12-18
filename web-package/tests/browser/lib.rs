@@ -3,7 +3,6 @@
 use firmware_image::{
     Image,
     drop_ctrl_v1::{APPLICATION, check_binary},
-    samba::Error,
 };
 use wasm_bindgen::prelude::*;
 
@@ -69,7 +68,8 @@ const RAW_USAGE: u16 = 0x61;
 trait Transport {
     async fn exchange(&mut self, packet: Packet) -> Result<Packet>;
 }
-fn reason(e: Error) -> String {
+#[cfg(not(feature = "loader-test"))]
+fn reason(e: firmware_image::samba::Error) -> String {
     format!("{e:?}")
 }
 #[allow(dead_code)]
@@ -78,18 +78,31 @@ mod hid;
 #[path = "../../../configurator/src/loader_web.rs"]
 mod serial;
 
-// Exercise the Web Serial Link used by the optional updater, with a fake
-// job in place of the app's flash workflow. No device erase or write opcodes.
+#[cfg(feature = "loader-test")]
+#[path = "../../../configurator/src/loader_ram.rs"]
+mod ram;
+#[cfg(feature = "loader-test")]
+mod update;
+
+// Basic stream tests send only read commands. The full updater test runs
+// separately against the in-memory SAM-BA transaction peer.
 #[cfg(feature = "loader-test")]
 #[derive(Default)]
-struct Job(std::rc::Rc<std::cell::RefCell<Option<serial::Selection>>>);
+struct Job(
+    std::rc::Rc<std::cell::RefCell<Option<serial::Selection>>>,
+    Option<update::Step>,
+);
 
 #[cfg(feature = "loader-test")]
 async fn execute(
-    link: &mut impl firmware_image::update::device::Link,
+    link: &mut impl ram::Wire,
     job: Job,
     selected: serial::Selection,
 ) -> Result<String> {
+    if let Some(step) = job.1 {
+        *job.0.borrow_mut() = Some(selected);
+        return step.run(link).await;
+    }
     let transport = |e| {
         assert_eq!(e, firmware_image::update::Error::Transport);
         "Transport".to_string()
@@ -177,8 +190,9 @@ async fn keyboard() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "loader-test"))]
 #[wasm_bindgen]
-pub async fn exercise() {
+pub async fn exercise_probe() {
     let app = image();
     for (mode, expected, count) in [
         ("normal", "", 24),
@@ -198,6 +212,10 @@ pub async fn exercise() {
         }
         verify(count != 0, count);
     }
+}
+
+#[wasm_bindgen]
+pub async fn exercise() {
     #[cfg(feature = "loader-test")]
     for (mode, expected, count) in [
         ("normal", "", 4),
