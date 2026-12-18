@@ -7,6 +7,10 @@ use keyboard_core::engine::{Rule, Settings};
 use std::{cell::RefCell, rc::Rc};
 use stm32f303::{Io, Port};
 
+#[cfg(feature = "via")]
+#[path = "storage/mod.rs"]
+mod storage;
+
 struct Switches {
     rows: [u16; ROWS],
     rotor: u16,

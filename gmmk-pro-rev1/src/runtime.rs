@@ -3,6 +3,10 @@ use crate::{COLS, DEFAULT, Knob, Map, ROWS, input::Inputs};
 use keyboard_core::engine::{Engine, Event, Report, Settings};
 use stm32f303::Io;
 
+#[cfg(feature = "via")]
+#[path = "storage.rs"]
+pub mod storage;
+
 const CELLS: usize = ROWS * COLS;
 
 /// Neutral keymap defaults. Applications can supply their own remap rules,
@@ -135,6 +139,8 @@ pub struct Keyboard {
     engine: Engine<CELLS>,
     queue: Queue,
     tap_ms: u32,
+    #[cfg(feature = "via")]
+    pending_save: bool,
 }
 // Limit the runtime's resident state separately from transport and stack.
 #[cfg(target_pointer_width = "32")]
@@ -151,6 +157,8 @@ impl Keyboard {
             knob: Knob::default(),
             engine: Engine::new(settings),
             tap_ms,
+            #[cfg(feature = "via")]
+            pending_save: false,
             queue: Queue {
                 items: [Item::Delay; CAPACITY],
                 head: 0,
@@ -166,7 +174,12 @@ impl Keyboard {
     }
 
     pub fn set_parent(&mut self, layer: usize, parent: usize) -> bool {
-        self.map.set_parent(layer, parent)
+        let accepted = self.map.set_parent(layer, parent);
+        #[cfg(feature = "via")]
+        if accepted {
+            self.pending_save = true;
+        }
+        accepted
     }
 
     /// Cancel pending taps, reports and partial gestures before changing
@@ -238,23 +251,16 @@ impl Keyboard {
             return;
         }
         self.knob.via(&mut self.map, packet);
+        if matches!(packet[0], 5 | 6 | 0x13 | 0x15) {
+            self.pending_save = true;
+        }
     }
 
     #[cfg(feature = "via")]
     fn valid_write(&self, p: &[u8; 32]) -> bool {
-        let hid = |code: u16| {
-            matches!(code, 0 | 1)
-                || code <= 0x1fff && matches!(code as u8,4..=0xa4|0xa8..=0xae|0xe0..=0xe7)
-        };
-        let key = |code: u16| {
-            hid(code)
-                || code == 0x7c00
-                || (matches!(code,0x5200..=0x523f|0x5260..=0x527f)
-                    && usize::from(code & 31) < self.map.layers.len())
-        };
         match p[0] {
-            5 => key(u16::from_be_bytes([p[4], p[5]])),
-            0x15 => hid(u16::from_be_bytes([p[4], p[5]])),
+            5 => valid_key(u16::from_be_bytes([p[4], p[5]])),
+            0x15 => valid_tap(u16::from_be_bytes([p[4], p[5]])),
             0x13 => {
                 // Validate the final big-endian words before changing any
                 // byte, including unaligned VIA writes crossing a key.
@@ -272,7 +278,7 @@ impl Keyboard {
                             *byte = p[4 + (at - start)];
                         }
                     }
-                    if !key(u16::from_be_bytes(bytes)) {
+                    if !valid_key(u16::from_be_bytes(bytes)) {
                         return false;
                     }
                 }
@@ -281,4 +287,17 @@ impl Keyboard {
             _ => true,
         }
     }
+}
+
+#[cfg(feature = "via")]
+fn valid_tap(code: u16) -> bool {
+    matches!(code, 0 | 1) || code <= 0x1fff && matches!(code as u8,4..=0xa4|0xa8..=0xae|0xe0..=0xe7)
+}
+
+#[cfg(feature = "via")]
+fn valid_key(code: u16) -> bool {
+    valid_tap(code)
+        || code == 0x7c00
+        || (matches!(code,0x5200..=0x523f|0x5260..=0x527f)
+            && usize::from(code & 31) < crate::ENCODER.len())
 }
