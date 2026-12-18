@@ -248,3 +248,83 @@ fn assert_alignment(r: &HeadlessRenderer) {
 fn rail_at_150_percent() {
     check_position(1.5);
 }
+
+// Replay the density update used by Compost's ScaleFactorChanged handler
+// within one virtual window. This does not touch the OS monitor settings.
+#[test]
+#[ignore = "Requires a graphics adapter"]
+fn monitor_transition() {
+    fn open(scale_factor: f64, width: u32, height: u32) -> HeadlessRenderer {
+        let mut r = super::entry()
+            .into_headless(HeadlessConfig {
+                width,
+                height,
+                scale_factor,
+                ..Default::default()
+            })
+            .unwrap();
+        r.render_frames(6);
+        click(&mut r, "AltGr", width, height);
+        r.pointer_move(MOUSE_POINTER_ID, PxPosition::from_f32_xy(1., 1.));
+        r.render_frames(36);
+        r
+    }
+    // Keep logical size for the first three moves, physical size for the
+    // final two. At 1280 physical pixels 150% also crosses the rail breakpoint.
+    let cases = [
+        (1.5, 1920, 1350),
+        (1.25, 1600, 1125),
+        (1., 1280, 900),
+        (1.5, 1280, 900),
+        (1., 1280, 900),
+    ];
+    let mut r = open(1., 1280, 900);
+    let mut previous = (1280, 900);
+    for (scale, width, height) in cases {
+        let reference = open(scale, width, height);
+        let expected = bounds(&reference, "AltGr", width);
+        let fresh = reference.read_pixels().unwrap();
+        drop(reference);
+        r.run(|| compost_ui::dp::set_scale_factor(scale));
+        if previous != (width, height) {
+            r.resize(width, height);
+            previous = (width, height);
+        }
+        r.render_frames(6);
+        assert!(
+            r.inspect_components()
+                .matching_label("a: å")
+                .next()
+                .is_some()
+        );
+        let actual = bounds(&r, "AltGr", width);
+        let count = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
+        let name = format!("monitor-{width}-{}", (scale * 100.) as u32);
+        let pixels = r.read_pixels().unwrap();
+        let diff = fresh
+            .chunks_exact(4)
+            .zip(pixels.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        println!("{name}: {count} key bounds differ, {diff} pixels differ");
+        compost_ui::headless::write_png_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/{name}.png")),
+            width,
+            height,
+            &pixels,
+        )
+        .unwrap();
+        assert_eq!(count, 0, "{name}: hit areas changed after the move");
+        assert_eq!(diff, 0, "{name}: moved window differs from a fresh render");
+        click(&mut r, "Base", width, height);
+        assert!(
+            r.inspect_components()
+                .matching_label("a: A")
+                .next()
+                .is_some()
+        );
+        click(&mut r, "AltGr", width, height);
+        r.pointer_move(MOUSE_POINTER_ID, PxPosition::from_f32_xy(1., 1.));
+        r.render_frames(36);
+    }
+}

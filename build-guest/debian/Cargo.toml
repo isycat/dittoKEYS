@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "guest-base"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+object = { version = "0.39.1", default-features = false, features = ["read_core", "elf", "std"] }
+sha2 = "0.10.9"
