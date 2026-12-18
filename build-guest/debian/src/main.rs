@@ -225,6 +225,10 @@ fn main() -> Result<()> {
     let mut files = base(&target, dir, hash, rest.is_empty())?;
     if let Some(output) = rest.first() {
         runtime::prepare(&target, &mut files)?;
+        if let Some(dir) = rest.get(1) {
+            workers::build(&target, &files, Path::new(dir))?;
+        }
+        files.retain(|name, _| !archive::assembler_input(name));
         let mut file = fs::File::create_new(output)?;
         archive::write(&mut file, &files)?;
         file.sync_all()?;
@@ -233,9 +237,6 @@ fn main() -> Result<()> {
             files.len(),
             file.metadata()?.len()
         );
-        if let Some(dir) = rest.get(1) {
-            workers::build(&target, &files, Path::new(dir))?;
-        }
     }
     Ok(())
 }

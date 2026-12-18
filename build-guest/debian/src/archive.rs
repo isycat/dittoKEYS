@@ -85,12 +85,20 @@ fn allowed(path: &str, t: &Target) -> bool {
         ) || (name.starts_with("crt") && name.ends_with(".o"));
     }
     if dir == format!("usr/lib/{}", t.lib) || dir == format!("lib/{}", t.lib) {
-        return name.contains(".so")
+        return assembler_input(path)
+            || name.contains(".so")
             || name.ends_with(".o")
             || name.ends_with("_nonshared.a")
             || matches!(name, "libpthread.a" | "librt.a" | "libutil.a" | "libdl.a");
     }
     false
+}
+// These larger static libraries are needed only when linking the Linux
+// release tool. Never add them to the installed compiler filesystem.
+pub fn assembler_input(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap();
+    matches!(name, "libc.a" | "libresolv.a" | "libm.a" | "libmvec.a")
+        || (name.starts_with("libm-") && name.ends_with(".a"))
 }
 pub fn clean(path: &str) -> bool {
     path.len() <= 256

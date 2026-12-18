@@ -1,6 +1,7 @@
 # Assemble the Linux build kit from release archives
 
-`guest-base` prepares a single `kit.tar` for the [Linux image builder](../../docs/build-guest/README.md#provision-and-warm).
+`guest-base` prepares `kit.tar` and a matching standalone Linux `assemble`
+executable for the [Linux image builder](../../docs/build-guest/README.md#provision-and-warm).
 It runs on a trusted release checkout, including Windows. It verifies
 input hashes, reads Debian package payloads, selects the runtime and GNU
 linker, cross-links the project's Linux workers, checks their ELF imports,
@@ -8,8 +9,11 @@ assembles the stock Rust sysroot and stages the vendored firmware workspace.
 It never invokes a Debian maintainer script, a Rust installer or any of
 the binaries in the downloaded archives.
 
-The output is an input to provisioning. It needs isolated Linux warmup,
-ext2 packing and a real boot test before distribution. The desktop kit
+The Linux release builder needs no system Rust toolchain. The assembler
+is a static position-independent executable. The worker inside the kit
+uses the guest's own Cargo and rustc. The builder still needs a compatible
+kernel and standard Linux release tools for isolated warmup, ext2 packing
+and a real boot test before distribution. The desktop kit
 also needs [QEMU and a kernel](../../build-vm/README.md).
 
 ## Release workstation
@@ -74,21 +78,28 @@ $desktop = '515e692f2c4121c6fcec444ef100cc18f79a991910615f3a88c8b7becfc94d2f'
 ```powershell
 & $tool kit web-i686 target/debian-web $web $manifest $rust target/debian-web/release1
 & $tool kit desktop-x86_64 target/debian-guest $desktop $manifest $rust target/debian-guest/release1
-Get-FileHash target/debian-web/release1/kit.tar, target/debian-guest/release1/kit.tar
+Get-Content target/debian-web/release1/SHA256SUMS, target/debian-guest/release1/SHA256SUMS
 ```
 
-Transfer only the resulting `kit.tar` to the corresponding disposable
-Linux builder and verify its digest. Extract into a fresh directory as
-root inside the isolated builder to preserve ownership and modes.
+Transfer `assemble`, `kit.tar` and `SHA256SUMS` from the chosen output
+directory to a disposable Linux builder. Verify the checksum list
+against the trusted workstation before using it. The web assembler is
+i686 and needs a kernel that supports 32-bit x86 executables. Extract
+into a fresh directory as root inside the isolated builder to preserve
+ownership and modes.
 
 ```sh
+sha256sum --check SHA256SUMS
+chmod 755 assemble
 mkdir kit
 tar --numeric-owner -xf kit.tar -C kit
-assemble provision web-i686 kit guest-root
+./assemble provision web-i686 kit guest-root
 ```
 
 Use the matching kind for desktop. Continue with the
 [warm and pack steps](../../docs/build-guest/README.md#provision-and-warm).
+Use `./assemble pack` for the final pack command. The packer invokes
+`/usr/bin/tar`, `/usr/sbin/mke2fs` and `/usr/sbin/e2fsck` in the builder.
 The kit already supplies `base/`, `rust/`, `workspace/`, `ditto-build` and
 the desktop-only `ditto-init`. Keep the Linux `assemble` executable outside
 the kit.
