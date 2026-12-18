@@ -6,6 +6,8 @@
 #[cfg(feature = "build")]
 mod build;
 #[cfg(feature = "build")]
+pub mod flash;
+#[cfg(feature = "build")]
 pub use build::{available_pins, inputs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -9,11 +9,24 @@ fn unique_keys(source: &str) -> Result<(), String> {
     let mut parser = Parser::new(source.chars());
     loop {
         let (event, _) = parser.next().map_err(|e| e.to_string())?;
+        if stack.len() > 32 {
+            return Err("board nesting exceeds 32 levels".into());
+        }
+        match event {
+            Alias(_)
+            | Scalar(_, _, 1.., _)
+            | Scalar(_, _, _, Some(_))
+            | MappingStart(1..)
+            | SequenceStart(1..) => {
+                return Err("expected plain YAML without aliases, anchors or tags".into());
+            }
+            _ => {}
+        }
         if let Some(Some((key, seen))) = stack.last_mut() {
             if *key {
                 if let Scalar(name, ..) = &event {
                     if !seen.insert(name.clone()) {
-                        return Err(format!("duplicate board field {name}"));
+                        return Err(format!("duplicate field {name}"));
                     }
                 } else if !matches!(event, MappingEnd) {
                     return Err("expected scalar board field".into());
@@ -33,18 +46,26 @@ fn unique_keys(source: &str) -> Result<(), String> {
     }
 }
 
+pub(super) fn document(source: &str) -> Result<Yaml, String> {
+    if source.len() > 64 * 1024 {
+        return Err("board exceeds 64 KiB".into());
+    }
+    if source.trim_end().lines().last() != Some("...") {
+        return Err("end the YAML document with ... on its own line".into());
+    }
+    unique_keys(source)?;
+    let mut docs = YamlLoader::load_from_str(source).map_err(|e| e.to_string())?;
+    if docs.len() != 1 || docs[0].as_hash().is_none() {
+        return Err("expected exactly one YAML mapping".into());
+    }
+    Ok(docs.pop().unwrap())
+}
+
 /// Generate a constant for inclusion alongside the generated keymap.
 /// The chip name selects the MCU crate. Package limits apply before any
 /// bit shifts, including when a board reserves pins for other peripherals.
 pub fn inputs(source: &str) -> Result<String, String> {
-    if source.trim_end().lines().last() != Some("...") {
-        return Err("end board.yaml with ...".into());
-    }
-    unique_keys(source)?;
-    let docs = YamlLoader::load_from_str(source).map_err(|e| e.to_string())?;
-    let [board] = docs.as_slice() else {
-        return Err("expected one board".into());
-    };
+    let board = &document(source)?;
     let Wiring {
         chip,
         rows,
@@ -85,6 +106,7 @@ pub fn available_pins(board: &Yaml) -> Result<Vec<u8>, String> {
 }
 
 fn wiring(board: &Yaml) -> Result<Wiring, String> {
+    crate::flash::for_board(board)?;
     let (chip, n) = match (board["chip"].as_str(), &board["package"]) {
         (Some("rp2040"), Yaml::BadValue) => ("rp2040", 30),
         (Some("rp2350"), p) if p.as_str() == Some("A") => ("rp2350", 30),

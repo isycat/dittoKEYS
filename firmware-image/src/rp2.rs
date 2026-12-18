@@ -2,22 +2,15 @@
 //! needs a YAML parser to validate images.
 use firmware_image::uf2::{Error, Family, Target};
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
     fs::File,
     io::{Read, Seek, Write},
     ops::Range,
     path::Path,
 };
-use yaml_rust::{
-    Yaml,
-    parser::{Event, Parser},
-    scanner::TScalarStyle,
-};
+use yaml_rust::Yaml;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const XIP: u32 = 0x1000_0000;
-const SECTOR: u32 = 4096;
 
 struct Board {
     target: Target,
@@ -32,86 +25,20 @@ fn integer(name: &str, value: &Yaml) -> Result<u32> {
 }
 
 fn descriptor(text: &str) -> Result<Board> {
-    use Event::*;
-    if text.trim_end().lines().last() != Some("...") {
-        return Err("end the YAML document with ... on its own line".into());
-    }
-    // YamlLoader silently replaces duplicate keys. Consume yaml-rust's
-    // parsed events so a repeated flash limit cannot override an earlier one.
-    let mut parser = Parser::new(text.chars());
-    let mut next = || parser.next().map(|(event, _)| event);
-    if next()? != StreamStart || next()? != DocumentStart || next()? != MappingStart(0) {
-        return Err("expected one YAML mapping".into());
-    }
-    let mut fields = BTreeMap::new();
-    loop {
-        let name = match next()? {
-            MappingEnd => break,
-            Scalar(name, _, 0, None) => name,
-            _ => return Err("expected a scalar field name".into()),
-        };
-        let value = match next()? {
-            Scalar(text, TScalarStyle::Plain, 0, None) => Yaml::from_str(&text),
-            Scalar(text, _, 0, None) => Yaml::String(text),
-            _ => return Err(format!("expected a scalar value for {name}").into()),
-        };
-        if fields.insert(name.clone(), value).is_some() {
-            return Err(format!("duplicate field {name}").into());
-        }
-    }
-    if next()? != DocumentEnd || next()? != StreamEnd {
-        return Err("expected exactly one YAML document".into());
-    }
-    let mut required = |key: &str| fields.remove(key).ok_or_else(|| format!("missing {key}"));
-    let family = match required("family")?.as_str() {
-        Some("rp2040") => Family::Rp2040,
-        Some("rp2350-arm-secure") => Family::Rp2350ArmSecure,
-        Some("rp2350-arm-nonsecure") => Family::Rp2350ArmNonSecure,
-        Some("rp2350-riscv") => Family::Rp2350RiscV,
-        _ => return Err("unsupported RP2 family, see firmware-image/README.md".into()),
+    use rp2_matrix::flash::{self, Family as BoardFamily};
+    let board = flash::parse(text)?;
+    let family = match board.family {
+        BoardFamily::Rp2040 => Family::Rp2040,
+        BoardFamily::Rp2350ArmSecure => Family::Rp2350ArmSecure,
+        BoardFamily::Rp2350ArmNonSecure => Family::Rp2350ArmNonSecure,
+        BoardFamily::Rp2350RiscV => Family::Rp2350RiscV,
     };
-    let size = integer("flash_bytes", &required("flash_bytes")?)?;
-    if !(SECTOR..=0x100_0000).contains(&size) || !size.is_multiple_of(SECTOR) {
-        return Err("flash_bytes must describe whole sectors within the first 16 MiB".into());
-    }
-    let start = integer("application_start", &required("application_start")?)?;
-    let end = integer("application_end", &required("application_end")?)?;
-    if start < XIP
-        || end > XIP + size
-        || start >= end
-        || !start.is_multiple_of(SECTOR)
-        || !end.is_multiple_of(SECTOR)
-    {
-        return Err("application must occupy whole sectors within the declared flash".into());
-    }
-    let spare = if family == Family::Rp2040 {
-        None
-    } else {
-        match required("rp2350_e10")? {
-            Yaml::Boolean(false) => None,
-            value => {
-                let address = integer("rp2350_e10 (false or reserved sector address)", &value)?;
-                if !(XIP..=XIP + size - SECTOR).contains(&address)
-                    || !address.is_multiple_of(SECTOR)
-                    || (start..end).contains(&address)
-                {
-                    return Err(
-                        "E10 requires a separate aligned sector within physical flash".into(),
-                    );
-                }
-                Some(address..address + SECTOR)
-            }
-        }
-    };
-    if let Some(key) = fields.keys().next() {
-        return Err(format!("unexpected field {key}").into());
-    }
     Ok(Board {
         target: Target {
             family,
-            flash: start..end,
+            flash: board.application,
         },
-        spare,
+        spare: board.spare,
     })
 }
 
@@ -167,7 +94,7 @@ pub(super) fn run(verify: bool, args: &[OsString]) -> Result<()> {
     extension(Path::new(yaml), "yaml")?;
     extension(Path::new(bin), "bin")?;
     let Board { target, spare } =
-        descriptor(std::str::from_utf8(&read(File::open(yaml)?, 8192)?)?)?;
+        descriptor(std::str::from_utf8(&read(File::open(yaml)?, 64 * 1024)?)?)?;
     let origin = integer(
         "link-origin",
         &Yaml::from_str(origin.to_str().ok_or("invalid link-origin")?),

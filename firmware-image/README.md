@@ -3,7 +3,7 @@
 ## Export and verify RP2040 or RP2350 UF2
 
 Use the optional `rp2-cli` feature with a trusted, contiguous raw flash
-binary from the board build. Supply the board's UF2 descriptor and the
+binary from the board build. Supply the board's `board.yaml` and the
 address of the first byte from the linker map. Use local files only.
 Writing a UF2 directly to a bootloader volume can trigger an update.
 
@@ -13,12 +13,26 @@ space from the binary, the UF2 file or the maximum supported XIP window.
 
 ```yaml
 ---
-family: rp2040
-flash_bytes: 8192
-application_start: 0x10000000
-application_end: 0x10001000
+name: Test fixture
+chip: rp2040
+matrix:
+  strobe: [GP1]
+  read: [GP2]
+  diodes: col_to_row
+  settle: 3us
+  release: 1us
+uf2:
+  family: rp2040
+  flash_bytes: 8192
+  application_start: 0x10000000
+  application_end: 0x10001000
 ...
 ```
+
+The board editor and scanner validate the same `uf2` fields. On RP2350
+specify `package: A` or `package: B` alongside `chip: rp2350`. Keep all
+flash fields inside `uf2`. The command also accepts older standalone
+descriptors with only the flash fields at the top level.
 
 - `flash_bytes` is the physical flash capacity in bytes, in whole 4 KiB
   sectors up to 16 MiB. The allowed application range uses XIP addresses

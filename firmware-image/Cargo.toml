@@ -8,7 +8,8 @@ publish = false
 
 [features]
 loader-test = []
-rp2-cli = ["dep:yaml-rust"]
+rp2-cli = ["dep:yaml-rust", "dep:rp2-matrix"]
 
 [dependencies]
 yaml-rust = { version = "0.4.5", optional = true }
+rp2-matrix = { path = "../rp2", features = ["build"], optional = true }
