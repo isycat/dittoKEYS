@@ -201,6 +201,8 @@ The [AK820 Pro radio interface](../../ak820-pro/README.md) runs on the keyboard 
 
 On the owner's AK820 Pro Windows layer, one knob press sends Play/Pause after the gesture window. A second press within that window sends Next immediately. Measure from the first press. Default to 300 ms and support 100–1000 ms in steps of 10 ms. Fn and Mac use immediate Mute. Clear pending gestures when changing hosts.
 
+The [AK820 Pro VIA adapter](../../ak820-pro/src/legacy.rs) preserves the four original Windows and Mac layers and their encoder turns. AltGr stays in the editor. Translate layer references in both directions. Keep the 27 board actions separate from text slots and reject exports that would discard a text binding on a wire layer.
+
 A keymap can declare board-specific actions in an optional `keycodes` mapping from names to 16-bit values. Keys and encoder turns use the same mapping. Built-in action names, layer expressions and legacy `custom_keycodes` slots stay reserved. The board implements the behaviour behind each value.
 
 The layout editor follows the board's lighting driver. On the GMMK Pro rev1 each AW20216S assignment uses one SW and three colour CS channels. Keep the unlit knob's explicit null assignment. On the AK820 Pro an LED shares the key's matrix coordinates, so it follows matrix edits and swaps automatically. The CTRL retains one CS and three SW channels per LED.

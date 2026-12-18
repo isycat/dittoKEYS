@@ -1,27 +1,23 @@
 use ak820_pro::board::*;
+use ak820_pro::legacy::{self, WireMap};
 use std::collections::BTreeMap;
 #[path = "../src/pins.rs"]
 mod pins;
 
-// Remove the editor's additional AltGr layer. Translate momentary layer
-// numbers only. All other code values must be identical to the binaries.
-fn qmk_table() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for layer in [0, 2, 3, 4] {
-        for binding in DEFAULT.keys[layer] {
-            let code = match binding.code {
-                0x5222 | 0x5224 => binding.code - 1,
-                n => n,
-            };
-            bytes.extend_from_slice(&code.to_le_bytes());
-        }
-    }
+// QMK stores compiled defaults little endian, VIA sends big endian.
+fn swap_words(bytes: &[u8]) -> Vec<u8> {
     bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|[a, b]| [*b, *a])
+        .collect()
 }
 
 #[test]
 fn all_360_bindings_and_separate_altgr_layer() {
-    let table = qmk_table();
+    let wire = WireMap::export(&DEFAULT, &ENCODER).unwrap();
+    let table = swap_words(wire.matrix());
     assert_eq!(table.len(), 720);
     let digest = table.iter().fold(2166136261u32, |h, &v| {
         (h ^ u32::from(v)).wrapping_mul(16777619)
@@ -31,9 +27,9 @@ fn all_360_bindings_and_separate_altgr_layer() {
         DEFAULT.layers.map(|l| l.name),
         ["base", "altgr", "fn", "mac", "mac_fn"]
     );
-    assert_eq!(DEFAULT.keys[0][84].code, 0x7e14);
+    assert_eq!(legacy::encode(DEFAULT.keys[0][84]), Ok(0x7e14));
     assert_eq!(DEFAULT.keys[0][85].code, 0x5222);
-    assert_eq!(DEFAULT.keys[0][14].code, 0x7e13);
+    assert_eq!(legacy::encode(DEFAULT.keys[0][14]), Ok(0x7e13));
     for layer in [2, 3, 4] {
         assert_eq!(DEFAULT.keys[layer][14].code, 0xa8);
     }
@@ -162,7 +158,8 @@ fn owner_geometry_keymaps_and_panel_initialization() {
         for suffix in ["", "_emdash"] {
             let bin = fs::read(root.join(format!("ak820pro_isycat_lcd-v{v}{suffix}.bin"))).unwrap();
             play_next_reference(&bin, !suffix.is_empty());
-            let table = qmk_table();
+            let wire = WireMap::export(&DEFAULT, &ENCODER).unwrap();
+            let table = swap_words(wire.matrix());
             let positions: Vec<_> = bin
                 .windows(table.len())
                 .enumerate()
@@ -171,7 +168,18 @@ fn owner_geometry_keymaps_and_panel_initialization() {
                 .collect();
             assert_eq!(positions.len(), 1);
             let start = positions[0];
-            assert_eq!(&bin[start - 16..start], &[0xa9, 0, 0xaa, 0].repeat(4));
+            let enc = &bin[start - 16..start];
+            assert_eq!(enc, swap_words(wire.encoder()));
+            let owner =
+                WireMap::from_bytes(&swap_words(&bin[start..start + 720]), &swap_words(enc))
+                    .unwrap();
+            let (mut map, mut turns) = (DEFAULT.clone(), ENCODER);
+            map.keys[0].fill(keyboard_core::Binding::NONE);
+            turns[0] = [0; 2];
+            owner.apply(&mut map, &mut turns);
+            assert_eq!(map, DEFAULT);
+            assert_eq!(turns, ENCODER);
+            assert_eq!(WireMap::export(&map, &turns).unwrap(), owner);
             let mut init = vec![0x3a, 0, 1, 5];
             if panel.inversion {
                 init.extend([0x21, 0, 0]);

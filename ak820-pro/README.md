@@ -16,7 +16,15 @@ The shared map inserts AltGr after Base. The reference test removes this layer a
 cargo test --manifest-path ak820-pro/Cargo.toml --offline --locked --features via -- --include-ignored
 ```
 
-The optional `via` feature exposes generated layout data for geometry checks. Keep using the owner's VIA definition for their current firmware. Some owner actions use numeric slots that dittoKEYS reserves for text. For example, 0x7E11 represents animation toggle in the original map. The binding's text field distinguishes these in memory. A live protocol adapter must translate these values and layer numbers before sending any edits. This crate does not implement that adapter or a live configurator connection.
+## Offline VIA keymap translation
+
+The optional `via` feature exposes generated layout data for geometry checks. Keep using the owner's VIA definition for their current firmware. This crate provides an offline adapter for keymap and knob edits. It does not open a device, persist changes or implement the lighting and settings menus.
+
+`legacy::WireMap::from_bytes` validates a 720-byte matrix and a 16-byte encoder table in big-endian QMK storage order. Each encoder pair stores clockwise first. VIA packets address direction 0 for counterclockwise and 1 for clockwise. Use `packet` to read or edit a staged map, then `apply` to copy its four layers into an editor map and turns array. A rejected packet leaves the staged map unchanged. `WireMap::export` converts editor settings back to the same wire order.
+
+The AltGr layer, its parent and its encoder bindings stay in the editor when importing or resetting a legacy map. Keep a separate editor copy to preserve them across sessions. Export rejects direct references to AltGr, changed parent relationships on the four exported layers, text actions on those layers, unused matrix switches with assigned actions and unsupported codes. Wire layer targets are translated even inside layer-tap and layer-modifier actions.
+
+The owner's 27 actions use 0x7E00 through 0x7E1A in YAML and on the wire. The compiled editor map relocates these to 0x7F00 through 0x7F1A. For example, legacy 0x7E11 means animation toggle while editor 0x7E11 is a text slot. Always use `legacy::decode` and `legacy::encode` to cross that boundary.
 
 ## Shared USB, Bluetooth and dongle dispatcher
 
