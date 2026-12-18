@@ -49,6 +49,7 @@ fn assets(root: &Path, image: Option<&str>) -> io::Result<Vec<Asset>> {
             "text/javascript; charset=utf-8",
         ),
         ("configurator_bg.wasm".to_owned(), "application/wasm"),
+        ("Inter-LICENSE.txt".to_owned(), "text/plain; charset=utf-8"),
     ];
     if let Some(id) = image {
         if id.is_empty()

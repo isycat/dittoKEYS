@@ -301,6 +301,8 @@ fn compact(label: &str) -> String {
         "RCtrl" => "RCt",
         "AltGr" => "AG",
         "RWin" => "RW",
+        "Vol +" if cfg!(target_family = "wasm") => "Vo+",
+        "Vol −" if cfg!(target_family = "wasm") => "Vo−",
         "Vol +" => "♪+",
         "Vol −" => "♪−",
         "Ctrl+Num 5" => "^N5",
@@ -350,6 +352,7 @@ pub fn text_label(t: &isycat::Text, both: bool) -> String {
             .map(|c| match c {
                 '\t' => '⇥',
                 '\n' => '↵',
+                '\r' if cfg!(target_family = "wasm") => '↩',
                 '\r' => '␍',
                 ' ' if v.trim().is_empty() => '␣',
                 _ => c,
@@ -912,7 +915,11 @@ fn detail(ui: Ui, width: f64) {
                 })
             }),
             0x7c00 => info("Enters the bootloader immediately.", 13., WARN),
-            0x7e06 => info("Hold for 500 ms and release to enter the bootloader.", 13., WARN),
+            0x7e06 => info(
+                "Hold for 500 ms and release to enter the bootloader.",
+                13.,
+                WARN,
+            ),
             0x7e0e => choice("Game mode settings", false, move || {
                 ui.with_mut(|s| s.navigate(Page::Game))
             }),

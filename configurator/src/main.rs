@@ -202,6 +202,15 @@ fn workspace(ui: Ui, width: f64) {
 
 #[compost]
 fn app() {
+    // The browser renderer has only Roboto and no system fallback for
+    // arrows, Shift, Enter or transparent key legends. Register the bundled
+    // Inter face once per session, before the first text measurement.
+    #[cfg(target_family = "wasm")]
+    let _fallback = remember(|| {
+        compost_components::md3::text::write_font_system()
+            .db_mut()
+            .load_font_data(include_bytes!("../fonts/Inter-Regular.ttf").to_vec());
+    });
     let ui = remember(Editor::default);
     shortcuts::install(ui);
     material_theme()
