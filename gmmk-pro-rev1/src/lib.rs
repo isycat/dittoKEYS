@@ -2,6 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 include!(concat!(env!("OUT_DIR"), "/map.rs"));
+pub mod input;
 
 #[cfg(feature = "via")]
 pub const VIA_DEFINITION: &str = include_str!(concat!(env!("OUT_DIR"), "/via.json"));
@@ -22,13 +23,18 @@ impl Default for Knob {
 }
 
 impl Knob {
-    pub fn turn(&self, mut layer: usize, clockwise: bool) -> Option<u16> {
+    pub fn turn(&self, layer: usize, clockwise: bool) -> Option<u16> {
+        self.resolve(&DEFAULT, layer, clockwise)
+    }
+
+    /// Respect the user's current layer parents, including edits after boot.
+    pub fn resolve(&self, map: &Map, mut layer: usize, clockwise: bool) -> Option<u16> {
         for _ in 0..ENCODER.len() {
             let code = self.0.get(layer)?[usize::from(clockwise)];
             if code != 1 {
                 return (code != 0).then_some(code);
             }
-            layer = DEFAULT.layers[layer].parent;
+            layer = map.layers[layer].parent;
         }
         None
     }

@@ -13,6 +13,7 @@ dependencies = [
  "aw20216s",
  "keyboard-config",
  "keyboard-core",
+ "stm32f303",
 ]
 
 [[package]]
@@ -103,6 +104,13 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "stm32f303"
+version = "0.1.0"
+dependencies = [
+ "yaml-rust",
 ]
 
 [[package]]
