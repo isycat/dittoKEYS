@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 include!(concat!(env!("OUT_DIR"), "/map.rs"));
 pub mod input;
+pub mod leds;
 pub mod runtime;
 
 #[cfg(feature = "via")]

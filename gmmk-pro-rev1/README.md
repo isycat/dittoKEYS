@@ -59,6 +59,34 @@ Credit to Glorious and Gigahawk. The owner's VIA file confirms 320F:5044
 and the 11 by 8 matrix. The ISO plate needs its own layout. The rev2 uses
 a different MCU and bootloader.
 
+## LED output
+
+Call `leds::Leds::init(inputs.led_bus(), delay_us, current)` before scanning.
+Use `leds::MAX_CURRENT` for the reference current or a lower value to limit
+it. After rendering with `frames`, pass the result to
+`leds.flush(inputs.led_bus(), &pages)` between scans. The initial flush
+writes both chips. Subsequent flushes skip identical pages. A failed
+initialization disables both chips. A failed transfer invalidates that
+chip's cached page, so the next flush retries it using the latest colors.
+These writes are synchronous. SPI status checks cannot detect a missing
+or unpowered LED controller. Timing and actual light output remain untested
+on hardware.
+
+The [QMK rev1 SPI selection](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/keyboards/gmmk/pro/rev1/config.h)
+uses SPI1. The shared pin definitions label PA6 as MOSI and PA7 as MISO.
+The [ChibiOS SPI setup](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/platforms/chibios/drivers/spi_master.c)
+puts both pins in [alternate function 5](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/platforms/chibios/drivers/spi_master.h).
+Our YAML uses the hardware roles in the [STM32F303xB/C datasheet, page 38](https://www.st.com/resource/en/datasheet/stm32f303vc.pdf#page=38).
+PA5 clocks the bus, PA6 receives and PA7 transmits. The STM32F303xC
+[SPI and SYSCFG registers](https://github.com/STMicroelectronics/cmsis-device-f3/blob/master/Include/stm32f303xc.h)
+provide no SPI1 data pin swap.
+
+The [reference AW20216S driver](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/drivers/led/aw20216s.c)
+and its [register definitions](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/drivers/led/aw20216s.h)
+specify mode 0, MSB first, divisor 4, a 2 ms reset delay per chip and
+150 for both current and scaling. PC13 enables both drivers. Active-low
+PB13 and PB14 each select one 216-byte PWM page.
+
 Run from the repository root, with and without `--features via`.
 
 ```powershell
