@@ -1,8 +1,18 @@
 # AK820 Pro wireless keyboard interface
 
-This standalone `no_std` Rust library runs on the keyboard side of the CH582F link. It has no dependencies, allocator, radio firmware or hardware access. It implements the UART protocol and mode and pairing controls. A board HAL, Sonix firmware image, LCD, VIA integration and hardware validation remain separate work.
+This standalone `no_std` Rust library runs on the keyboard side of the CH582F link. It uses the local `keyboard-core` report and typing engines without an allocator. A board HAL, Sonix firmware image, LCD, VIA integration and hardware validation remain separate work.
 
-## Integration
+## Shared USB, Bluetooth and dongle dispatcher
+
+Construct `Dispatcher` with the first debounced panel sample, actual knob levels, remembered slot and host text timing. Supply further panel samples with `set_panel`. Read `panel()` for platform and charge state. During a handover `status()` still describes the outgoing radio route until its releases have drained.
+
+Feed debounced matrix edges to `shortcut` with the active keymap's Fn, Swedish AltGr and Shift state. It consumes Fn+Q/W/E/R/P, the knob push and Swedish A/O/E combinations. Feed other keys to the keymap and submit each resulting complete `Report` through `report`. The caller decides when ordinary Right Alt enables the Swedish shortcuts. Feed quadrature samples to `knob`, or submit a remapped usage with `tap`. On backpressure retry the same input before later inputs. The 32-entry queue stores each typed character once and reserves two entries for a knob turn.
+
+Call `receive` for UART bytes and transmit acknowledgements as described below. Call `poll` with the USB lock bits and separate USB and UART callbacks. Accept each output in full or return false. Wireless input waits for connection and uses the radio's lock bits. Changing hosts discards unsent input and cancels typing. Held keys stay suppressed until released. The outgoing host gets releases before selection. Signal a real USB detach with `usb_detached` so a missing endpoint cannot block the switch. An expired final radio release is retried on the same host. An outgoing host can still miss a release if its link fails through the retry window. Check `Transmission::Expired` in the caller.
+
+The dispatcher tests feed ten AltGr+A presses during Bluetooth reconnection and compare all 100 generated keyboard reports after reconnection with Num Lock on. Separate tests exercise borrowing and restoring Num Lock over USB and changing hosts during an Alt code. These tests run without physical devices.
+
+## Direct radio integration
 
 1. Configure UART2 for 115200 baud, 8N1, full duplex. Construct `Radio::new(Slot::from_profile(saved_byte), now_ms)` and pass the debounced slider position to `mode`. Save `status().slot.profile()` only when the selected Bluetooth slot changes. The reference stores ASCII digits 1 through 3. Other values default to slot 1. USB and dongle modes retain that choice.
 2. Map Fn+Q/W/E to `Button::Select` for slots One/Two/Three, Fn+P to `Button::Pair` and Fn+R to `Button::Dongle`. Feed both edges to `button`. Slot selection takes effect on press. Release after the configured hold requests pairing on the current slot. The default is 1000 ms.

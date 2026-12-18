@@ -54,6 +54,20 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub fn empty(&self) -> bool {
+        self.len == 0
+    }
+
+    // A transmitted frame owns the next ACK. Let it finish before changing
+    // profile, but never start another queued frame for the previous host.
+    pub fn discard_unsent(&mut self) {
+        let frame = self.frames[self.head].bytes();
+        let release = self.len > 0
+            && matches!(frame[0], 0xa1 | 0xa3)
+            && frame[1..frame.len() - 1].iter().all(|&b| b == 0);
+        self.len = usize::from(release || self.sent_at.is_some());
+    }
+
     pub fn remaining(&self) -> usize {
         CAPACITY - self.len
     }

@@ -62,6 +62,7 @@ impl Turn {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Knob {
     a: bool,
     b: bool,
