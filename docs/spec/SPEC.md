@@ -197,6 +197,8 @@ The [GMMK preflight](../../firmware-image/src/gmmk_pro.rs) distinguishes the fiv
 
 The [AK820 Pro radio interface](../../ak820-pro/README.md) runs on the keyboard side. Queue Bluetooth reports in order through reconnection, including each press and release of an Alt code. Sample both transport contacts together with Bluetooth taking priority. The knob uses two edges per step. Reserve space for its press and release together. Preserve the radio firmware.
 
+A keymap can declare board-specific actions in an optional `keycodes` mapping from names to 16-bit values. Keys and encoder turns use the same mapping. Built-in action names, layer expressions and legacy `custom_keycodes` slots stay reserved. The board implements the behaviour behind each value.
+
 The [RP2040 and RP2350 scanners](../../rp2/README.md) use the board's ordered GPIO lists and timing. Require an explicit RP2350 package so the compiler can reject pins unavailable on the smaller package. Reserve onboard connections and other peripherals before assigning matrix pins. The compiler fixtures supply no defaults for the owner's PCB.
 
 For RP2350 boards requiring the [E10 workaround](https://github.com/raspberrypi/picotool/blob/master/elf2uf2/elf2uf2.cpp), specify a dedicated unpartitioned erase sector outside the application. Never derive that sector from an imported file.
