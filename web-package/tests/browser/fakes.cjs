@@ -1,10 +1,12 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fixture = require(process.argv[2]);
+const via = require(process.argv[3]);
 const usb = {usbVendorId: 0x03eb, usbProductId: 0x6124};
 const raw = {vendorId: 0x04d8, productId: 0xeed2, usagePage: 0xff60, usage: 0x61};
 const stalled = () => new Promise(() => {});
 let mode, opened, closed, reports, listener, selections, sessions;
+let session;
 
 const serial = {
     async requestPort(options) {
@@ -45,13 +47,17 @@ const serial = {
 const hid = {
     async requestDevice(options) {
         assert.deepEqual(options, {filters: [raw]});
+        if (session) assert.equal(++selections, 1);
         if (mode === 'denied') throw new DOMException('Denied', 'NotAllowedError');
         if (mode === 'cancelled') return [];
         const standard = {...raw, collections: [{usagePage: 1, usage: 6}]};
         const device = {
             ...raw, collections: [raw], opened,
             async open() { assert(!opened); opened = true; },
-            async close() { closed = true; },
+            async close() {
+                closed = true;
+                if (session) session.resolve();
+            },
             addEventListener(name, fn) {
                 assert.equal(name, 'inputreport');
                 assert(!listener);
@@ -65,6 +71,13 @@ const hid = {
             async sendReport(id, data) {
                 reports++;
                 assert.equal(id, 0);
+                if (session) {
+                    await Promise.resolve();
+                    const bytes = new Uint8Array(40);
+                    bytes.set(sessionReply(data), 4);
+                    listener({reportId: 0, data: new DataView(bytes.buffer, 4, 32)});
+                    return;
+                }
                 assert.deepEqual(data, new Uint8Array(32).fill(0xd0));
                 if (mode === 'pending_write') return stalled();
                 if (mode === 'reject') throw new DOMException('Disconnected', 'NetworkError');
@@ -106,6 +119,51 @@ globalThis.verify = (expected, count) => {
     assert(!listener);
 };
 
+globalThis.begin_session = scenario => {
+    assert(!session);
+    install('hid', scenario);
+    session = {commands: []};
+    session.done = new Promise(resolve => {session.resolve = resolve;});
+};
+function sessionReply(data) {
+    const cmd = data[0];
+    session.commands.push(cmd);
+    if (mode === 'interruption' && cmd === 0xd4 && data[1] !== 0)
+        throw new DOMException('Disconnected', 'NetworkError');
+    const reply = (mode === 'via' ? via.via_reply : fixture.native_reply)(data);
+    if (mode === 'bad-readback' && cmd === 0xd3 && session.commands.includes(0xd5)
+        && data[1] === 0 && data[2] === 0) reply[4] ^= 1;
+    if (cmd === 0xd0) {
+        if (mode === 'version') reply[13]++;
+        if (mode === 'layout' || (mode === 'changed-layout' && session.commands.includes(0xd3)))
+            reply[20] ^= 1;
+    }
+    return reply;
+}
+globalThis.session_closed = async () => {
+    await session.done;
+    const commands = session.commands;
+    assert(opened && closed && !listener);
+    assert.equal(selections, 1);
+    if (['via', 'layout', 'version'].includes(mode)) {
+        assert.deepEqual(commands, [0xd0]);
+    } else {
+        const count = cmd => commands.filter(c => c === cmd).length;
+        const committed = ['commit', 'bad-readback'].includes(mode);
+        const upload = committed || ['stale', 'failed-save'].includes(mode);
+        const chunks = Math.ceil(1952 / 28);
+        assert.equal(count(0xd7), 1);
+        assert.equal(count(0xd3), committed ? 2 * chunks : chunks);
+        assert.equal(count(0xd4), upload ? chunks : mode === 'interruption' ? 2 : 0);
+        assert.equal(count(0xd5), upload ? 1 : 0);
+    }
+    session = undefined;
+};
+
 // An unresolved Promise alone does not keep Node alive. Detect hangs explicitly.
-const watchdog = setTimeout(() => { throw Error('Transport test stalled'); }, 30000);
-fixture.exercise().then(() => require('./backup.cjs')(fixture)).finally(() => clearTimeout(watchdog));
+const watchdog = setTimeout(() => { throw Error('Transport test stalled'); }, 45000);
+const version = new Uint8Array(32);
+version[0] = 1;
+assert.deepEqual([...via.via_reply(version).slice(0, 3)], [1, 0, 12]);
+fixture.session_exercise().then(() => fixture.exercise())
+    .then(() => require('./backup.cjs')(fixture)).finally(() => clearTimeout(watchdog));

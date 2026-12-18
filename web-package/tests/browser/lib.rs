@@ -8,6 +8,33 @@ use firmware_image::{
 use wasm_bindgen::prelude::*;
 
 mod backup;
+#[cfg(feature = "native")]
+#[path = "../../../configurator/src/connection.rs"]
+mod connection;
+#[cfg(feature = "native")]
+#[allow(dead_code)]
+#[path = "../../../configurator/src/descriptor.rs"]
+mod descriptor;
+#[cfg(feature = "native")]
+mod session;
+#[cfg(feature = "native")]
+use session::Ui;
+
+// Separate WASM build so Cargo cannot unify the two protocol features.
+#[cfg(all(feature = "via", not(feature = "native")))]
+#[wasm_bindgen]
+pub fn via_reply(bytes: &[u8]) -> Vec<u8> {
+    let mut p: Packet = bytes.try_into().unwrap();
+    let mut config = isycat::Config::default();
+    assert!(!isycat::protocol::Session::default().request(
+        &mut config,
+        &mut p,
+        Default::default(),
+        |_| panic!("unexpected write")
+    ));
+    assert_eq!(config, isycat::Config::default());
+    p.to_vec()
+}
 
 type Result<T> = std::result::Result<T, String>;
 type Packet = [u8; 32];
