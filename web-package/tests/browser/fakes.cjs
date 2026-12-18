@@ -4,16 +4,21 @@ const fixture = require(process.argv[2]);
 const usb = {usbVendorId: 0x03eb, usbProductId: 0x6124};
 const raw = {vendorId: 0x04d8, productId: 0xeed2, usagePage: 0xff60, usage: 0x61};
 const stalled = () => new Promise(() => {});
-let mode, opened, closed, reports, listener;
+let mode, opened, closed, reports, listener, selections, sessions;
 
 const serial = {
     async requestPort(options) {
         assert.deepEqual(options, {filters: [usb]});
+        assert.equal(++selections, 1, 'Confirmation must reuse the reviewed port');
         assert(!opened, 'A job must use a single port session');
         let reader;
         return {
-            getInfo() { return mode === 'wrong' ? {} : usb; },
+            getInfo() { return mode === 'wrong' || (closed && mode === 'changed_port') ? {} : usb; },
             async open(opts) {
+                assert(!opened || closed, 'The previous session must be closed before confirmation');
+                if (closed && mode === 'unplugged') throw new DOMException('Disconnected', 'NetworkError');
+                sessions++;
+                closed = false;
                 assert.deepEqual(opts, {baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none'});
                 opened = true;
                 this.readable = new ReadableStream({start(c) { reader = c; }});
@@ -82,6 +87,7 @@ globalThis.install = (kind, scenario) => {
     console.log(kind, scenario);
     mode = scenario;
     reports = 0;
+    selections = sessions = 0;
     opened = mode === 'opened';
     closed = false;
     globalThis.isSecureContext = mode !== 'insecure';
@@ -93,6 +99,10 @@ globalThis.verify = (expected, count) => {
     assert.equal(opened, expected);
     assert.equal(closed, opened);
     assert.equal(reports, count);
+    if (['reopen', 'changed_port', 'unplugged'].includes(mode)) {
+        assert.equal(selections, 1);
+        assert.equal(sessions, mode === 'reopen' ? 2 : 1);
+    }
     assert(!listener);
 };
 

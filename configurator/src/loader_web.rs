@@ -32,7 +32,12 @@ fn options(fields: &[(&str, JsValue)]) -> Result<Object> {
     }
     Ok(obj)
 }
-async fn select() -> Result<JsValue> {
+// A closed port handle belongs to exactly one review. Never search the
+// browser's list of previously authorized devices for a substitute.
+#[derive(Clone)]
+pub(super) struct Selection(JsValue);
+
+async fn select() -> Result<Selection> {
     let serial = get(&get(&js_sys::global(), "navigator")?, "serial")?;
     if serial.is_undefined() || serial.is_null() {
         return Err("Web Serial requires a supported browser on HTTPS or localhost.".into());
@@ -44,13 +49,17 @@ async fn select() -> Result<JsValue> {
     let port = JsFuture::from(Promise::resolve(&request))
         .await
         .map_err(error)?;
-    let info = call(&port, "getInfo", &Array::new())?;
+    Ok(Selection(port))
+}
+
+fn validate(port: &JsValue) -> Result<()> {
+    let info = call(port, "getInfo", &Array::new())?;
     for (key, value) in IDS {
         if get(&info, key)?.as_f64() != Some(value.into()) {
             return Err("The selected port is not a SAM-BA loader.".into());
         }
     }
-    Ok(port)
+    Ok(())
 }
 
 // Serial operations resolve with undefined or a read result object. Only
@@ -254,8 +263,12 @@ async fn session<T>(port: &JsValue, action: impl AsyncFnOnce(&mut Port) -> Resul
     Ok(value)
 }
 
-async fn with_port<T>(action: impl AsyncFnOnce(&mut Port) -> Result<T>) -> Result<T> {
-    let port = select().await?;
+async fn with_port<T>(
+    selected: &Selection,
+    action: impl AsyncFnOnce(&mut Port) -> Result<T>,
+) -> Result<T> {
+    let port = selected.0.clone();
+    validate(&port)?;
     let opts = options(&[
         ("baudRate", 115200.into()),
         ("dataBits", 8.into()),
@@ -282,10 +295,20 @@ async fn with_port<T>(action: impl AsyncFnOnce(&mut Port) -> Result<T>) -> Resul
 
 pub(super) async fn check(image: &Image, backup: &[u8]) -> Result<Preview> {
     let probe = Probe::new(image, backup).map_err(reason)?;
-    with_port(async move |link| compare(probe, link).await).await
+    with_port(&select().await?, async move |link| {
+        compare(probe, link).await
+    })
+    .await
 }
 
 #[cfg(feature = "loader-test")]
-pub(super) async fn update(job: super::Job) -> Result<String> {
-    with_port(async move |link| super::execute(link, job).await).await
+pub(super) async fn update(job: super::Job, reviewed: Option<Selection>) -> Result<String> {
+    let selected = match reviewed {
+        Some(previous) => previous,
+        None => select().await?,
+    };
+    with_port(&selected, async |link| {
+        super::execute(link, job, selected.clone()).await
+    })
+    .await
 }

@@ -20,22 +20,78 @@ pub(super) enum Verified {
     Restored,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    mode: Mode,
+    port: String,
+    protocol: Protocol,
+    candidate: Arc<[u8]>,
+}
+
+impl Target {
+    fn selected(files: &Files, mode: Mode, port: String, reviewed: Option<&Self>) -> Result<Self> {
+        let candidate = match mode {
+            Mode::Install => Arc::from(files.flash_image()?),
+            Mode::Fallback => files
+                .simulation
+                .backup
+                .clone()
+                .ok_or("Choose a fallback file.")?,
+            Mode::Restore | Mode::Backup => Arc::default(),
+        };
+        let selected = Self {
+            mode,
+            port,
+            protocol: files.protocol,
+            candidate,
+        };
+        // The recovery record describes the installed firmware. A different
+        // candidate can produce the same record, even at the same filename.
+        if reviewed.is_some_and(|target| *target != selected) {
+            return Err("Selection changed. Review the update again.".into());
+        }
+        Ok(selected)
+    }
+}
+
+#[test]
+fn review_binds_the_exact_file_mode_protocol_and_port() {
+    let mut files = Files::default();
+    files.result[Kind::Firmware as usize] = Some(Ok("my.bin".into()));
+    let bytes: Arc<[u8]> = Arc::from([10, 20, 30]);
+    files.simulation.imported = Some(bytes.clone());
+    files.simulation.backup = Some(bytes);
+    let reviewed = Target::selected(&files, Mode::Install, "COM7".into(), None).unwrap();
+    let confirm = |f: &Files, mode, port: &str| {
+        Target::selected(f, mode, port.into(), Some(&reviewed)).is_ok()
+    };
+    assert!(confirm(&files, Mode::Install, "COM7"));
+    assert!(!confirm(&files, Mode::Fallback, "COM7"));
+    assert!(!confirm(&files, Mode::Install, "COM8"));
+    files.protocol = Protocol::Via;
+    assert!(!confirm(&files, Mode::Install, "COM7"));
+    files.protocol = reviewed.protocol;
+    files.simulation.imported = Some(Arc::from([10, 20, 31]));
+    assert!(!confirm(&files, Mode::Install, "COM7"));
+    let fallback = Target::selected(&files, Mode::Fallback, "COM7".into(), None).unwrap();
+    files.simulation.backup = files.simulation.imported.clone();
+    assert!(Target::selected(&files, Mode::Fallback, "COM7".into(), Some(&fallback)).is_err());
+}
+
 #[derive(Clone)]
 pub(super) struct Approval {
     id: Identity,
-    mode: Mode,
-    port: String,
+    target: Target,
     record: Arc<[u8]>,
+    #[cfg(target_family = "wasm")]
+    selection: web::Selection,
 }
 
 pub(super) struct Job {
     ui: Ui,
     generation: u64,
-    mode: Mode,
-    port: String,
+    target: Target,
     approved: Option<Approval>,
-    candidate: Vec<u8>,
-    protocol: Protocol,
     image_protocol: Option<Protocol>,
 }
 
@@ -116,38 +172,39 @@ fn activity(ui: Ui, label: &'static str, percent: Option<u8>) {
     }
 }
 
-pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
+pub(super) async fn execute(
+    wire: &mut impl Wire,
+    job: Job,
+    #[cfg(target_family = "wasm")] selection: web::Selection,
+) -> Result<String> {
     // Measure the confirmed serial session from identity check to readback.
     // Exclude the chooser, human review time and the later HID reconnect.
     let started = wire.now_ms();
-    let mut ram = if job.approved.is_some() && job.mode != Mode::Backup {
+    let mode = job.target.mode;
+    let mut ram = if job.approved.is_some() && mode != Mode::Backup {
         Ram::confirmed(wire)
     } else {
         Ram::new(wire)
     };
     let link = &mut ram;
     let id = device::identify(link).await.map_err(|e| e.to_string())?;
-    if job
-        .approved
-        .as_ref()
-        .is_some_and(|a| a.id != id || a.mode != job.mode || a.port != job.port)
-    {
+    if job.approved.as_ref().is_some_and(|a| a.id != id) {
         return Err("Bootloader changed. Check the target again.".into());
     }
     let ui = job.ui;
     activity(ui, "Checking firmware", None);
     let mut prepared = None;
-    let record: Arc<[u8]> = match job.mode {
+    let record: Arc<[u8]> = match mode {
         Mode::Backup => {
             let bytes = device::backup(link, id).await.map_err(|e| e.to_string())?;
             ui.with_mut(|s| s.files.loader.export = Some(Arc::from(bytes)));
             return Ok("Firmware read and verified.".into());
         }
         Mode::Install | Mode::Fallback => {
-            let plan = if job.mode == Mode::Fallback {
-                device::prepare_fallback(link, id, &job.candidate).await
+            let plan = if mode == Mode::Fallback {
+                device::prepare_fallback(link, id, &job.target.candidate).await
             } else {
-                device::prepare_auto(link, id, &job.candidate).await
+                device::prepare_auto(link, id, &job.target.candidate).await
             }
             .map_err(|e| e.to_string())?;
             let record = Arc::from(plan.record());
@@ -169,9 +226,10 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
             }
             s.files.loader.approval = Some(Approval {
                 id,
-                mode: job.mode,
-                port: job.port,
+                target: job.target,
                 record,
+                #[cfg(target_family = "wasm")]
+                selection,
             });
             Ok("Checked. No flash writes yet.".into())
         });
@@ -192,7 +250,9 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
         activity(ui, phase, Some(percent));
     };
     let current = || {
-        ui.with(|s| s.files.loader.generation == job.generation && s.files.protocol == job.protocol)
+        ui.with(|s| {
+            s.files.loader.generation == job.generation && s.files.protocol == job.target.protocol
+        })
     };
     if !current() {
         return Err("Selection changed. Check again.".into());
@@ -212,7 +272,7 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
     })?;
     let elapsed = link.now_ms().saturating_sub(started);
     ui.with_mut(|s| {
-        s.files.loader.verified = Some(match job.mode {
+        s.files.loader.verified = Some(match mode {
             Mode::Install => Verified::Installed(job.image_protocol),
             Mode::Restore | Mode::Fallback => Verified::Restored,
             Mode::Backup => unreachable!(),
@@ -223,7 +283,7 @@ pub(super) async fn execute(wire: &mut impl Wire, job: Job) -> Result<String> {
     if link.exchange("X#", &mut []).await.is_err() {
         return Ok("Restart could not be confirmed. Check the USB connection.".into());
     }
-    let next = if matches!(job.mode, Mode::Restore | Mode::Fallback) {
+    let next = if matches!(mode, Mode::Restore | Mode::Fallback) {
         "Check the restored keyboard."
     } else if job.image_protocol.is_none() {
         "Check the keyboard in its companion app."
@@ -258,23 +318,23 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
         } else {
             None
         };
-        let candidate = match mode {
-            Mode::Install => f.flash_image().ok()?.to_vec(),
-            Mode::Fallback => f.simulation.backup.as_deref()?.to_vec(),
-            Mode::Restore | Mode::Backup => Vec::new(),
-        };
         f.loader.invalidate();
+        let target =
+            match Target::selected(f, mode, port_name, approved.as_ref().map(|a| &a.target)) {
+                Ok(target) => target,
+                Err(error) => {
+                    f.loader.status = Some(Err(error));
+                    return None;
+                }
+            };
         f.loader.running = true;
         s.busy = true;
         f.loader.activity = "Connecting to keyboard";
         Some(Job {
             ui,
-            mode,
-            port: port_name,
+            target,
             approved,
-            candidate,
             generation: f.loader.generation,
-            protocol: f.protocol,
             image_protocol: f.flash_protocol(),
         })
     });
@@ -304,12 +364,15 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
     };
     #[cfg(windows)]
     run_file_action(move || {
-        let result = port::open(&job.port)
+        let result = port::open(&job.target.port)
             .and_then(|link| pollster::block_on(execute(&mut Serial(link, Instant::now()), job)));
         finish(result)
     });
     #[cfg(target_family = "wasm")]
-    wasm_bindgen_futures::spawn_local(async move { finish(web::update(job).await) });
+    wasm_bindgen_futures::spawn_local(async move {
+        let reviewed = job.approved.as_ref().map(|a| a.selection.clone());
+        finish(web::update(job, reviewed).await)
+    });
 }
 
 pub(super) fn review(ui: Ui, port: String, restore: bool) {
@@ -349,8 +412,8 @@ pub(super) fn controls(ui: Ui, state: &Check) {
         return;
     }
     if let Some(a) = &state.approval {
-        let mode = a.mode;
-        let name = a.port.clone();
+        let mode = a.target.mode;
+        let name = a.target.port.clone();
         let label = if mode == Mode::Restore {
             "Restore the last backup for this keyboard".into()
         } else if mode == Mode::Fallback {
@@ -409,10 +472,7 @@ fn review_details(
         INK,
     );
     #[cfg(target_family = "wasm")]
-    note(
-        "Select the same keyboard again. Recovery needs this site and browser profile.",
-        MUTED,
-    );
+    note("Recovery needs this site and browser profile.", MUTED);
     if !protected {
         note(
             "The bootloader has no hardware write protection. dittoKEYS writes only to the firmware area.",
