@@ -88,6 +88,13 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         .map(|v| if v.is_null() { "" } else { string(v) })
         .collect();
     assert!(custom.len() <= 16, "too many legacy keycodes");
+    let codes = named_codes(&map["keycodes"], &custom);
+    let binding = |name: &str| {
+        codes
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| keycode(name, &custom))
+    };
     let layers = map["layers"].as_hash().unwrap();
     let names: Vec<_> = layers.keys().map(string).collect();
     assert_eq!(names.first(), Some(&"base"));
@@ -186,7 +193,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
                     {
                         0x5200 + layer_id(n) as u16
                     } else {
-                        keycode(label, &custom)
+                        binding(label)
                     };
                     (label, code, None)
                 }
@@ -205,10 +212,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
                 .as_vec()
                 .expect("expected encoder: [counterclockwise, clockwise]");
             assert_eq!(pair.len(), 2);
-            turns.push([
-                keycode(string(&pair[0]), &custom),
-                keycode(string(&pair[1]), &custom),
-            ]);
+            turns.push([binding(string(&pair[0])), binding(string(&pair[1]))]);
         }
         out += &format!("pub const ENCODER:[[u16;2];{}]={turns:?};", turns.len());
     }
@@ -239,7 +243,43 @@ pub fn generate(board: &str, layout: &str, map: &str) {
     .unwrap();
 }
 
+// Board-specific wire codes are explicit. They must never shift legacy VIA
+// slots or silently reinterpret built-in actions.
+fn named_codes<'a>(node: &'a Yaml, custom: &[&str]) -> std::collections::BTreeMap<&'a str, u16> {
+    let mut codes = std::collections::BTreeMap::new();
+    if node.is_badvalue() {
+        return codes;
+    }
+    for (name, code) in node.as_hash().expect("expected keycodes mapping") {
+        let name = string(name);
+        assert!(
+            !name.trim().is_empty()
+                && name.trim() == name
+                && !name.contains(['(', ')'])
+                && !custom.contains(&name)
+                && builtin(name).is_none(),
+            "invalid or reserved action name {name}"
+        );
+        let code = code
+            .as_i64()
+            .and_then(|n| u16::try_from(n).ok())
+            .unwrap_or_else(|| panic!("expected 16-bit code for {name}"));
+        codes.insert(name, code);
+    }
+    codes
+}
+
 fn keycode(name: &str, custom: &[&str]) -> u16 {
+    builtin(name).unwrap_or_else(|| {
+        0x7e00
+            + custom
+                .iter()
+                .position(|&s| !s.is_empty() && s == name)
+                .unwrap_or_else(|| panic!("unknown action {name}")) as u16
+    })
+}
+
+fn builtin(name: &str) -> Option<u16> {
     for (start, list) in [
         (0, "None Transparent"),
         (
@@ -257,10 +297,10 @@ fn keycode(name: &str, custom: &[&str]) -> u16 {
         ),
     ] {
         if let Some(i) = list.split_whitespace().position(|n| n == name) {
-            return start + i as u16;
+            return Some(start + i as u16);
         }
     }
-    match name {
+    Some(match name {
         "F22" => 0x71,
         "F23" => 0x72,
         "F24" => 0x73,
@@ -269,13 +309,29 @@ fn keycode(name: &str, custom: &[&str]) -> u16 {
         "Ctrl+Keypad5" => 0x15d,
         "Bootloader" => 0x7c00,
         "NkroToggle" => 0x7013,
-        _ => {
-            0x7e00
-                + custom
-                    .iter()
-                    .position(|&s| !s.is_empty() && s == name)
-                    .unwrap_or_else(|| panic!("unknown action {name}")) as u16
-        }
+        _ => return None,
+    })
+}
+
+#[test]
+fn named_board_codes_leave_standard_and_legacy_slots_intact() {
+    let map = parse("keycodes: {PlayNext: 0x7e13, Mac: 0x0904}\n...\n");
+    let codes = named_codes(&map["keycodes"], &["GameMode"]);
+    assert_eq!(codes["PlayNext"], 0x7e13);
+    assert_eq!(codes["Mac"], 0x0904);
+    assert_eq!(keycode("GameMode", &["GameMode"]), 0x7e00);
+    assert_eq!(keycode("Esc", &[]), 0x29);
+    assert!(named_codes(&map["absent"], &[]).is_empty());
+    for invalid in [
+        "Esc: 5",
+        "GameMode: 0",
+        "Layer(fn): 9",
+        "X: -1",
+        "X: 65536",
+        "X: abc",
+    ] {
+        let doc = parse(&format!("{invalid}\n...\n"));
+        assert!(std::panic::catch_unwind(|| named_codes(&doc, &["GameMode"])).is_err());
     }
 }
 
