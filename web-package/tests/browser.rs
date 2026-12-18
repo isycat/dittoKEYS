@@ -28,7 +28,9 @@ fn packaged_configurator() {
             console.log(bytes.length, "WASM bytes,", gzipSync(bytes).length, "gzipped");
             for (const asset of ["both/isycat.bin", "native/isycat.bin", "via/isycat.bin", "both/via.json"]) {
                 const data = readFileSync(join(process.env.DITTOKEYS_BUNDLE, asset));
-                if (!data.length || !bytes.includes(data)) throw Error("Missing or stale " + asset);
+                const offset = bytes.indexOf(data);
+                if (!data.length || offset < 0) throw Error("Missing or stale " + asset);
+                if (bytes.indexOf(data, offset + 1) >= 0) throw Error("Duplicate " + asset);
             }
         "#)
         .env("DITTOKEYS_BUNDLE", std::fs::canonicalize(bundle).unwrap())

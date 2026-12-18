@@ -57,8 +57,15 @@ pub(super) fn verify_gui(path: &Path) -> Result<()> {
             "both/via.json",
         ] {
             let bytes = fs::read(Path::new(&bundle).join(name))?;
-            if !present(&gui, &bytes) {
-                return Err(format!("GUI lacks the exact bundled {name}").into());
+            if bytes.is_empty()
+                || gui
+                    .windows(bytes.len())
+                    .filter(|w| *w == bytes)
+                    .take(2)
+                    .count()
+                    != 1
+            {
+                return Err(format!("Expected one exact copy of {name} in the GUI").into());
             }
             println!("Verified embedded {name} ({} bytes)", bytes.len());
         }

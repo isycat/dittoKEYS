@@ -110,12 +110,14 @@ impl Sweep {
             let mut columns = [const { Vec::new() }; 4];
             let mut early = 0;
             let mut first_poll = [0usize; 3];
+            let mut floors = [const { Vec::new() }; 3];
             let mut bins = [0; 16];
             for (i, pair) in samples.iter().enumerate() {
                 let edge = self.onsets[i] + k as u64 * self.hold();
                 bins[((m.epoch + edge) % 1000 * 16 / 1000) as usize] += 1;
                 let observed = self.observations[2 * i + k];
-                let first = m.reports[m.reports.partition_point(|p| p.0 < edge)].0;
+                let begin = m.reports.partition_point(|p| p.0 < edge);
+                let first = m.reports[begin].0;
                 let target = pair[k].0;
                 let host = m.arrived(target);
                 assert!(edge <= observed && observed <= first && first <= target);
@@ -130,6 +132,20 @@ impl Sweep {
                 // It includes the actual row wait but no scan or USB cost.
                 let earliest = m.arrived(observed + 5000);
                 count(&mut first_poll, m.arrived(first), earliest);
+                if self.remap && !m.qmk {
+                    // The host can consume only one keyboard packet per poll.
+                    // Even instant processing has to serialize every preceding
+                    // packet. Omit deliberate tap waits to keep this optimistic.
+                    let preceding = m.reports.partition_point(|p| p.0 < target) - begin;
+                    let serial = preceding as u64 * 1000;
+                    for (data, instant) in
+                        floors.iter_mut().zip([edge + 5000, observed + 5000, first])
+                    {
+                        let due = m.arrived(instant) + serial;
+                        assert!(due <= host, "keyboard packets shared a USB poll");
+                        data.push(due - edge);
+                    }
+                }
                 edges[i][k] = host - edge;
                 for (col, t) in columns.iter_mut().zip(times) {
                     col.push(t);
@@ -143,6 +159,15 @@ impl Sweep {
                 );
             }
             let label = ["press", "release"][k];
+            if self.remap && !m.qmk {
+                let [edge, row, first] = floors.map(|times| stats(&times));
+                println!(
+                    "{label} optimistic target median/p95 µs with identical packet order: edge+5ms {:?}, row+5ms {:?}, actual first submit {:?}",
+                    &edge[..2],
+                    &row[..2],
+                    &first[..2]
+                );
+            }
             println!(
                 "{label} median/p95/max µs: edge→row {:?}, row→first submit {:?}, first→target submit {:?}, target→USB {:?}; {early}/64 first submits <5 ms after row",
                 stats(&columns[0]),
@@ -172,6 +197,62 @@ fn stats(values: &[u64]) -> [u64; 3] {
     sorted.sort_unstable();
     let n = sorted.len();
     [sorted[n / 2], sorted[n * 95 / 100], sorted[n - 1]]
+}
+
+// Each cohort contains indices of the actual transformed arrow taps.
+// The first two cohorts describe deliberate host-visible packet sequences.
+// A change of direction is classified separately from a repeated arrow.
+fn cohorts(frame: u64, packets: &[(u64, Packet)], rust: &[[u64; 2]], reference: &[[u64; 2]]) {
+    let s = Sweep::schedule(true, frame, false);
+    let mut groups = [const { Vec::new() }; 8];
+    for (i, &edge) in s.onsets.iter().enumerate() {
+        let first = packets.partition_point(|p| p.0 < edge);
+        let kind = if i % GROUP as usize == 0 {
+            if packets[first].1[2] == 0x71 { 0 } else { 1 }
+        } else if i % 2 == 0 {
+            2
+        } else {
+            3
+        };
+        groups[kind].push(i);
+        groups[4 + i / GROUP as usize].push(i);
+    }
+    for (label, indices) in [
+        "F22 first",
+        "other first",
+        "direction switch",
+        "repeat",
+        "Alt",
+        "Ctrl",
+        "Ctrl+Alt",
+        "Ctrl+Shift",
+    ]
+    .into_iter()
+    .zip(groups)
+    {
+        let mut counts = [[0; 3]; 2];
+        for &i in &indices {
+            for (k, c) in counts.iter_mut().enumerate() {
+                count(c, rust[i][k], reference[i][k]);
+            }
+        }
+        println!(
+            "{label} n={} Rust faster/equal/slower press {:?} release {:?}",
+            indices.len(),
+            counts[0],
+            counts[1]
+        );
+    }
+    for (k, label) in ["press", "release"].into_iter().enumerate() {
+        let limits = stats(&reference.iter().map(|p| p[k]).collect::<Vec<_>>());
+        let need = [rust.len() / 2, rust.len() * 95 / 100].map(|rank| rank + 1);
+        let shortfall = [0, 1]
+            .map(|i| need[i].saturating_sub(rust.iter().filter(|p| p[k] < limits[i]).count()));
+        println!(
+            "{label} additional samples needed below v12 median/p95 {:?} µs: {shortfall:?}",
+            &limits[..2]
+        );
+    }
 }
 
 pub(super) fn request() -> [u8; 32] {
@@ -220,6 +301,9 @@ pub(super) fn run(rust: &OsStr, qmk: &OsStr) {
         for name in r.missed(&q) {
             misses.push((frame, name));
         }
+        if env::var_os("CTRL_BENCH_REMAP").is_some() {
+            cohorts(frame, &a, &r.edges, &q.edges);
+        }
         pairs.extend(r.edges.into_iter().zip(q.edges));
     }
     for k in 0..2 {
@@ -241,6 +325,26 @@ pub(super) fn run(rust: &OsStr, qmk: &OsStr) {
     println!("Strict gates missed (USB phase µs, metric): {misses:?}");
     if env::var_os("CTRL_COMPARE").is_some() {
         assert!(misses.is_empty(), "did not beat v12 in every phase");
+    }
+}
+
+#[test]
+fn release_floor_includes_all_sixteen_usb_offsets() {
+    // With no row or processing cost the release still has to wait for
+    // debounce and then one USB poll. The upper median is sample 33.
+    for frame in [0, 250, 500, 750] {
+        let s = Sweep::schedule(true, frame, true);
+        let floor = s
+            .onsets
+            .iter()
+            .map(|&start| {
+                let edge = start + s.hold();
+                let next = frame + ((edge + 5000 - frame) / 1000 + 1) * 1000;
+                next - edge
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(stats(&floor), [5532, 5969, 5969]);
+        assert_eq!(floor.iter().filter(|&&t| t < 5532).count(), 32);
     }
 }
 
