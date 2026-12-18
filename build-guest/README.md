@@ -6,6 +6,8 @@ The editor supplies a UTF-8 replacement for `isycat/src/game_mode.rs` and select
 
 Use the [release image assembly guide](../docs/build-guest/README.md) for staging, provisioning, prewarming and verification.
 
+The [Debian base assembler](debian/README.md) prepares the `base/` archive and can cross-link the Linux workers with stock Rust on Windows. The guest still needs its own Linux-hosted Rust toolchain, isolated warmup and disk packaging.
+
 - Install the guest executable as `/usr/bin/ditto-build` inside Linux. Use a matching Linux target for each desktop architecture and i686 Linux for CheerpX.
 - Install stock Cargo, rustc, rust-lld and the `thumbv7em-none-eabihf` standard library under `/opt/rust`. Include the host linker and system libraries needed for Cargo build scripts.
 - Give UID/GID 1000 a writable `/work`, an empty Cargo home at `/work/cargo` and the staged firmware workspace with vendored dependencies at `/work/dittoKEYS`. Prebuild both profiles at these exact paths. Keep user credentials and host Cargo configuration out of the image.
