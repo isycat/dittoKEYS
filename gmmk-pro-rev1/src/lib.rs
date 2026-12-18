@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 include!(concat!(env!("OUT_DIR"), "/map.rs"));
 pub mod input;
+pub mod runtime;
 
 #[cfg(feature = "via")]
 pub const VIA_DEFINITION: &str = include_str!(concat!(env!("OUT_DIR"), "/via.json"));
