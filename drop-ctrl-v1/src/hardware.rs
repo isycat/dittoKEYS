@@ -54,10 +54,11 @@ pub fn request_resume() {
     }
 }
 
+const CYCLES_PER_US: u32 = 120;
 pub struct Delay;
 impl DelayNs for Delay {
     fn delay_ns(&mut self, ns: u32) {
-        let cycles = ((ns as u64 * 120).div_ceil(1000)) as u32;
+        let cycles = ((ns as u64 * u64::from(CYCLES_PER_US)).div_ceil(1000)) as u32;
         let start = cortex_m::peripheral::DWT::cycle_count();
         while cortex_m::peripheral::DWT::cycle_count().wrapping_sub(start) < cycles {}
     }
@@ -219,9 +220,21 @@ pub fn init() -> Hardware {
 
 /// The CTRL columns occupy PA00..07, so sample them in one register read.
 pub fn scan(matrix: &mut Matrix<DynPin, ROWS, COLS>) -> [u32; ROWS] {
+    scan_with(matrix, || {})
+}
+
+/// Run one bounded piece of work while each row settles. Always wait for
+/// the full electrical interval, including across a DWT counter wrap.
+pub fn scan_with(matrix: &mut Matrix<DynPin, ROWS, COLS>, mut work: impl FnMut()) -> [u32; ROWS] {
     if !PACKED {
-        return matrix.scan(&mut Delay).unwrap();
+        let rows = matrix.scan(&mut Delay).unwrap();
+        for _ in 0..ROWS {
+            work();
+        }
+        return rows;
     }
+    let settle = matrix.settle_us * CYCLES_PER_US;
+    use cortex_m::peripheral::DWT;
     let mut rows = [0; ROWS];
     // Matrix owns these pins. Only atomic DIR-independent OUTCLR/OUTSET writes
     // go to the selected line, leaving the other pins on each port untouched.
@@ -231,7 +244,9 @@ pub fn scan(matrix: &mut Matrix<DynPin, ROWS, COLS>) -> [u32; ROWS] {
         let group = port.group(id.group as usize);
         let mask = 1 << id.num;
         group.outclr().write(|w| unsafe { w.bits(mask) });
-        Delay.delay_us(matrix.settle_us);
+        let start = DWT::cycle_count();
+        work();
+        while DWT::cycle_count().wrapping_sub(start) < settle {}
         *bits = !port.group(0).in_().read().bits() & 255;
         group.outset().write(|w| unsafe { w.bits(mask) });
     }
