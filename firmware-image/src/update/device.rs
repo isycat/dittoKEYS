@@ -357,15 +357,48 @@ async fn capture(
 /// metadata. Raw dittoKEYS images carry no explicit length, so only trailing
 /// erased bytes can be trimmed. The known QMK v12 has an exact length.
 pub async fn backup(link: &mut impl Link, id: Identity) -> Result<Vec<u8>, Error> {
+    backup_matching(link, id, &[]).await
+}
+
+/// A shorter install erases only the blocks needed by its candidate. Old
+/// code can survive beyond them. Use exact bundled bytes and erased padding
+/// to identify the export boundary, never to truncate a recovery record.
+pub async fn backup_matching(
+    link: &mut impl Link,
+    id: Identity,
+    bundled: &[&[u8]],
+) -> Result<Vec<u8>, Error> {
     let flash = snapshot(link, id).await?;
-    let installed = application(id, &flash)?;
+    let app = &flash[BASE..mapped_end(id).min(APPLICATION.end as usize)];
+    let known = bundled
+        .iter()
+        .copied()
+        .filter(|image| {
+            app.starts_with(image)
+                && compatible(image)
+                && app
+                    .get(image.len()..image.len().next_multiple_of(BLOCK))
+                    .is_some_and(|padding| padding.iter().all(|&b| b == 0xff))
+        })
+        .max_by_key(|image| image.len());
+    let installed = match known {
+        Some(image) => &app[..image.len()],
+        None => application(id, &flash)?,
+    };
     // A standalone export has no subsequent install-time verification.
     // Re-read with shifted boundaries so stale chunks cannot pass merely
     // because they repeat at the same offsets in both transfers.
-    let mut second = vec![0; installed.len().next_multiple_of(4)];
+    let verify_len = installed
+        .len()
+        .next_multiple_of(if known.is_some() { BLOCK } else { 4 });
+    let mut second = vec![0; verify_len];
     read(link, id, BASE, &mut second[..8]).await?;
     read(link, id, BASE + 8, &mut second[8..]).await?;
-    if let Some(i) = installed.iter().zip(second).position(|(&a, b)| a != b) {
+    if let Some(i) = app[..verify_len]
+        .iter()
+        .zip(second)
+        .position(|(&a, b)| a != b)
+    {
         return Err(Error::ReadConflict((BASE + i) as u32));
     }
     if uid(link).await? != id.uid {

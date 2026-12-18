@@ -1,6 +1,55 @@
 //! Automatic preparation uses only the in-memory SAM-BA peer.
 use super::*;
 
+#[test]
+fn export_checks_the_entire_image_and_its_erased_padding() {
+    let mut small = image(1100, 0x31);
+    small[1099] = 0xff;
+    let mut memory = small.clone();
+    memory.resize(SECTOR, 0xff);
+    memory.extend_from_slice(&[0x72; 256]);
+    let mut peer = Peer::new(&memory, SECTOR);
+    let id = complete(identify(&mut peer)).unwrap();
+    assert_eq!(
+        complete(backup_matching(&mut peer, id, &[&small])).unwrap(),
+        small
+    );
+    for offset in [900, 1101, SECTOR - 1] {
+        peer.flash[START + offset] ^= 1;
+        let bytes = complete(backup_matching(&mut peer, id, &[&small])).unwrap();
+        assert!(bytes == peer.flash[START..START + memory.len()]);
+        peer.flash[START + offset] ^= 1;
+    }
+    assert_eq!(peer.writes, 0);
+}
+
+#[test]
+#[ignore = "requires DITTOKEYS_BUNDLE"]
+fn export_after_switching_from_combined_to_single_protocol() {
+    extern crate std;
+    let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
+    let [both, via, native] = ["both", "via", "native"]
+        .map(|mode| std::fs::read(root.join(mode).join("isycat.bin")).unwrap());
+    let bundled: &[&[u8]] = &[&native, &both, &via];
+    for single in [&via, &native] {
+        let span = single.len().next_multiple_of(SECTOR);
+        assert!(both.len() > span);
+        let mut peer = Peer::new(&both, span);
+        let id = complete(identify(&mut peer)).unwrap();
+        let original = peer.flash.clone();
+        let plan = complete(prepare_auto(&mut peer, id, single)).unwrap();
+        let record = plan.record().to_vec();
+        complete(plan.install(&mut peer, &record, |_| {})).unwrap();
+        assert!(peer.flash[START + span..] == original[START + span..]);
+        assert!(complete(backup_matching(&mut peer, id, bundled)).unwrap() == *single);
+        let mut cold = Peer::new(&[], span);
+        cold.flash = peer.flash;
+        let id = complete(identify(&mut cold)).unwrap();
+        complete(recover(&mut cold, id, &record, |_| {})).unwrap();
+        assert!(cold.flash == original);
+    }
+}
+
 // Keep the owner's readback outside version control. The local fixture is
 // the whole application region, without the loader or settings sectors.
 #[test]
