@@ -39,7 +39,8 @@ pub struct Board {
     pub rows: Vec<String>,
     pub cols: Vec<String>,
     drivers: Option<Vec<String>>,
-    is31: bool,
+    driver: String,
+    encoder: Option<String>,
 }
 #[derive(Debug)]
 pub struct Plan {
@@ -48,6 +49,7 @@ pub struct Plan {
     pub rows: usize,
     pub cols: usize,
     pub board: Option<Arc<Board>>,
+    pub matrix_leds: bool,
     pub edge: usize,
     pub left: f64,
     pub top: f64,
@@ -144,7 +146,8 @@ impl Board {
             rows: pins("strobe")?,
             cols: pins("read")?,
             drivers,
-            is31: root["leds"]["driver"].as_str() == Some("is31fl3733"),
+            driver: root["leds"]["driver"].as_str().unwrap_or_default().into(),
+            encoder: root["encoder"]["press"].as_str().map(str::to_owned),
         })
     }
 }
@@ -159,8 +162,28 @@ fn lighting(
         fields[6] = integer(&pixel[0], 224)?.to_string();
         fields[7] = integer(&pixel[1], 64)?.to_string();
     }
-    if node["led"].is_badvalue() {
+    let kind = board.map(|b| b.driver.as_str());
+    if node["led"].is_null() && !node["m"].is_badvalue() && matches!(kind, None | Some("aw20216s"))
+    {
         return Ok(());
+    }
+    if node["led"].is_badvalue() {
+        if kind == Some("aw20216s") {
+            return Err("Use led: null for an unlit key.".into());
+        }
+        return Ok(());
+    }
+    if node["led"].as_vec().is_some_and(|a| a.len() == 2) {
+        if !matches!(kind, None | Some("sn32f2xx")) || node["led"] != node["m"] {
+            return Err("Matrix LED wiring must match the key position.".into());
+        }
+        let pair = array(&node["led"], 2)?;
+        fields[8] = integer(&pair[0], 63)?.to_string();
+        fields[9] = integer(&pair[1], 63)?.to_string();
+        return Ok(());
+    }
+    if kind == Some("sn32f2xx") {
+        return Err("Expected an LED matrix position.".into());
     }
     let wire = array(&node["led"], 3)?;
     let driver = id(&wire[0])?;
@@ -174,10 +197,16 @@ fn lighting(
     fields[9] = cs.to_string();
     for (i, pin) in array(&wire[2], 3)?.iter().enumerate() {
         let sw = integer(pin, 255)?;
-        if board.is_some_and(|b| b.is31) && (!(1..=16).contains(&cs) || !(1..=12).contains(&sw)) {
+        if kind == Some("is31fl3733") && (!(1..=16).contains(&cs) || !(1..=12).contains(&sw)) {
             return Err("IS31FL3733 requires CS 1–16 and SW 1–12.".into());
         }
+        if kind == Some("aw20216s") && (!(1..=12).contains(&cs) || !(1..=18).contains(&sw)) {
+            return Err("AW20216S requires SW 1–12 and CS 1–18.".into());
+        }
         if !used.insert((driver.into(), cs, sw)) {
+            if kind == Some("aw20216s") {
+                return Err(format!("Duplicate LED channel {driver} SW {cs} CS {sw}."));
+            }
             return Err(format!("Duplicate LED channel {driver} CS {cs} SW {sw}."));
         }
         fields[10 + i] = sw.to_string();
@@ -197,6 +226,16 @@ pub(super) fn export(root: &Yaml) -> Result<String> {
 }
 
 impl Plan {
+    fn aw(&self) -> bool {
+        self.board.as_ref().is_some_and(|b| b.driver == "aw20216s")
+    }
+    pub fn label(&self, index: usize) -> &'static str {
+        if self.aw() && index >= 9 {
+            ["SW", "CS red", "CS green", "CS blue"][index - 9]
+        } else {
+            LABELS[index]
+        }
+    }
     pub fn load(input: &str) -> Result<Self> {
         Self::load_with_board(input, None)
     }
@@ -218,6 +257,14 @@ impl Plan {
             .filter(|h| (1..=256).contains(&h.len()))
             .ok_or("Expected 1–256 keys in hardware_layout.yaml.")?;
         let mut keys = Vec::<Key>::new();
+        let matrix_leds = board.as_ref().map_or_else(
+            || {
+                entries
+                    .values()
+                    .any(|k| k["led"].as_vec().is_some_and(|v| v.len() == 2))
+            },
+            |b| b.driver == "sn32f2xx",
+        );
         let mut used = BTreeSet::new();
         let (mut rows, mut cols) = (0, 0);
         let (mut left, mut top, mut right, mut bottom) = (
@@ -287,6 +334,22 @@ impl Plan {
             }
             lighting(node, board.as_deref(), &mut used, &mut k.fields)
                 .map_err(|e| format!("{name} · {e}"))?;
+            if matrix_leds && !node["led"].is_badvalue() && node["led"] != node["m"] {
+                return Err(format!("{name} mixes matrix and driver wiring."));
+            }
+            if let Some(b) = &board {
+                let knob = b.encoder.as_deref() == Some(name);
+                if matrix_leds
+                    && (knob != node["led"].is_badvalue() || knob != node["pixel"].is_badvalue())
+                {
+                    return Err(format!(
+                        "{name} needs matching matrix LED and pixel data. Only the knob is unlit."
+                    ));
+                }
+                if b.driver == "aw20216s" && !node["led"].is_null() && node["pixel"].is_badvalue() {
+                    return Err(format!("{name} needs a pixel position."));
+                }
+            }
             left = left.min(k.x);
             top = top.min(k.y);
             right = right.max(k.x + k.w);
@@ -307,6 +370,11 @@ impl Plan {
                 number(&at[1])?;
                 lighting(led, board.as_deref(), &mut used, &mut Fields::default())
                     .map_err(|e| format!("Underglow {} · {e}", i + 1))?;
+                if board.as_ref().is_some_and(|b| b.driver == "aw20216s")
+                    && led["pixel"].is_badvalue()
+                {
+                    return Err(format!("Underglow {} needs a pixel position.", i + 1));
+                }
             }
             list.len()
         };
@@ -324,6 +392,7 @@ impl Plan {
             right,
             bottom,
             board,
+            matrix_leds,
             edge,
         })
     }
@@ -336,12 +405,24 @@ impl Plan {
         Ok(result)
     }
     pub fn swap(&self, first: usize, second: usize) -> Result<Self> {
+        if self.matrix_leds
+            && [first, second]
+                .iter()
+                .any(|&i| self.keys[i].fields[8].is_empty())
+        {
+            return Err("The unlit switch has a fixed matrix position.".into());
+        }
         let a = scalar(&self.keys[first].id);
         let b = scalar(&self.keys[second].id);
         self.change(|keys| {
             let (left, right) = (keys[&a]["m"].clone(), keys[&b]["m"].clone());
-            mapping(keys.get_mut(&a).unwrap()).insert(scalar("m"), right);
-            mapping(keys.get_mut(&b).unwrap()).insert(scalar("m"), left);
+            for (key, position) in [(a, right), (b, left)] {
+                let props = mapping(keys.get_mut(&key).unwrap());
+                if self.matrix_leds && props.contains_key(&scalar("led")) {
+                    props.insert(scalar("led"), position.clone());
+                }
+                props.insert(scalar("m"), position);
+            }
         })
     }
     pub fn remove(&self, index: usize) -> Result<Self> {
@@ -352,6 +433,14 @@ impl Plan {
     pub fn edit(&self, index: Option<usize>, f: &Fields) -> Result<Self> {
         let new_id = scalar(&f[0]);
         let old = index.map(|i| scalar(&self.keys[i].id));
+        if self.matrix_leds
+            && let Some(i) = index
+        {
+            let key = &self.keys[i];
+            if key.fields[8].is_empty() && key.fields[..3] != f[..3] {
+                return Err("The unlit switch has a fixed matrix position.".into());
+            }
+        }
         let all = self.root["keys"].as_hash().unwrap();
         if all.contains_key(&new_id) && old.as_ref() != Some(&new_id) {
             return Err("This key ID is already in use.".into());
@@ -365,7 +454,7 @@ impl Plan {
             f[i].trim()
                 .parse::<i64>()
                 .map(Yaml::Integer)
-                .map_err(|_| format!("{} requires a whole number.", LABELS[i]))
+                .map_err(|_| format!("{} requires a whole number.", self.label(i)))
         };
         let real = |i: usize| {
             f[i].trim()
@@ -393,8 +482,14 @@ impl Plan {
         } else {
             props.insert(scalar("pixel"), Yaml::Array(vec![int(6)?, int(7)?]));
         }
-        if f[8..].iter().all(String::is_empty) {
-            props.remove(&scalar("led"));
+        if self.matrix_leds && !f[6].is_empty() {
+            props.insert(scalar("led"), Yaml::Array(vec![int(1)?, int(2)?]));
+        } else if self.matrix_leds || f[8..].iter().all(String::is_empty) {
+            if self.aw() || props.get(&scalar("led")).is_some_and(Yaml::is_null) {
+                props.insert(scalar("led"), Yaml::Null);
+            } else {
+                props.remove(&scalar("led"));
+            }
         } else {
             id(&scalar(&f[8]))?;
             props.insert(

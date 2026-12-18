@@ -201,6 +201,8 @@ On the owner's AK820 Pro Windows layer, one knob press sends Play/Pause after th
 
 A keymap can declare board-specific actions in an optional `keycodes` mapping from names to 16-bit values. Keys and encoder turns use the same mapping. Built-in action names, layer expressions and legacy `custom_keycodes` slots stay reserved. The board implements the behaviour behind each value.
 
+The layout editor follows the board's lighting driver. On the GMMK Pro rev1 each AW20216S assignment uses one SW and three colour CS channels. Keep the unlit knob's explicit null assignment. On the AK820 Pro an LED shares the key's matrix coordinates, so it follows matrix edits and swaps automatically. The CTRL retains one CS and three SW channels per LED.
+
 The [RP2040 and RP2350 scanners](../../rp2/README.md) use the board's ordered GPIO lists and timing. Require an explicit RP2350 package so the compiler can reject pins unavailable on the smaller package. Reserve onboard connections and other peripherals before assigning matrix pins. The compiler fixtures supply no defaults for the owner's PCB.
 
 The board editor uses the compiler's pin checks for import, editing and export. Opening a matrix row or column shows only unused pins on the selected package. Changing one assignment frees its previous pin and supports undo and redo.
