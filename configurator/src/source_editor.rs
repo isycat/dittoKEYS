@@ -866,6 +866,23 @@ mod tests {
     }
 
     #[test]
+    fn rp_board_export_validates_uf2_and_pin_edits_together() {
+        let board = include_str!("../../rp2/tests/compile/rp2350.yaml")
+            .replace("...", "name: Fixture\nuf2:\n  family: rp2350-arm-secure\n  flash_bytes: 8192\n  application_start: 0x10000000\n  application_end: 0x10001000\n  rp2350_e10: 0x10001000\n...");
+        let mut d = Draft::parse(0, "Board".into(), &board).unwrap();
+        let before = rp2_matrix::flash::parse(&board).unwrap();
+        let end = path(&d.root, &["uf2", "application_end"]);
+        d.set(end, "0x10002000".into(), None);
+        assert!(d.export(0).unwrap_err().contains("separate aligned"));
+        d.history(true);
+        let row = path(&d.root, &["matrix", "strobe", "0"]);
+        d.set(row, "GP31".into(), None);
+        let exported = d.export(0).unwrap();
+        assert_eq!(rp2_matrix::flash::parse(&exported).unwrap(), before);
+        assert!(rp2_matrix::inputs(&exported).unwrap().contains("[31, 32]"));
+    }
+
+    #[test]
     fn rp_matrix_pin_edits_match_compiler_limits_and_undo() {
         for (src, free, unavailable) in [
             (include_str!("../../rp2/tests/compile/rp2040.yaml"), 28, 30),

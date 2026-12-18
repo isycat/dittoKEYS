@@ -16,6 +16,11 @@ duration in microseconds, including the unit suffix. The compiler reserves
 declared bus signals, knob contacts, LED control pins and any additional
 `reserved_pins`. Include onboard connections that must remain untouched.
 
+When the board's flash geometry is known, add its [UF2 settings](../firmware-image/README.md#export-and-verify-rp2040-or-rp2350-uf2)
+under `uf2` in the same file. Pin selection, scanner generation and UF2
+export all check this section against the declared chip. The editor can
+still work on the matrix before those settings are available.
+
 Board startup owns mux selection, safe initial pad state and pull-ups.
 Give the scanner exclusive access across both cores. It clears the output
 latches while the rows are released, enables just the selected low output,

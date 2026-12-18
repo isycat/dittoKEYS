@@ -207,6 +207,8 @@ The [RP2040 and RP2350 scanners](../../rp2/README.md) use the board's ordered GP
 
 The board editor uses the compiler's pin checks for import, editing and export. Opening a matrix row or column shows only unused pins on the selected package. Changing one assignment frees its previous pin and supports undo and redo.
 
+Put the UF2 family, physical flash size, application boundaries and any RP2350-E10 sector in the same board YAML under `uf2`. The [UF2 tool](../../firmware-image/README.md), editor and scanner compiler share validation. A board without verified flash geometry can still describe input wiring. Export requires complete geometry and a matching linker origin. Standalone flash descriptors remain readable for compatibility.
+
 For RP2350 boards requiring the [E10 workaround](https://github.com/raspberrypi/picotool/blob/master/elf2uf2/elf2uf2.cpp), specify a dedicated unpartitioned erase sector outside the application. Never derive that sector from an imported file.
 
 ## 8. Companion app

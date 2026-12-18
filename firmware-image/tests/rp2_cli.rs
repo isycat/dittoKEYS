@@ -118,6 +118,46 @@ fn nonzero_link_origin_preserves_the_reserved_prefix() {
 }
 
 #[test]
+fn shared_board_matches_the_standalone_image_and_checks_wiring() {
+    let dir = TestDir::new();
+    let path = dir.0.join("board.yaml");
+    let image = dir.0.join("new.uf2");
+    let matrix = include_str!("../../rp2/tests/compile/rp2040.yaml");
+    let board = matrix.replace("...", "name: Test\nuf2:\n  family: rp2040\n  flash_bytes: 8192\n  application_start: 0x10000000\n  application_end: 0x10001000\n...");
+    dir.run(EXPORT, "");
+    let legacy = fs::read(&image).unwrap();
+    fs::remove_file(&image).unwrap();
+    for (invalid, error) in [
+        (
+            board.replace("chip: rp2040", "chip: rp2350\npackage: A"),
+            "requires chip",
+        ),
+        (board.replace("GP29", "GP30"), "GPIO"),
+        (
+            board.replace("uf2:", "reserved_pins: [GP1]\nuf2:"),
+            "reserved",
+        ),
+        (board.replace("uf2:", "flash_bytes: 4096\nuf2:"), "together"),
+        (board.replace("uf2:", "uf2: {}\nuf2:"), "duplicate"),
+        (
+            board.replace("  flash_bytes:", "  flash_bytes: 4096\n  flash_bytes:"),
+            "duplicate",
+        ),
+        (board.replace("Test", "&name Test"), "anchors"),
+        (board.replace("Test", "!!str Test"), "tags"),
+        (matrix.to_string(), "missing uf2"),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        dir.run(EXPORT, error);
+        assert!(!image.exists());
+    }
+    fs::write(&path, board).unwrap();
+    dir.run(EXPORT, "");
+    dir.run(VERIFY, "");
+    assert_eq!(fs::read(&image).unwrap(), legacy);
+}
+
+#[test]
 fn descriptor_ambiguity_fails_before_output_creation() {
     let dir = TestDir::new();
     let rp2350 = RP2040.replace("rp2040", "rp2350-arm-secure");
