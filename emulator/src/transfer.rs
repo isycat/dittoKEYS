@@ -11,7 +11,7 @@ const DOCS: [&[u8]; 5] = [
 const SIZE: usize = 1952;
 const KEY_A: usize = 3 + 5 * 2 + 2 * 25;
 type Packet = [u8; 32];
-fn digest(bytes: &[u8]) -> [u8; 4] {
+pub(super) fn digest(bytes: &[u8]) -> [u8; 4] {
     bytes
         .iter()
         .fold(2166136261_u32, |v, b| {
@@ -39,6 +39,7 @@ enum Step {
 use Step::*;
 #[derive(Debug)]
 pub(super) struct Transfer {
+    pub(super) script: Option<crate::live::Script>,
     step: Step,
     bytes: Vec<u8>,
     hash: [u8; 4],
@@ -51,6 +52,23 @@ pub(super) struct Transfer {
     pub(super) press_ms: u64,
 }
 impl Transfer {
+    pub(super) fn live(qmk: bool, mode: &str, reboot: bool) -> Self {
+        let script = crate::live::Script::new(qmk, mode, reboot);
+        let mut t = Self::new(false, false, false, false);
+        t.step = Done;
+        t.press_ms = if qmk {
+            400
+        } else {
+            script.len() as u64 * 2 + 60
+        };
+        t.end_us = (t.press_ms + 180) * 1000;
+        if !qmk && mode.ends_with("via") && !reboot {
+            t.end_us += 1_050_000;
+        }
+        t.script = Some(script);
+        t
+    }
+
     pub(super) fn new(via: bool, macros: bool, reboot: bool, cross: bool) -> Self {
         let (step, end_us, press_ms) = if macros {
             (
@@ -77,6 +95,7 @@ impl Transfer {
             (Info, 400_000, 355)
         };
         Self {
+            script: None,
             step,
             bytes: vec![0; SIZE],
             hash: [0; 4],
@@ -94,43 +113,47 @@ impl Transfer {
             return None;
         }
         let mut p = [0; 32];
-        match self.step {
-            Macro(upload) => p = upload.packet(),
-            ViaSet => p[..6].copy_from_slice(&[5, 0, 3, 1, 0, 5]),
-            ViaRead | ViaDefault => p[..4].copy_from_slice(&[4, 0, 3, 1]),
-            Info => p[0] = 0xd0,
-            Directory => p[0] = 0xd7,
-            Document(section, offset) => {
-                p[0] = 0xd1;
-                p[1] = section as u8;
-                p[2..4].copy_from_slice(&(offset as u16).to_be_bytes());
-            }
-            Status => p[0] = 0xd6,
-            BeginRead => p[0] = 0xd2,
-            BeginWrite => {
-                p[0] = 0xd2;
-                p[1] = 1;
-                p[2..14].copy_from_slice(SIGNATURE);
-            }
-            Read(i) | Write(i) => {
-                let writing = matches!(self.step, Write(_));
-                p[0] = if writing { 0xd4 } else { 0xd3 };
-                p[1..3].copy_from_slice(&(i as u16).to_le_bytes());
-                let n = 28.min(SIZE - i);
-                p[3] = n as u8;
-                if writing {
-                    p[4..4 + n].copy_from_slice(&self.bytes[i..i + n]);
+        if let Some(script) = &self.script {
+            p = script.front()?.0;
+        } else {
+            match self.step {
+                Macro(upload) => p = upload.packet(),
+                ViaSet => p[..6].copy_from_slice(&[5, 0, 3, 1, 0, 5]),
+                ViaRead | ViaDefault => p[..4].copy_from_slice(&[4, 0, 3, 1]),
+                Info => p[0] = 0xd0,
+                Directory => p[0] = 0xd7,
+                Document(section, offset) => {
+                    p[0] = 0xd1;
+                    p[1] = section as u8;
+                    p[2..4].copy_from_slice(&(offset as u16).to_be_bytes());
                 }
+                Status => p[0] = 0xd6,
+                BeginRead => p[0] = 0xd2,
+                BeginWrite => {
+                    p[0] = 0xd2;
+                    p[1] = 1;
+                    p[2..14].copy_from_slice(SIGNATURE);
+                }
+                Read(i) | Write(i) => {
+                    let writing = matches!(self.step, Write(_));
+                    p[0] = if writing { 0xd4 } else { 0xd3 };
+                    p[1..3].copy_from_slice(&(i as u16).to_le_bytes());
+                    let n = 28.min(SIZE - i);
+                    p[3] = n as u8;
+                    if writing {
+                        p[4..4 + n].copy_from_slice(&self.bytes[i..i + n]);
+                    }
+                }
+                Commit => {
+                    p[0] = 0xd5;
+                    p[1..5].copy_from_slice(&digest(&self.bytes));
+                    p[6] = 1;
+                    p[7..11].copy_from_slice(&self.hash);
+                    // Offer one stale digest before committing against the true snapshot.
+                    p[7] ^= u8::from(self.stale);
+                }
+                Done => return None,
             }
-            Commit => {
-                p[0] = 0xd5;
-                p[1..5].copy_from_slice(&digest(&self.bytes));
-                p[6] = 1;
-                p[7..11].copy_from_slice(&self.hash);
-                // Offer one stale digest before committing against the true snapshot.
-                p[7] ^= u8::from(self.stale);
-            }
-            Done => return None,
         }
         self.deadline = time + 1000;
         self.pending = true;
@@ -140,6 +163,15 @@ impl Transfer {
     pub(super) fn reply(&mut self, p: &[u8]) {
         assert!(self.pending);
         self.pending = false;
+        if let Some(script) = &mut self.script {
+            let (command, expected) = script.pop_front().unwrap();
+            assert_eq!(
+                p, expected,
+                "live layout transaction {} ({command:02x?})",
+                self.sent
+            );
+            return;
+        }
         self.step = match self.step {
             Macro(upload) => upload.reply(p).map_or(Done, Macro),
             ViaDefault => {
@@ -254,6 +286,13 @@ impl Transfer {
         };
     }
     pub(super) fn verify(&self) {
+        if let Some(script) = &self.script {
+            assert!(
+                script.is_empty() && !self.pending,
+                "{} live transactions remaining",
+                script.len()
+            );
+        }
         assert!(
             matches!(self.step, Done),
             "incomplete transfer at {:?}",

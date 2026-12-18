@@ -192,7 +192,9 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
     let ms = m.elapsed_us() / 1000;
     let mut pins = 255u8;
     if let Some(t) = &m.usb.transfer {
-        if row == 3 && m.nvm.down(m.elapsed_us(), t) {
+        if t.script.is_some() {
+            pins &= !crate::live::keys(row, ms, t.press_ms);
+        } else if row == 3 && m.nvm.down(m.elapsed_us(), t) {
             pins &= !2;
         }
     } else if m.scenario == Scenario::Bench {

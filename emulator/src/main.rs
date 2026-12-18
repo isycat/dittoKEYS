@@ -8,6 +8,7 @@ mod held;
 mod hid;
 mod led;
 mod lighting;
+mod live;
 mod matrix;
 mod navigation;
 mod peripherals;
@@ -20,6 +21,11 @@ mod symbols;
 mod text_overlap;
 mod transfer;
 mod usb;
+// The importer's unit tests depend on other app modules and run in the
+// configurator crate. Exercise its production path in the replay executable.
+#[cfg(not(test))]
+#[path = "../../configurator/src/via_layout.rs"]
+mod via_layout;
 mod via_macro;
 use std::{env, ffi::OsStr, fs};
 use unicorn_engine::{
@@ -276,6 +282,35 @@ fn main() {
         .expect("path to an ARM ELF or v12 .bin");
     let macros = env::var_os("CTRL_VIA_MACRO").is_some();
     let storage = env::var_os("CTRL_STORAGE").is_some();
+    if let Some(mode) = env::var_os("CTRL_LIVE_LAYOUT") {
+        assert!(storage && !macros && Scenario::selected() == Scenario::Basic);
+        assert!(env::var_os("CTRL_REBOOT_ELF").is_none() && !storage::reclaim());
+        let qmk = env::args_os()
+            .nth(2)
+            .expect("live layout needs the owner's v12 reference");
+        let (reference, _) = run(&qmk, &mut vec![], false);
+        let mut bytes = vec![];
+        for reboot in [false, true] {
+            let saved = bytes.clone();
+            let (reports, _) = run(&path, &mut bytes, false);
+            assert!(!bytes.is_empty(), "expected persisted ARM configuration");
+            if reboot {
+                assert_eq!(saved, bytes, "unexpected NVM change on cold reboot");
+            }
+            assert!(
+                reference
+                    .iter()
+                    .map(|p| p.1)
+                    .eq(reports.iter().map(|p| p.1)),
+                "saved layout differs from v12: {reports:?} vs {reference:?}"
+            );
+        }
+        println!(
+            "{mode:?}: {} reports match the saved v12 layout before and after cold reboot",
+            reference.len()
+        );
+        return;
+    }
     let reboot_image = env::var_os("CTRL_REBOOT_ELF");
     if reboot_image.is_some() {
         assert!(
@@ -407,7 +442,7 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         let layout = env::var("CTRL_STORAGE");
         storage::configure(&mut cpu, layout.as_deref().unwrap_or("shared"), persisted);
         let macros = env::var_os("CTRL_VIA_MACRO").is_some();
-        if layout.is_ok() {
+        if layout.is_ok() && env::var_os("CTRL_LIVE_LAYOUT").is_none() {
             let cross =
                 !recovery && !persisted.is_empty() && env::var_os("CTRL_REBOOT_ELF").is_some();
             let via = env::var_os("CTRL_VIA_SAVE").is_some();
@@ -418,8 +453,12 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
                 cross,
             ));
         }
-    } else {
+    } else if env::var_os("CTRL_LIVE_LAYOUT").is_none() {
         assert!(env::var_os("CTRL_STORAGE").is_none());
+    }
+    if let Ok(mode) = env::var("CTRL_LIVE_LAYOUT") {
+        cpu.get_data_mut().usb.transfer =
+            Some(transfer::Transfer::live(qmk, &mode, !persisted.is_empty()));
     }
     cpu.reg_write(Reg::SP, word(0)).unwrap();
     if qmk {
@@ -566,6 +605,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         }
         assert!(cpu.get_data().dma.due != 0, "unexpected stop at {pc:08x}");
         peripherals::complete_dma(&mut cpu, word(188));
+        if qmk && cpu.get_data().usb.transfer.is_some() {
+            live::qmk(&mut cpu);
+        }
         if qmk && cpu.get_data().scenario.boot() {
             boot::qmk(&mut cpu);
         }
@@ -625,6 +667,15 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         scans[scans.len() * 99 / 100]
     );
     if m.usb.transfer.is_some() {
+        if m.usb.transfer.as_ref().unwrap().script.is_some() {
+            if qmk {
+                m.usb.transfer.as_ref().unwrap().verify();
+            } else {
+                *persisted = storage::snapshot(&cpu, persisted.is_empty());
+            }
+            live::verify(m);
+            return (m.reports.clone(), None);
+        }
         *persisted = storage::snapshot(&cpu, persisted.is_empty());
         if env::var_os("CTRL_VIA_MACRO").is_some() {
             via_macro::verify(m);

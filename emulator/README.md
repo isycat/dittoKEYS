@@ -163,7 +163,19 @@ $env:CTRL_VIA_SAVE = "1"
 $env:CTRL_REBOOT_ELF = "$bundle/native/isycat.elf"
 & $emu "$bundle/via/isycat.elf"
 Remove-Item Env:CTRL_REBOOT_ELF, Env:CTRL_STORAGE, Env:CTRL_VIA_SAVE
+
+# Test the saved layout through both interfaces on the combined build.
+# Use "native" or "via" with the corresponding single-protocol build.
+$env:CTRL_STORAGE = "shared"
+$env:CTRL_VIA_EXPORT = "../keyboard-firmware/isycat/drop_ctrl_v1_isycat.layout.json"
+foreach ($route in "both-native", "both-via") {
+    $env:CTRL_LIVE_LAYOUT = $route
+    & $emu "$bundle/both/isycat.elf" $qmk
+}
+Remove-Item Env:CTRL_STORAGE, Env:CTRL_VIA_EXPORT, Env:CTRL_LIVE_LAYOUT
 ```
+
+The saved-layout replay uses the configurator importer when `CTRL_VIA_EXPORT` is set. Build-check discovers the owner's export beside the v12 binary. Without the file, the replay reconstructs the same matrix and checks the pinned digest. In both cases it sends a transparent Fn+Esc override to the v12 callback and reads back all 352 original cells. The Rust host transfers all 440 translated cells plus brightness, speed and tap timings, checks each enabled interface, then repeats the reads on a cold boot with only the simulated NVM preserved. It also checks malformed writes, disabled interfaces and the native commit guard after a concurrent VIA edit. Fn+Esc and A must emit the same press and release reports in both images. This covers firmware packets and layout translation. It does not exercise a physical USB transport or an OS device chooser.
 
 - The default trace covers A, Caps, F1, Home, Ctrl+Left, Alt+Left, AltGr+S, a GUI tap and Fn+P. Set `CTRL_TRACE=1` for timestamped packets on the default or extended trace. Set `CTRL_FRAME_US` to an integer from 0 to 999 to shift both hosts' frame phase.
 - The boot traces default to the June 2018 version string. They check the SRAM cookie and reset key, then stop at the system reset request. Add `CTRL_BOOT_MARCH=1` to any boot trace to place the observed March 2019 `[ctrl]` version string at the address checked for the June marker. This checks watchdog configuration, synchronization and the absence of the June cookie and system reset request. It stops at watchdog enable. Neither mode runs a loader or verifies actual reset or USB re-enumeration. The v12 firmware adds about 250 ms of shutdown delay. Rust requests reset immediately after debounce. The Fn+B traces check 30, 470 and 560 ms presses, with reset only on the final release.
