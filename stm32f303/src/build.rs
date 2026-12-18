@@ -44,15 +44,35 @@ fn inputs(source: &str) -> String {
             }
         }
     }
-    if !board["leds"]["enable"].is_badvalue() {
-        pin(&board["leds"]["enable"]);
-    }
-    if let Some(chips) = board["leds"]["chips"].as_hash() {
-        for cs in chips.values() {
-            pin(cs);
+    let mut out = String::new();
+    if board["leds"]["chips"].as_hash().is_some() {
+        assert_eq!(
+            board["leds"]["bus"].as_str(),
+            Some("spi1"),
+            "unsupported LED bus"
+        );
+        let spi = &board["buses"]["spi1"];
+        for (signal, expected) in [("sck", "PA5"), ("miso", "PA6"), ("mosi", "PA7")] {
+            assert_eq!(spi[signal].as_str(), Some(expected), "SPI1 AF5 {signal}");
         }
     }
-    let mut out = String::new();
+    let single =
+        |(port, n): (Port, u8)| format!("stm32f303::Pins::new(stm32f303::Port::{port:?},[{n}])");
+    if !board["leds"]["enable"].is_badvalue() {
+        let en = single(pin(&board["leds"]["enable"]));
+        out.push_str(&format!("pub const LED_ENABLE:stm32f303::Pins<1>={en};\n"));
+    }
+    if let Some(chips) = board["leds"]["chips"].as_hash() {
+        let cs = chips
+            .values()
+            .map(|v| single(pin(v)))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push_str(&format!(
+            "pub const LED_SELECT:[stm32f303::Pins<1>;{}]=[{cs}];\n",
+            chips.len()
+        ));
+    }
     let mut group = |name: &str, pins: &[Yaml]| {
         assert!((1..=16).contains(&pins.len()));
         let (port, first) = pin(&pins[0]);
@@ -83,6 +103,20 @@ fn inputs(source: &str) -> String {
         out.push_str(&format!("pub const {name}:u16={time};\n"));
     }
     out
+}
+
+#[test]
+fn spi1_roles_are_fixed_by_af5() {
+    let yaml = "---\nchip: stm32f303\nmatrix: {strobe: [PB2], read: [PA4], diodes: col_to_row, settle: 1us, release: 30us}\nbuses: {spi1: {sck: PA5, miso: PA6, mosi: PA7}}\nleds: {bus: spi1, enable: PC13, chips: {a: PB13, b: PB14}}\n...\n";
+    assert!(inputs(yaml).contains("LED_SELECT"));
+    for bad in [
+        yaml.replace("miso: PA6, mosi: PA7", "mosi: PA6, miso: PA7"),
+        yaml.replace("PB14", "PB2"),
+        yaml.replace("PC13", "PA5"),
+        yaml.replace("bus: spi1", "bus: spi2"),
+    ] {
+        assert!(std::panic::catch_unwind(|| inputs(&bad)).is_err());
+    }
 }
 
 #[test]

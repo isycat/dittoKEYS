@@ -6,6 +6,7 @@
 mod build;
 #[cfg(feature = "build")]
 pub use build::generate_inputs;
+pub mod spi;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Port {
@@ -90,14 +91,15 @@ mod hardware {
     impl Gpio<Mmio> {
         /// # Safety
         /// Run only on an STM32F303 with exclusive access to GPIO A–C and
-        /// RCC AHBENR. The board must reserve the selected pins for GPIO.
+        /// RCC AHBENR. Using SPI also requires exclusive access to SPI1,
+        /// RCC APB2ENR and APB2RSTR. Reserve all selected pins for this driver.
         pub unsafe fn take() -> Self {
             Gpio(Mmio(()))
         }
     }
     impl Registers for Mmio {
         fn read(&mut self, address: usize) -> u32 {
-            // Only the private GPIO implementation can supply addresses.
+            // Only the private peripheral implementations supply addresses.
             unsafe { core::ptr::read_volatile(address as *const u32) }
         }
         fn write(&mut self, address: usize, value: u32) {

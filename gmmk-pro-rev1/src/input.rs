@@ -14,6 +14,14 @@ pub struct Inputs<P> {
 }
 
 impl<P: Io> Inputs<P> {
+    /// Borrow the same peripheral owner between matrix scans.
+    pub fn led_bus(&mut self) -> &mut P
+    where
+        P: stm32f303::spi::Spi1,
+    {
+        &mut self.pins
+    }
+
     pub fn new(mut pins: P, mut delay_us: impl FnMut(u16)) -> Self {
         pins.pull_up(INPUTS.port, INPUTS.mask);
         pins.pull_up(ROTARY.port, ROTARY.mask);
