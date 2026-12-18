@@ -5,8 +5,11 @@
 #![forbid(unsafe_code)]
 
 mod controls;
+mod dispatcher;
 mod uart;
 pub use controls::{Knob, MUTE, Panel, Platform, Turn};
+pub use dispatcher::{Dispatcher, Layers, Output};
+pub use keyboard_core::{engine::Report, typing::Timing as TextTiming};
 pub use uart::{BAUD, Frame, Transmission};
 use uart::{Queue, Receiver};
 

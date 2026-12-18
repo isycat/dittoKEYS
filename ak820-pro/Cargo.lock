@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "ak820-pro"
 version = "0.1.0"
+dependencies = [
+ "keyboard-core",
+]
+
+[[package]]
+name = "keyboard-core"
+version = "0.1.0"
