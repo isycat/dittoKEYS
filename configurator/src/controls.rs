@@ -139,18 +139,16 @@ pub fn chip(s: impl Into<String>, selected: bool, click: impl Fn() + Send + Sync
         .on_click(click);
 }
 pub fn card(width: f64, bg: u32, content: impl Fn() + Send + Sync + 'static) {
-    let content = std::sync::Arc::new(content);
-    surface()
-        .modifier(Modifier::new().width(Dp(width)))
-        .style(fill(if bg == PANEL { WELL } else { bg }))
-        .shape(rounded(28.))
-        .child(move || {
-            let content = content.clone();
-            column()
-                .item_spacing(Dp(12.))
-                .modifier(Modifier::new().fill_max_width().padding_all(Dp(20.)))
-                .children(move || content());
-        });
+    use compost_components::modifier::ModifierExt as _;
+    column()
+        .item_spacing(Dp(12.))
+        .modifier(
+            Modifier::new()
+                .width(Dp(width))
+                .background_with_shape(color(if bg == PANEL { WELL } else { bg }), rounded(28.))
+                .padding_all(Dp(20.)),
+        )
+        .children(content);
 }
 pub fn heading(name: impl Into<String>, board: bool) {
     group_title(name, board.then_some("drop-ctrl-v1"));
@@ -170,17 +168,19 @@ pub fn source_badge(source: Option<&str>) {
             round::PERSON_SVG,
         ),
     };
-    surface().shape(rounded(8.)).style(fill(bg)).child(move || {
-        let label = label.clone();
-        row()
-            .modifier(Modifier::new().padding_symmetric(Dp(10.), Dp(4.)))
-            .item_spacing(Dp(4.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                symbol(icon, ink, 15.);
-                weighted(label.clone(), 12., ink, 600);
-            });
-    });
+    use compost_components::modifier::ModifierExt as _;
+    row()
+        .modifier(
+            Modifier::new()
+                .background_with_shape(color(bg), rounded(8.))
+                .padding_symmetric(Dp(10.), Dp(4.)),
+        )
+        .item_spacing(Dp(4.))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            symbol(icon, ink, 15.);
+            weighted(label.clone(), 12., ink, 600);
+        });
 }
 pub fn group_title(name: impl Into<String>, source: Option<&str>) {
     let name = name.into();

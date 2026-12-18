@@ -56,6 +56,10 @@ fn click(r: &mut HeadlessRenderer, label: &str) {
 // Measure release through submission of the first frame containing the destination.
 // Exclude inspection, cursor positioning and the intentional pressed frame.
 fn switch(r: &mut HeadlessRenderer, label: &str, destination: &str) -> Duration {
+    switch_frames(r, label, destination).0
+}
+
+fn switch_frames(r: &mut HeadlessRenderer, label: &str, destination: &str) -> (Duration, Duration) {
     assert!(
         !present(r, destination),
         "{destination} was already visible before switching to {label}"
@@ -70,8 +74,9 @@ fn switch(r: &mut HeadlessRenderer, label: &str, destination: &str) -> Duration 
         r.step_frame();
         elapsed += start.elapsed();
         if present(r, destination) {
+            let settle = Instant::now();
             r.render_frames(2);
-            return elapsed;
+            return (elapsed, elapsed + settle.elapsed());
         }
     }
     panic!("Click on {label} did not reach {destination}");
@@ -247,11 +252,13 @@ fn measure(scale_factor: f64) {
         ("Keymap", "a: A"),
     ];
     let mut pages = [[Duration::ZERO; ROUNDS]; ROUTE.len()];
+    let mut settled = pages;
     for round in 0..=ROUNDS {
-        for ((label, destination), samples) in ROUTE.into_iter().zip(&mut pages) {
-            let time = switch(&mut r, label, destination);
+        for (i, (label, destination)) in ROUTE.into_iter().enumerate() {
+            let (time, complete) = switch_frames(&mut r, label, destination);
             if round > 0 {
-                samples[round - 1] = time;
+                pages[i][round - 1] = time;
+                settled[i][round - 1] = complete;
             }
         }
     }
@@ -260,6 +267,15 @@ fn measure(scale_factor: f64) {
     for (i, ((label, _), samples)) in ROUTE.into_iter().zip(&mut pages).enumerate() {
         let from = ROUTE[(i + ROUTE.len() - 1) % ROUTE.len()].0;
         report(&format!("{from} → {label}"), samples);
+        if label == "Typing" {
+            let times = &mut settled[i];
+            times.sort_unstable();
+            println!(
+                "  Through two subsequent frames p50={:.2} ms p95={:.2} ms",
+                times[(ROUNDS - 1) / 2].as_secs_f64() * 1000.,
+                times[(ROUNDS * 95).div_ceil(100) - 1].as_secs_f64() * 1000.
+            );
+        }
     }
     // Layer switches exercise the keyboard itself without changing panels.
     // Require a resolved key legend from the destination, not just its tab.

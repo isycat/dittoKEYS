@@ -121,25 +121,25 @@ fn texts(ui: Ui, w: f64) {
             });
         });
         let capacity = macro_editor::SHARED - e.config.macros.bytes().len();
-        for (i, t) in e.config.texts.iter().enumerate() {
+        // Index bindings in layer and physical-key order once for all slots.
+        let mut bindings = e.config.texts.each_ref().map(|_| Vec::new());
+        for (layer, keys) in e.config.map.keys.iter().enumerate() {
+            for k in KEYS {
+                let slot = keys[k.index].code.wrapping_sub(0x7e10) as usize;
+                let Some(locations) = bindings.get_mut(slot) else {
+                    continue;
+                };
+                let key = name(&e.config, isycat::board::DEFAULT.keys[0][k.index].code);
+                locations.push(if layer == 0 {
+                    key
+                } else {
+                    format!("{} + {key}", keymap::layer(e.config.map.layers[layer].name))
+                });
+            }
+        }
+        for (i, (t, locations)) in e.config.texts.iter().zip(bindings).enumerate() {
             if *t == isycat::Text::EMPTY {
                 continue;
-            }
-            let mut locations = Vec::new();
-            for (layer, keys) in e.config.map.keys.iter().enumerate() {
-                for k in KEYS {
-                    if keys[k.index].code == 0x7e10 + i as u16 {
-                        let prefix = if layer == 0 {
-                            String::new()
-                        } else {
-                            format!("{} + ", keymap::layer(e.config.map.layers[layer].name))
-                        };
-                        locations.push(format!(
-                            "{prefix}{}",
-                            name(&e.config, isycat::board::DEFAULT.keys[0][k.index].code)
-                        ));
-                    }
-                }
             }
             let at = if locations.is_empty() {
                 "Unassigned".to_owned()
@@ -151,9 +151,13 @@ fn texts(ui: Ui, w: f64) {
             } else {
                 format!("Shift {} · {at}", t.shift())
             };
-            let sample = t.plain().chars().take(6).collect::<String>();
+            let sample = t
+                .plain()
+                .chars()
+                .take(6)
+                .map(|ch| method_label(&e.config, e.config.timing.host.method(ch), ch))
+                .collect::<std::sync::Arc<[_]>>();
             let plain = keymap::text_label(t, false);
-            let host = e.config.timing.host;
             let selected = i == e.text_slot;
             surface()
                 .modifier(Modifier::new().fill_max_width())
@@ -177,14 +181,16 @@ fn texts(ui: Ui, w: f64) {
                                 .modifier(Modifier::new().weight(1.))
                                 .item_spacing(Dp(4.))
                                 .children(move || {
-                                    let sample = sample.clone();
-                                    wrap(move || {
-                                        for ch in sample.chars() {
-                                            let (label, ink) =
-                                                method_label(&ui.get().config, host.method(ch), ch);
-                                            badge(label, CHIP, ink);
-                                        }
-                                    });
+                                    if let [(label, ink)] = sample.as_ref() {
+                                        badge(label, CHIP, *ink);
+                                    } else {
+                                        let sample = sample.clone();
+                                        wrap(move || {
+                                            for (label, ink) in sample.iter() {
+                                                badge(label, CHIP, *ink);
+                                            }
+                                        });
+                                    }
                                     note(caption.clone(), MUTED);
                                 });
                             symbol(round::EDIT_SVG, MUTED, 20.);
@@ -426,8 +432,11 @@ fn typing(ui: Ui, w: f64) {
                 ("Dashes & quotes", "—–…“”‘’", ""),
             ] {
                 let added = ui.with(|s| {
-                    a.chars()
-                        .all(|ch| s.config.texts.iter().any(|t| t.plain() == ch.to_string()))
+                    a.chars().all(|ch| {
+                        let mut bytes = [0; 4];
+                        let needle: &str = ch.encode_utf8(&mut bytes);
+                        s.config.texts.iter().any(|t| t.plain() == needle)
+                    })
                 });
                 chip(
                     format!("{} {label}", if added { "−" } else { "+" }),
