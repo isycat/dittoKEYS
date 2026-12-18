@@ -201,6 +201,8 @@ A keymap can declare board-specific actions in an optional `keycodes` mapping fr
 
 The [RP2040 and RP2350 scanners](../../rp2/README.md) use the board's ordered GPIO lists and timing. Require an explicit RP2350 package so the compiler can reject pins unavailable on the smaller package. Reserve onboard connections and other peripherals before assigning matrix pins. The compiler fixtures supply no defaults for the owner's PCB.
 
+The board editor uses the compiler's pin checks for import, editing and export. Opening a matrix row or column shows only unused pins on the selected package. Changing one assignment frees its previous pin and supports undo and redo.
+
 For RP2350 boards requiring the [E10 workaround](https://github.com/raspberrypi/picotool/blob/master/elf2uf2/elf2uf2.cpp), specify a dedicated unpartitioned erase sector outside the application. Never derive that sector from an imported file.
 
 ## 8. Companion app

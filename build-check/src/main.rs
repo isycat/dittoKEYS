@@ -65,6 +65,7 @@ fn stage(root: &Path) -> Result<PathBuf> {
         "firmware-image",
         "build-guest",
         "build-vm",
+        "rp2",
         "configurator",
     ] {
         copy_source(&root.join(krate), &src.join(krate))?;

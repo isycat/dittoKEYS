@@ -6,7 +6,7 @@
 #[cfg(feature = "build")]
 mod build;
 #[cfg(feature = "build")]
-pub use build::inputs;
+pub use build::{available_pins, inputs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Matrix<const R: usize, const C: usize> {

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 build-guest = { path = "../build-guest" }
 firmware-image = { path = "../firmware-image" }
+rp2-matrix = { path = "../rp2", features = ["build"] }
 yaml-rust = "0.4.5"
 # Read machine-exported VIA layouts. Editable profiles stay in YAML.
 serde_json = "1"

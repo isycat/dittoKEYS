@@ -115,6 +115,9 @@ pub(super) fn parse(input: &str) -> Result<Yaml> {
 impl Board {
     pub fn parse(input: &str) -> Result<Self> {
         let root = parse(input)?;
+        if matches!(root["chip"].as_str(), Some("rp2040" | "rp2350")) {
+            rp2_matrix::available_pins(&root)?;
+        }
         let mut used = BTreeSet::new();
         let mut pins = |key: &str| -> Result<Vec<String>> {
             let pins = root["matrix"][key]
