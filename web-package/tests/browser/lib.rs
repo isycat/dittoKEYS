@@ -9,6 +9,32 @@ use wasm_bindgen::prelude::*;
 
 mod backup;
 #[cfg(feature = "native")]
+#[path = "../../../configurator/src/browser_build.rs"]
+mod browser_build;
+
+#[cfg(feature = "native")]
+#[wasm_bindgen]
+pub async fn browser_compile(source: &str, via: bool) -> Result<Vec<u8>> {
+    let request = build_guest::request(source, via)?;
+    let (binary, label) = browser_build::build(request).await?;
+    assert!(label.starts_with("CheerpX"));
+    Ok(binary)
+}
+
+// Exercise the real guest protocol, replacing only the compiler.
+#[cfg(feature = "native")]
+#[wasm_bindgen]
+pub fn guest_reply(request: &[u8]) -> Result<Vec<u8>> {
+    build_guest::browser_handle(request, |source, via| {
+        if source == "broken" {
+            return Err("error[E0425]: missing symbol".to_owned());
+        }
+        let mut bytes = image().bytes;
+        bytes[8191] = via as u8;
+        Ok(bytes)
+    })
+}
+#[cfg(feature = "native")]
 #[path = "../../../configurator/src/connection.rs"]
 mod connection;
 #[cfg(feature = "native")]

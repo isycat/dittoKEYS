@@ -8,7 +8,7 @@ publish = false
 
 [features]
 loader-test = ["firmware-image/loader-test"]
-native = ["isycat/native", "dep:yaml-rust"]
+native = ["isycat/native", "dep:yaml-rust", "dep:build-guest"]
 via = ["isycat/via"]
 
 [lib]
@@ -16,6 +16,7 @@ path = "lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+build-guest = { path = "../../../build-guest", optional = true }
 firmware-image = { path = "../../../firmware-image" }
 isycat = { path = "../../../isycat", default-features = false }
 yaml-rust = { version = "0.4.5", optional = true }
