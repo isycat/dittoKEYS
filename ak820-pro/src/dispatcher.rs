@@ -3,7 +3,7 @@ use crate::{
     Button, Knob, MUTE, Mode, Panel, QueueError, Radio, Report, Slot, State, Status, TextTiming,
     Timing, Transmission,
 };
-use crate::{Platform, board};
+use crate::{Platform, board, legacy};
 use keyboard_core::typing::Typing;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -291,17 +291,17 @@ impl Dispatcher {
             Platform::Mac => (3, 4),
         };
         let button = match board::DEFAULT.keys[function][index].code {
-            0x7e01 => Some(Button::Select(Slot::One)),
-            0x7e02 => Some(Button::Select(Slot::Two)),
-            0x7e03 => Some(Button::Select(Slot::Three)),
-            0x7e04 => Some(Button::Dongle),
-            0x7e05 => Some(Button::Pair),
+            legacy::BT1 => Some(Button::Select(Slot::One)),
+            legacy::BT2 => Some(Button::Select(Slot::Two)),
+            legacy::BT3 => Some(Button::Select(Slot::Three)),
+            legacy::DONGLE => Some(Button::Dongle),
+            legacy::PAIR => Some(Button::Pair),
             _ => None,
         };
         if (row, col) == board::KNOB {
             let layer = if layers.function { function } else { base };
             let code = board::DEFAULT.keys[layer][index].code;
-            if down && code == 0x7e13 {
+            if down && code == legacy::PLAY_NEXT {
                 self.play_next(now)?;
             } else if down && code != 0xa8 {
                 return Ok(false);

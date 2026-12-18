@@ -19,9 +19,11 @@ include!(concat!(env!("OUT_DIR"), "/wiring.rs"));
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/map.rs"));
 }
-pub use generated::{COLS, ENCODER, KEYS, Map, NAME, PID, RELEASE, ROWS, VID};
+pub use generated::{COLS, KEYS, Map, NAME, PID, RELEASE, ROWS, VID};
+pub const ENCODER: [[u16; 2]; generated::ENCODER.len()] =
+    crate::legacy::editor_turns(generated::ENCODER);
 /// Keep a single copy of the complete map in read-only memory.
-pub static DEFAULT: Map = generated::DEFAULT;
+pub static DEFAULT: Map = crate::legacy::editor_defaults(generated::DEFAULT);
 
 #[cfg(feature = "via")]
 /// Generated geometry for the editor. The original QMK firmware's custom

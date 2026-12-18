@@ -7,6 +7,7 @@
 pub mod board;
 mod controls;
 mod dispatcher;
+pub mod legacy;
 mod uart;
 pub use controls::{Knob, MUTE, Panel, Platform, Turn};
 pub use dispatcher::{Dispatcher, Layers, Output};
