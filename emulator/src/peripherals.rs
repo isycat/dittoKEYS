@@ -176,6 +176,11 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             {
                 m.epoch = m.count;
                 m.usb.start(m.epoch);
+                if m.qmk
+                    && let Some(sweep) = &m.sweep
+                {
+                    m.via_interrupt = sweep.interrupt(m);
+                }
                 m.stop_at = m.deadline(m.scenario.end_us());
                 if let Some(t) = &m.usb.transfer {
                     m.stop_at = m.deadline(t.end_us + m.nvm.extra_us());
@@ -198,7 +203,10 @@ fn matrix(cpu: &mut Cpu, address: u64, value: u32) {
             pins &= !2;
         }
     } else if m.scenario == Scenario::Bench {
-        if m.remap_bench {
+        let now = m.elapsed_us();
+        if let Some(sweep) = &mut m.sweep {
+            pins &= !sweep.sample(row, now);
+        } else if m.remap_bench {
             pins &= !crate::bench::remap_keys(row, m.elapsed_us());
         } else if row == 3 && crate::bench::down(m.elapsed_us()) {
             pins &= !2;

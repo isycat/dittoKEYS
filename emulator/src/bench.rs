@@ -1,16 +1,16 @@
 //! Sweep the press phase across the millisecond timer tick. Repeat the same
 //! matrix stimulus for both images, including the release half of each cycle.
 use crate::Machine;
-const COUNT: u64 = 64;
-const START: u64 = crate::lighting::SETUP_US + 10_000;
-const PERIOD: u64 = 18_137;
-const HOLD: u64 = 9_000;
-const GROUP: u64 = 16;
-const TAP_US: u64 = 16_000;
-const INTERVAL: u64 = 28_137;
+pub(super) const COUNT: u64 = 64;
+pub(super) const START: u64 = crate::lighting::SETUP_US + 10_000;
+pub(super) const PERIOD: u64 = 18_137;
+pub(super) const HOLD: u64 = 9_000;
+pub(super) const GROUP: u64 = 16;
+pub(super) const TAP_US: u64 = 16_000;
+pub(super) const INTERVAL: u64 = 28_137;
 const GAP: u64 = 72_000;
-const CYCLE: u64 = GROUP * INTERVAL + GAP;
-const FIRST: u64 = START + 40_000;
+pub(super) const CYCLE: u64 = GROUP * INTERVAL + GAP;
+pub(super) const FIRST: u64 = START + 40_000;
 
 pub(super) fn end_us() -> u64 {
     if std::env::var_os("CTRL_BENCH_REMAP").is_some() {
@@ -85,6 +85,7 @@ pub(super) fn down(us: u64) -> bool {
 }
 #[derive(Debug)]
 pub(super) struct Metrics {
+    pub(super) edges: Vec<[u64; 2]>,
     qmk: bool,
     remap: bool,
     pages: [usize; 2],
@@ -94,6 +95,14 @@ pub(super) struct Metrics {
 }
 impl Metrics {
     pub(super) fn compare(&self, baseline: &Self) {
+        let missed = self.missed(baseline);
+        assert!(
+            missed.is_empty(),
+            "did not beat v12 on {}",
+            missed.join(", ")
+        );
+    }
+    pub(super) fn missed(&self, baseline: &Self) -> Vec<&'static str> {
         assert!(
             !self.qmk && baseline.qmk,
             "compare a Rust image to the owner's v12 reference"
@@ -124,11 +133,7 @@ impl Metrics {
                 missed.push(name);
             }
         }
-        assert!(
-            missed.is_empty(),
-            "did not beat v12 on {}",
-            missed.join(", ")
-        );
+        missed
     }
 }
 pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
@@ -174,6 +179,7 @@ pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
             assert_eq!(pair[1].1, [0; 8]);
             (START + i * PERIOD, HOLD, PERIOD)
         };
+        let onset = m.sweep.as_ref().map_or(onset, |s| s.onsets[i as usize]);
         assert!((onset..onset + hold).contains(&pair[0].0));
         assert!((onset + hold..onset + period).contains(&pair[1].0));
         presses.push(pair[0].0 - onset);
@@ -234,6 +240,11 @@ pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
         }
     }
     Metrics {
+        edges: m
+            .sweep
+            .as_ref()
+            .map(|s| s.diagnostics(m, samples, scans))
+            .unwrap_or_default(),
         qmk: m.qmk,
         remap: m.remap_bench,
         pages: frames,

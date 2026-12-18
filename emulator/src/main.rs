@@ -17,6 +17,7 @@ mod pwm;
 mod remote;
 mod storage;
 mod suspend;
+mod sweep;
 mod symbols;
 mod text_overlap;
 mod transfer;
@@ -179,6 +180,8 @@ impl Scenario {
 #[derive(Default)]
 struct Machine {
     qmk: bool,
+    sweep: Option<sweep::Sweep>,
+    via_interrupt: u64,
     remap_bench: bool,
     scenario: Scenario,
     consumer: Vec<(u64, u16)>,
@@ -204,7 +207,7 @@ struct Machine {
     watchdog: boot::Watchdog,
 }
 impl Machine {
-    fn new(qmk: bool) -> Self {
+    fn new(qmk: bool, phase: Option<u64>) -> Self {
         let scenario = Scenario::selected();
         let march = env::var_os("CTRL_BOOT_MARCH").is_some();
         assert!(
@@ -225,16 +228,25 @@ impl Machine {
             !traffic || scenario == Scenario::Bench,
             "use CTRL_TRAFFIC with CTRL_BENCH"
         );
-        let frame = env::var("CTRL_FRAME_US")
-            .map(|v| v.parse::<u64>().expect("USB frame offset"))
-            .unwrap_or(0);
+        let frame = phase.unwrap_or_else(|| {
+            env::var("CTRL_FRAME_US")
+                .map(|v| v.parse::<u64>().expect("USB frame offset"))
+                .unwrap_or(0)
+        });
         assert!(frame < 1000);
+        let sweep = phase.map(|us| sweep::Sweep::new(remap_bench, us));
+        let mut usb = usb::Host::new(frame, traffic, scenario);
+        if let Some(s) = &sweep {
+            usb.sweep(s);
+        }
         Self {
             qmk,
+            sweep,
+            via_interrupt: u64::MAX,
             remap_bench,
             scenario,
             watchdog: boot::Watchdog::new(march),
-            usb: usb::Host::new(frame, traffic, scenario),
+            usb,
             port_two: env::var_os("CTRL_PORT_TWO").is_some(),
             rate: if qmk { 24 } else { 60 },
             stop_at: 8_000_000,
@@ -282,6 +294,19 @@ fn main() {
         .expect("path to an ARM ELF or v12 .bin");
     let macros = env::var_os("CTRL_VIA_MACRO").is_some();
     let storage = env::var_os("CTRL_STORAGE").is_some();
+    if env::var_os("CTRL_EDGE_SWEEP").is_some() {
+        assert!(Scenario::selected() == Scenario::Bench && !storage && !macros);
+        assert!(
+            env::var_os("CTRL_TRAFFIC").is_none() && env::var_os("CTRL_FRAME_US").is_none(),
+            "CTRL_EDGE_SWEEP controls both frame phase and VIA traffic"
+        );
+        return sweep::run(
+            &path,
+            &env::args_os()
+                .nth(2)
+                .expect("supply the owner's v12 reference"),
+        );
+    }
     if let Some(mode) = env::var_os("CTRL_LIVE_LAYOUT") {
         assert!(storage && !macros && Scenario::selected() == Scenario::Basic);
         assert!(env::var_os("CTRL_REBOOT_ELF").is_none() && !storage::reclaim());
@@ -390,6 +415,9 @@ fn main() {
 }
 type Trace = (Vec<(u64, Packet)>, Option<bench::Metrics>);
 fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
+    run_phase(path, persisted, recovery, None)
+}
+fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Option<u64>) -> Trace {
     let file = fs::read(path).unwrap();
     let elf = file.starts_with(b"\x7fELF");
     let (mut image, ram_end) = if elf {
@@ -417,8 +445,12 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
     samd51j18a::check_image(&image, 0x4000, if elf { 0x38000 } else { 0x40000 })
         .expect("invalid CTRL application");
     let word = |i: usize| u32::from_le_bytes(image[i..i + 4].try_into().unwrap()) as u64;
-    let mut cpu =
-        Unicorn::new_with_data(Arch::ARM, Mode::THUMB | Mode::MCLASS, Machine::new(qmk)).unwrap();
+    let mut cpu = Unicorn::new_with_data(
+        Arch::ARM,
+        Mode::THUMB | Mode::MCLASS,
+        Machine::new(qmk, phase),
+    )
+    .unwrap();
     let rw = Permission::READ | Permission::WRITE;
     cpu.mem_map(0, 0x40000, Permission::READ | Permission::EXEC)
         .unwrap();
@@ -553,7 +585,9 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
         let stop = if m.irq_deadline != 0 {
             m.count >= m.irq_deadline
         } else {
-            m.count >= m.stop_at || m.dma.due != 0 && m.count >= m.dma.due
+            m.count >= m.stop_at
+                || m.dma.due != 0 && m.count >= m.dma.due
+                || m.count >= m.via_interrupt
         };
         if stop {
             cpu.emu_stop().unwrap();
@@ -602,6 +636,10 @@ fn run(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool) -> Trace {
             );
             result.unwrap();
             break;
+        }
+        if cpu.get_data().count >= cpu.get_data().via_interrupt {
+            sweep::read_via(&mut cpu);
+            continue;
         }
         assert!(cpu.get_data().dma.due != 0, "unexpected stop at {pc:08x}");
         peripherals::complete_dma(&mut cpu, word(188));

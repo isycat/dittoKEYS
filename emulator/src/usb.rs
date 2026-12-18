@@ -79,6 +79,9 @@ pub(super) struct Host {
     prev_num: bool,
 }
 impl Host {
+    pub(super) fn sweep(&mut self, s: &crate::sweep::Sweep) {
+        self.raw_limit = self.setup_packets + s.requests.len();
+    }
     pub(super) fn new(frame: u64, traffic: bool, scenario: Scenario) -> Self {
         let expected = std::env::var_os("CTRL_EXPECT_PROTOCOL").map(|mode| {
             assert!(
@@ -313,6 +316,12 @@ fn input(cpu: &mut Cpu, ep: usize) {
             h.raw_count += 1;
             return;
         }
+        if let Some(s) = &mut m.sweep {
+            assert_eq!(bytes, crate::sweep::reply());
+            s.respond(now - m.epoch);
+            h.raw_count += 1;
+            return;
+        }
         match if h.expected.is_some() {
             h.raw_count
         } else {
@@ -366,7 +375,8 @@ fn poll(cpu: &mut Cpu) {
     let now = cpu.get_data().time_us();
     let timed = cpu.get_data().elapsed_us();
     let state = link_state(cpu);
-    let h = &mut cpu.get_data_mut().usb;
+    let m = cpu.get_data_mut();
+    let h = &mut m.usb;
     if let Some(state) = state {
         if state != h.fsm {
             h.fsm = state;
@@ -449,6 +459,16 @@ fn poll(cpu: &mut Cpu) {
                     h.raw_sent += 1;
                     let ep = h.raw_out as usize;
                     out(cpu, ep, &packet, false);
+                }
+            } else if let Some(s) = &m.sweep {
+                if s.due(timed)
+                    && h.raw_count == h.raw_sent
+                    && h.done[h.raw_in as usize] == 0
+                    && h.ready[h.raw_out as usize] & 64 == 0
+                {
+                    h.raw_sent += 1;
+                    let ep = h.raw_out as usize;
+                    out(cpu, ep, &crate::sweep::request(), false);
                 }
             } else if timed >= h.next_raw
                 && h.raw_sent < h.raw_limit
