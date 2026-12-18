@@ -1,0 +1,13 @@
+[package]
+name = "stm32f303"
+version = "0.1.0"
+edition = "2024"
+description = "STM32F303 GPIO support for keyboard matrices and rotary inputs"
+
+[workspace]
+
+[features]
+build = ["dep:yaml-rust"]
+
+[dependencies]
+yaml-rust = { version = "0.4.5", optional = true }
