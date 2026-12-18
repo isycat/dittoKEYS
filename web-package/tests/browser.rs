@@ -37,14 +37,11 @@ fn packaged_configurator() {
     assert!(status.success(), "Packaged configurator failed validation");
 }
 
-#[test]
-fn offline_browser_transports() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join("target/browser");
+fn fixture(root: &Path, dir: &Path, name: &str, features: &str) {
     let status = Command::new(env!("CARGO"))
         .current_dir(root)
         .args([
-            "build",
+            "rustc",
             "--locked",
             "--offline",
             "--target",
@@ -52,24 +49,37 @@ fn offline_browser_transports() {
             "--manifest-path",
             "tests/browser/Cargo.toml",
             "--features",
-            "loader-test",
+            features,
             "--target-dir",
         ])
-        .arg(&dir)
+        .arg(dir)
+        // The unoptimized fixture holds the editor, two full snapshots
+        // and the firmware peer in the same WASM module.
+        .args(["--", "-C", "link-arg=-zstack-size=8388608"])
         .status()
         .unwrap();
     assert!(status.success(), "Failed to compile WASM test fixture");
     wasm_bindgen_cli_support::Bindgen::new()
         .input_path(dir.join("wasm32-unknown-unknown/debug/browser_test.wasm"))
+        .out_name(name)
         .nodejs(true)
         .unwrap()
         .typescript(false)
-        .generate(&dir)
+        .generate(dir)
         .unwrap();
+}
+
+#[test]
+fn offline_browser_transports() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("target/browser");
+    fixture(root, &dir, "via_peer", "via");
+    fixture(root, &dir, "browser_test", "native,loader-test");
     let status = Command::new("node")
         .current_dir(root)
         .args(["--unhandled-rejections=strict", "tests/browser/fakes.cjs"])
         .arg(dir.join("browser_test.js"))
+        .arg(dir.join("via_peer.js"))
         .status()
         .expect("Install Node.js 20+ to run the browser transport tests");
     assert!(status.success(), "Browser transport checks failed");
