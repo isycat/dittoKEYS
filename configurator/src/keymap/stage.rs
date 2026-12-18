@@ -674,6 +674,33 @@ pub fn stage(ui: Ui, width: f64) {
                 });
         });
 }
+// Anchor each tick to the start, so fractional periods don't drift. A late
+// frame skips missed ticks instead of submitting a burst of stale frames.
+fn next_preview(elapsed: std::time::Duration, rate: u128) -> std::time::Duration {
+    const SECOND: u128 = 1_000_000_000;
+    let tick = elapsed.as_nanos() * rate / SECOND + 1;
+    std::time::Duration::from_nanos((tick * SECOND).div_ceil(rate) as u64)
+}
+
+#[test]
+fn lighting_deadlines_skip_unneeded_refreshes_without_drift() {
+    use std::time::Duration;
+    for rate in [10, 24, 30, 59, 60] {
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..rate {
+            elapsed = next_preview(elapsed, rate);
+        }
+        assert_eq!(elapsed, Duration::from_secs(1));
+    }
+    let tick = Duration::from_nanos(16_666_667);
+    assert_eq!(next_preview(Duration::from_millis(4), 60), tick);
+    assert_eq!(next_preview(tick, 60), Duration::from_nanos(33_333_334));
+    assert_eq!(
+        next_preview(Duration::from_millis(247), 60),
+        Duration::from_millis(250)
+    );
+}
+
 fn stage_content(ui: Ui, inner: f64) {
     let e = ui.get();
     // Only animated draw modifiers subscribe to time. No task runs while paused.
@@ -685,25 +712,21 @@ fn stage_content(ui: Ui, inner: f64) {
     let reactive = matches!(light.effect, 8 | 9);
     let stop_after_hit = reactive && !matches!(light.under, 2 | 3);
     let trigger = if reactive { e.hit } else { 0 };
-    let rate = u128::from(e.config.fps.min(60));
+    let rate = u128::from(e.config.fps.clamp(1, 60));
     compost_ui::launch(
         (running, trigger, light.effect, light.under, rate),
         async move {
             if !running {
                 return;
             }
-            let start = compost_ui::with_frame_time(|t| t).await;
-            let mut last = 0;
+            use compost_ui::time::{frame_time, sleep_until};
+            let start = frame_time();
+            let mut elapsed = std::time::Duration::ZERO;
             loop {
-                let elapsed =
-                    compost_ui::with_frame_time(|t| t.saturating_duration_since(start).as_millis())
-                        .await;
-                let tick = elapsed * rate / 1000;
-                if tick != last {
-                    frame.set(elapsed as u32);
-                    last = tick;
-                }
-                if stop_after_hit && elapsed >= 1050 {
+                sleep_until(start + next_preview(elapsed, rate)).await;
+                elapsed = frame_time().saturating_duration_since(start);
+                frame.set(elapsed.as_millis() as u32);
+                if stop_after_hit && elapsed.as_millis() >= 1050 {
                     break;
                 }
             }

@@ -34,13 +34,61 @@ the app at 100% and 150%. The test defaults to Microsoft Edge on Windows.
 For other installations set `DITTOKEYS_CHROMIUM` to the browser executable.
 
 ```powershell
-cargo test --offline --locked --manifest-path web-package/Cargo.toml --test display -- --ignored --nocapture
+cargo test --offline --locked --manifest-path web-package/Cargo.toml --test display browser_display -- --ignored --nocapture
 ```
 
 The test starts a temporary loopback server and a headless browser with a
 fresh profile. It blocks external page requests and device permissions,
-checks the canvas dimensions and arrow glyphs, clicks AltGr, and saves
-`target/web-display-*.png`. It closes the server and browser on exit.
+checks the canvas dimensions, arrow glyphs and AltGr legends at 1280 × 900
+and 660 × 840, and saves `target/web-display-*.png`. The narrow checks
+also verify the navigation icons and labels, select A, switch layers and
+open Typing with pointer input. The test closes the server and browser on exit.
+
+### Browser performance replay
+
+Use the same setup on an idle machine. Set `DITTOKEYS_BENCH_SCALE` to
+`1` (default) or `1.5`. Each run exercises both motion preferences and
+records the tested WASM SHA-256, browser version, and raw millisecond samples
+in `target/web-performance-100.json` or `target/web-performance-150.json`.
+
+```powershell
+cargo test --offline --locked --manifest-path web-package/Cargo.toml --test display browser_performance -- --ignored --nocapture
+```
+
+After warming up, the replay measures pointer release and wheel delivery to
+the next WebGPU submission. It verifies the selected page and scroll position
+from screenshots outside those intervals. It sets Horizontal rainbow and
+brightness using the editor, checks the A key for motion, then toggles the
+preview and checks again. Reduced motion should start paused. The test
+measures submission and browser animation-frame intervals. A separate
+diagnostic samples canvas acquisition and WebGPU completion callbacks.
+
+The default harness requests SwiftShader for software rendering. To test
+hardware acceleration, set `DITTOKEYS_BENCH_GPU=1`. This omits all graphics
+flags and uses browser defaults. The harness records the adapter used to
+configure the application's canvas and fails if a non-fallback adapter
+cannot be verified. GPU results use the filename prefix
+`target/web-performance-gpu-`.
+
+For a before/after comparison, copy the four packaged files to
+`target/web-benchmark-baseline/` before rebuilding. Set
+`DITTOKEYS_BENCH_BASELINE=1` to test that copy, or `0` for `target/web/`.
+Baseline reports add `baseline-` after `web-performance-`. For example,
+to compare both builds on a hardware adapter in PowerShell, run
+
+```powershell
+$env:DITTOKEYS_BENCH_GPU = "1"
+foreach ($build in "1", "0") {
+    $env:DITTOKEYS_BENCH_BASELINE = $build
+    foreach ($scale in "1", "1.5") {
+        $env:DITTOKEYS_BENCH_SCALE = $scale
+        cargo test --offline --locked --manifest-path web-package/Cargo.toml --test display browser_performance -- --ignored --nocapture
+    }
+}
+```
+
+Browser scheduling and queued GPU work affect these numbers. Submission
+intervals do not measure physical display latency or count distinct images.
 
 ## Optional browser compiler
 
