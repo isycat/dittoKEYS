@@ -15,6 +15,8 @@ mod keymap;
 mod loader_guard;
 mod macro_editor;
 mod motion;
+#[cfg(all(windows, debug_assertions, not(test)))]
+mod monitor;
 mod panels;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod performance;
@@ -202,6 +204,8 @@ fn workspace(ui: Ui, width: f64) {
 
 #[compost]
 fn app() {
+    #[cfg(all(windows, debug_assertions, not(test)))]
+    monitor::check();
     // The browser renderer has only Roboto and no system fallback for
     // arrows, Shift, Enter or transparent key legends. Register the bundled
     // Inter face once per session, before the first text measurement.

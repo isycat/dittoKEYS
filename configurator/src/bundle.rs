@@ -1,4 +1,24 @@
 //! Offline distribution assets from the developer build matrix.
+// Give the arrays themselves one address. Promoted include_bytes! literals
+// otherwise end up in multiple codegen units when the getters are inlined.
+#[cfg(bundled)]
+mod assets {
+    macro_rules! asset {
+        ($id:ident, $file:literal) => {
+            pub(super) static $id: [u8; include_bytes!(concat!(env!("OUT_DIR"), $file)).len()] =
+                *include_bytes!(concat!(env!("OUT_DIR"), $file));
+        };
+    }
+    asset!(NATIVE, "/native-isycat.bin");
+    asset!(BOTH, "/both-isycat.bin");
+    asset!(VIA, "/via-isycat.bin");
+    asset!(JSON, "/both-via.json");
+    pub(super) const DEFINITION: &str = match core::str::from_utf8(&JSON) {
+        Ok(text) => text,
+        Err(_) => panic!("Invalid UTF-8 in the VIA definition"),
+    };
+}
+
 pub fn with_defaults(image: &[u8], config: &isycat::Config) -> Result<Vec<u8>, String> {
     if ![
         get(false).map(|p| p.0),
@@ -16,10 +36,7 @@ pub fn with_defaults(image: &[u8], config: &isycat::Config) -> Result<Vec<u8>, S
 }
 #[cfg(bundled)]
 pub fn via_only() -> Option<(&'static [u8], &'static str)> {
-    Some((
-        include_bytes!(concat!(env!("OUT_DIR"), "/via-isycat.bin")),
-        include_str!(concat!(env!("OUT_DIR"), "/both-via.json")),
-    ))
+    Some((&assets::VIA, assets::DEFINITION))
 }
 #[cfg(not(bundled))]
 pub fn via_only() -> Option<(&'static [u8], &'static str)> {
@@ -47,15 +64,9 @@ fn matching_distribution() {
 #[cfg(bundled)]
 pub fn get(via: bool) -> Option<(&'static [u8], Option<&'static str>)> {
     if via {
-        Some((
-            include_bytes!(concat!(env!("OUT_DIR"), "/both-isycat.bin")),
-            Some(include_str!(concat!(env!("OUT_DIR"), "/both-via.json"))),
-        ))
+        Some((&assets::BOTH, Some(assets::DEFINITION)))
     } else {
-        Some((
-            include_bytes!(concat!(env!("OUT_DIR"), "/native-isycat.bin")),
-            None,
-        ))
+        Some((&assets::NATIVE, None))
     }
 }
 #[cfg(not(bundled))]

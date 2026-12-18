@@ -305,6 +305,26 @@ remain in the results. The before/on/after counts use the first USB poll
 after the row observation plus 5 ms as a diagnostic bound. Neither the
 debounce code nor the measured latencies are adjusted.
 
+The remap sweep also computes three optimistic arrival times for each
+target report. The first assumes instantaneous sensing and 5 ms stability.
+The second includes the observed row wait. The third uses the measured
+submission time of the first packet. Each adds one 1 ms host poll per
+preceding keyboard packet. These estimates omit deliberate waits between
+packets, including the F22 hold. They describe the earliest possible
+arrival with the same packet order. The actual timings still determine
+every comparison.
+
+Within each phase the report groups taps by their first F22 suppression,
+other first press, change of direction or repeat. A second breakdown
+groups the same taps by held modifiers. Counts compare corresponding
+host arrivals. A few faster packets need not change a percentile.
+The 64-tap sweep uses sorted samples 33 and 61 for the median and p95.
+The reported shortfall counts how many more samples would have to arrive
+strictly below each v12 time to pass. For example, with 16 equally
+represented USB offsets the best release median at a full 5 ms debounce
+is 5,532 µs. Only 32 of 64 ideal releases fall below that value. If v12
+achieves that median, a tie is the best possible result under this model.
+
 ### Interpreting timing
 
 `CTRL_BENCH_REMAP` adds four holds to the benchmark. Each of Alt, Ctrl, Ctrl+Alt and Ctrl+Shift remains down through four repetitions of Left, Left, Right, Right. The 16 ms taps begin 28,137 µs apart within a group. Latency ends at the report containing the transformed usage or its release. The full packet comparison also checks every intermediate modifier and F22 report. With both images supplied, `CTRL_COMPARE` requires lower scan instruction counts at median and p99 and lower modeled host press and release times at median and p95.
