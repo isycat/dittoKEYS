@@ -226,7 +226,15 @@ fn main() -> ! {
         }
         game.sync(&mut engine, &typing, locks, now);
         {
-            let mut rows = hardware::scan(&mut hw.matrix);
+            let mut rows = if awake && power.enabled() && hw.leds.service(now) {
+                let mut light = config.light;
+                light.show_paint |= config.paint_mode;
+                hardware::scan_with(&mut hw.matrix, || {
+                    hw.leds.render_one(light, locks, game.active && game.led);
+                })
+            } else {
+                hardware::scan(&mut hw.matrix)
+            };
             if !online && configured && device.remote_wakeup_enabled() && hardware::usb_suspended()
             {
                 let mut pressed = false;
@@ -404,7 +412,19 @@ fn main() -> ! {
                 }
                 typing.poll(now, locks, text_base, &mut send);
             }
-            if !typing.busy() && resume.is_none() && len > 0 {
+            let ready = !typing.busy() && resume.is_none();
+            // A delay occupies no USB slot. At its deadline, let the next
+            // report use this scan. If the endpoint is busy, the report
+            // stays at the head and the delay isn't restarted.
+            if ready
+                && len > 0
+                && matches!(queue[head], Event::TapDelay)
+                && now.wrapping_sub(last_write) >= config.timing.key_ms
+            {
+                head = (head + 1) % queue.len();
+                len -= 1;
+            }
+            if ready && len > 0 {
                 let done = match queue[head] {
                     Event::Action(code @ 0x7700..=0x7707) => {
                         if send(Report::default()) {
@@ -439,7 +459,7 @@ fn main() -> ! {
                         }
                         sent
                     }
-                    Event::TapDelay => now.wrapping_sub(last_write) >= config.timing.key_ms,
+                    Event::TapDelay => false,
                     _ => true,
                 };
                 if done {
@@ -494,11 +514,14 @@ fn main() -> ! {
         } else if !awake {
             awake = now.wrapping_sub(*active_since.get_or_insert(now)) > 250;
         }
-        let led_on = awake && power.enabled();
         {
             let bits = hw.shift.bits;
             let extra = if hw.port_one { 0x100 } else { 0x200 };
-            let mut next = if led_on { bits | 16 } else { bits & !16 };
+            let mut next = if awake && power.enabled() {
+                bits | 16
+            } else {
+                bits & !16
+            };
             if power.extra() {
                 next = (next | extra) & !0x400
             } else {
@@ -507,11 +530,6 @@ fn main() -> ! {
             if next != bits {
                 hw.shift.write(next)
             }
-        }
-        if led_on {
-            let mut light = config.light;
-            light.show_paint |= config.paint_mode;
-            hw.leds.tick(now, light, locks, game.active && game.led);
         }
     }
 }

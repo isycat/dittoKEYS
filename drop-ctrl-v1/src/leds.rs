@@ -94,40 +94,42 @@ impl Lighting {
     pub fn between_frames(&self) -> bool {
         self.phase == 0 && self.rendered == 0
     }
-    pub fn tick(&mut self, now: u32, light: Light, locks: u8, game: bool) {
+    /// Compute one pixel without touching the I2C bus or the active DMA buffer.
+    pub fn render_one(&mut self, light: Light, locks: u8, game: bool) {
+        let Some(led) = LEDS.get(self.rendered) else {
+            return;
+        };
+        let indicator = match led.key {
+            Some(54) if locks & 4 != 0 => light.scroll,
+            Some(24) if locks & 2 != 0 => light.caps,
+            Some(1) if game => light.game,
+            _ => None,
+        };
+        let paint = led.key.and_then(|k| self.paint[k]);
+        let rgb = light.pixel(*led, self.timer.last, self.hit, paint, indicator);
+        self.frames[led.chip].set(led.cs, led.sw, rgb);
+        self.rendered += 1;
+    }
+
+    /// Service the bus once. A true result schedules pixel work for this scan.
+    pub fn service(&mut self, now: u32) -> bool {
         let channel = self.dma.channel(0);
         if channel.chctrla().read().enable().bit_is_set() {
-            return;
+            return false;
         }
         // The HAL I2C bus stays exclusively owned here. Wait for the final
         // hardware STOP after the last DMA beat before starting the next packet.
         let i2c = unsafe { &*pac::Sercom1::ptr() }.i2cm();
         if i2c.status().read().busstate().bits() != 1 || i2c.syncbusy().read().bits() != 0 {
-            return;
+            return false;
         }
         if self.phase == 0 && self.current > 0 && self.requested == 0 {
             self.current = 0;
             self.phase = 1;
         }
         if self.phase == 0 {
-            if self.rendered == 0 && !self.timer.due(now, self.fps) {
-                return;
-            }
-            let end = (self.rendered + 6).min(LEDS.len());
-            for led in &LEDS[self.rendered..end] {
-                let indicator = match led.key {
-                    Some(54) if locks & 4 != 0 => light.scroll,
-                    Some(24) if locks & 2 != 0 => light.caps,
-                    Some(1) if game => light.game,
-                    _ => None,
-                };
-                let paint = led.key.and_then(|k| self.paint[k]);
-                let rgb = light.pixel(*led, self.timer.last, self.hit, paint, indicator);
-                self.frames[led.chip].set(led.cs, led.sw, rgb);
-            }
-            self.rendered = end;
-            if end < LEDS.len() {
-                return;
+            if self.rendered < LEDS.len() {
+                return self.rendered != 0 || self.timer.due(now, self.fps);
             }
             self.rendered = 0;
             self.phase = if self.current != self.requested {
@@ -166,5 +168,6 @@ impl Lighting {
         i2c.addr().write(|w| unsafe {
             w.bits((u32::from(n) << 16) | 0x2000 | u32::from(ADDRESSES[chip]) * 2)
         });
+        false
     }
 }
