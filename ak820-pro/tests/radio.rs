@@ -1,4 +1,6 @@
-use ak820_pro::{Button, Mode, QueueError, Radio, Slot, State, Transmission};
+use ak820_pro::{
+    Button, Knob, MUTE, Mode, Panel, Platform, QueueError, Radio, Slot, State, Transmission, Turn,
+};
 
 const ACK: [u8; 3] = [0x61, 13, 10];
 
@@ -33,6 +35,124 @@ fn bluetooth(now: u32) -> Radio {
     r.mode(Mode::Bluetooth, now);
     deliver(&mut r, now, &[0xa6, 0x31, 0xd7]);
     r
+}
+
+#[test]
+fn restored_slot_uses_the_ch582f_profile_byte_on_cold_boot() {
+    for saved in 0..=u8::MAX {
+        let expected = match saved {
+            0x31..=0x33 => saved,
+            _ => 0x31,
+        };
+        let mut r = Radio::new(Slot::from_profile(saved), 0);
+        r.mode(Mode::Bluetooth, 0);
+        deliver(&mut r, 1, &[0xa6, expected, 0xa6 + expected]);
+        r.mode(Mode::Dongle, 2);
+        assert_eq!(r.status().slot.profile(), expected);
+    }
+}
+
+#[test]
+fn both_slider_contacts_are_sampled_together_and_slot_survives_usb() {
+    let mut r = Radio::new(Slot::Three, 0);
+    let bt = 1 << 12;
+    let dongle = 1 << 13;
+    r.mode(Panel::from_port_b(!bt).mode, 0);
+    deliver(&mut r, 1, &[0xa6, 0x33, 0xd9]);
+    rx(&mut r, 2, &[0x5b, 0x32, 0x8d]);
+    r.mode(Panel::from_port_b(!(bt | dongle)).mode, 3);
+    assert_eq!(r.status().state, State::Connected);
+    assert_eq!(r.poll(3, |_| panic!()), Transmission::Idle);
+    r.consumer_tap(MUTE).unwrap();
+    r.mode(Panel::from_port_b(!dongle).mode, 4);
+    deliver(&mut r, 5, &[0xa6, 0x30, 0xd6]);
+    assert_eq!(r.poll(6, |_| panic!()), Transmission::Idle);
+    r.mode(Panel::from_port_b(u32::MAX).mode, 7);
+    assert_eq!(r.consumer_tap(MUTE), Err(QueueError::Usb));
+    r.mode(Panel::from_port_b(!bt).mode, 8);
+    deliver(&mut r, 9, &[0xa6, 0x33, 0xd9]);
+}
+
+#[test]
+fn charging_indicator_tracks_pins_not_battery_or_platform() {
+    let mut r = Radio::new(Slot::Two, 0);
+    deliver(&mut r, 5000, &[0xa6, 0x53, 0xf9]);
+    assert_eq!(rx(&mut r, 5001, &[0x5c, 77, 0xa9]), 1);
+    for (chrg, standby, charging) in [(0, 0, false), (0, 1, true), (1, 0, false), (1, 1, false)] {
+        let pins = (chrg << 16) | (standby << 17) | (3 << 12);
+        for (switch, platform) in [(0, Platform::Windows), (2, Platform::Mac)] {
+            let panel = Panel::from_port_b(pins | switch);
+            assert_eq!(
+                panel,
+                Panel {
+                    mode: Mode::Usb,
+                    platform,
+                    charging
+                }
+            );
+            r.mode(panel.mode, 5002);
+            assert_eq!(r.status().battery_percent, Some(77));
+        }
+    }
+}
+
+#[test]
+fn two_edges_per_detent_emit_volume_and_release_during_reconnect() {
+    let mut r = bluetooth(0);
+    let mut k = Knob::new(true, true);
+    for (a, b) in [(true, true), (false, true), (true, true), (false, true)] {
+        assert_eq!(k.sample(a, b), None);
+    }
+    for (i, (a, b, turn)) in [
+        (false, false, Some(Turn::Clockwise)),
+        (true, false, None),
+        (true, true, Some(Turn::Clockwise)),
+        (true, false, None),
+        (false, false, Some(Turn::Counterclockwise)),
+        (true, true, None), // two bits changed simultaneously
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let step = k.sample(a, b);
+        assert_eq!(step, turn);
+        if let Some(step) = step {
+            r.consumer_tap(step.default_usage()).unwrap();
+            let expected = match turn.unwrap() {
+                Turn::Clockwise => [0xa3, 0xe9, 0, 0x8c],
+                Turn::Counterclockwise => [0xa3, 0xea, 0, 0x8d],
+            };
+            deliver(&mut r, i as u32 * 2, &expected);
+            deliver(&mut r, i as u32 * 2 + 1, &[0xa3, 0, 0, 0xa3]);
+        }
+    }
+}
+
+#[test]
+fn skipped_knob_edge_discards_only_partial_travel() {
+    let mut knob = Knob::new(true, true);
+    assert_eq!(knob.sample(false, true), None);
+    assert_eq!(knob.sample(true, false), None);
+    assert_eq!(knob.sample(true, true), None);
+    assert_eq!(knob.sample(true, true), None);
+    assert_eq!(knob.sample(false, true), Some(Turn::Clockwise));
+}
+
+#[test]
+fn no_partial_knob_tap_when_only_one_queue_slot_remains() {
+    let mut r = bluetooth(0);
+    for _ in 0..22 {
+        r.consumer(0).unwrap();
+    }
+    assert_eq!(r.consumer_tap(MUTE), Err(QueueError::Full));
+    deliver(&mut r, 1, &[0xa3, 0, 0, 0xa3]);
+    r.consumer_tap(MUTE).unwrap();
+    for i in 2..=22 {
+        deliver(&mut r, i, &[0xa3, 0, 0, 0xa3]);
+    }
+    deliver(&mut r, 23, &[0xa3, 0xe2, 0, 0x85]);
+    deliver(&mut r, 24, &[0xa3, 0, 0, 0xa3]);
+    assert_eq!(r.poll(25, |_| panic!()), Transmission::Idle);
 }
 
 #[test]

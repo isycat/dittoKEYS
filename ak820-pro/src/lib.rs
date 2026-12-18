@@ -4,7 +4,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod controls;
 mod uart;
+pub use controls::{Knob, MUTE, Panel, Platform, Turn};
 pub use uart::{BAUD, Frame, Transmission};
 use uart::{Queue, Receiver};
 
@@ -15,6 +17,23 @@ pub enum Slot {
     One = 1,
     Two,
     Three,
+}
+
+impl Slot {
+    /// Decode the profile byte from the keyboard's saved settings. A
+    /// missing, erased, dongle or invalid value selects the first slot.
+    pub fn from_profile(profile: u8) -> Self {
+        match profile {
+            b'2' => Self::Two,
+            b'3' => Self::Three,
+            _ => Self::One,
+        }
+    }
+
+    /// Both the persistent byte and the wireless command use ASCII digits.
+    pub fn profile(self) -> u8 {
+        b'0' + self as u8
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +160,7 @@ impl Radio {
 
     fn profile(&self) -> u8 {
         match self.status.mode {
-            Mode::Bluetooth => b'0' + self.status.slot as u8,
+            Mode::Bluetooth => self.status.slot.profile(),
             Mode::Dongle => b'0',
             Mode::Usb => unreachable!(),
         }
@@ -229,6 +248,16 @@ impl Radio {
     /// Use zero to release the consumer control.
     pub fn consumer(&mut self, usage: u16) -> Result<(), QueueError> {
         self.report(Frame::new(0xa3, &usage.to_le_bytes()))
+    }
+
+    /// Queue a complete pulse for a discrete event such as a knob step.
+    /// On backpressure neither edge was queued. Retry the entire tap.
+    pub fn consumer_tap(&mut self, usage: u16) -> Result<(), QueueError> {
+        if self.tx.remaining() < 2 {
+            return Err(QueueError::Full);
+        }
+        self.consumer(usage)?;
+        self.consumer(0)
     }
 
     /// Pass each UART byte in order. Send a returned acknowledgement
