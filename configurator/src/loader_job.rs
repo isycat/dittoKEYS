@@ -196,7 +196,13 @@ pub(super) async fn execute(
     let mut prepared = None;
     let record: Arc<[u8]> = match mode {
         Mode::Backup => {
-            let bytes = device::backup(link, id).await.map_err(|e| e.to_string())?;
+            let bundled = [Protocol::Native, Protocol::Via, Protocol::Both]
+                .into_iter()
+                .filter_map(|protocol| protocol.image().map(|(bytes, _)| bytes))
+                .collect::<Vec<_>>();
+            let bytes = device::backup_matching(link, id, &bundled)
+                .await
+                .map_err(|e| e.to_string())?;
             ui.with_mut(|s| s.files.loader.export = Some(Arc::from(bytes)));
             return Ok("Firmware read and verified.".into());
         }
