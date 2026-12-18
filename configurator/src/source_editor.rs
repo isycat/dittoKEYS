@@ -228,16 +228,45 @@ impl Draft {
         to.push(change);
     }
 
-    fn export(&self, index: usize) -> Result<String> {
+    fn edited(&self) -> Result<Yaml> {
         let mut root = (*self.root).clone();
         for (path, text) in &self.edits {
             let node = at_mut(&mut root, path).ok_or("This field no longer exists.")?;
             *node =
                 typed(node, text).map_err(|e| format!("{} · {e}", breadcrumb(&self.root, path)))?;
         }
+        Ok(root)
+    }
+
+    fn export(&self, index: usize) -> Result<String> {
+        let root = self.edited()?;
+        if index == 0 && self.rp_board() {
+            rp2_matrix::available_pins(&root)?;
+        }
         let text = data::export(&root)?;
         Self::parse(index, String::new(), &text)?;
         Ok(text)
+    }
+
+    fn rp_board(&self) -> bool {
+        matches!(self.root["chip"].as_str(), Some("rp2040" | "rp2350"))
+    }
+
+    fn pin_axis(&self) -> Option<&'static str> {
+        if !self.rp_board()
+            || !(2..=3).contains(&self.path.len())
+            || self.path[0] != property(&self.root, "matrix")?
+        {
+            return None;
+        }
+        let matrix = &self.root["matrix"];
+        if Some(self.path[1]) == property(matrix, "strobe") {
+            Some("Row")
+        } else if Some(self.path[1]) == property(matrix, "read") {
+            Some("Column")
+        } else {
+            None
+        }
     }
 }
 
@@ -534,6 +563,53 @@ fn colour(ui: Ui, d: &Draft, path: &Path, node: &Yaml, label: &str) {
     }
 }
 
+fn matrix_pins(ui: Ui, d: &Draft, axis: &str) -> Result<()> {
+    let board = d.edited()?;
+    let free = rp2_matrix::available_pins(&board)?;
+    let path = d.path.clone();
+    let node = at(&board, &path).ok_or("Unknown matrix connection.")?;
+    if let Some(pins) = node.as_vec() {
+        let labels: Vec<_> = pins
+            .iter()
+            .enumerate()
+            .map(|(i, pin)| format!("{axis} {i} · {}", value(pin)))
+            .collect();
+        wrap(move || {
+            for (i, label) in labels.iter().enumerate() {
+                let mut next = path.clone();
+                next.push(i);
+                button(label.clone(), false, true, move || {
+                    navigate(ui, next.clone(), 0)
+                });
+            }
+        });
+    } else {
+        let pin = value(node);
+        let index = path[2];
+        weighted(format!("{axis} {index} · {pin}"), 16., INK, 600);
+        if free.is_empty() {
+            note("All pins are assigned.", MUTED);
+        } else {
+            note("Available pins", MUTED);
+            wrap(move || {
+                for n in &free {
+                    let pin = format!("GP{n}");
+                    let target = path.clone();
+                    chip(pin.clone(), false, move || {
+                        edit(ui, |w| {
+                            w.project.change(true, |draft| {
+                                draft.set(target.clone(), pin.clone(), None);
+                                draft.path.truncate(2);
+                            })
+                        });
+                    });
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
 fn section(ui: Ui, d: &Draft) {
     let Some(parent) = at(&d.root, &d.path) else {
         return;
@@ -543,7 +619,11 @@ fn section(ui: Ui, d: &Draft) {
     if !path.is_empty() {
         let back = path[..path.len() - 1].to_vec();
         let previous = path.last().copied().unwrap() / PAGE;
-        let label = breadcrumb(&d.root, &path);
+        let label = if d.pin_axis().is_some() && path.len() == 3 {
+            breadcrumb(&d.root, &path[..2])
+        } else {
+            breadcrumb(&d.root, &path)
+        };
         wrap(move || {
             button("Back", false, true, {
                 let back = back.clone();
@@ -552,6 +632,12 @@ fn section(ui: Ui, d: &Draft) {
             chip("All sections", false, move || navigate(ui, Vec::new(), 0));
             note(label.clone(), MUTED);
         });
+    }
+    if let Some(axis) = d.pin_axis() {
+        if let Err(reason) = matrix_pins(ui, d, axis) {
+            note(reason, MUTED);
+        }
+        return;
     }
     if n == 0 {
         note("No entries in this section.", MUTED);
@@ -780,6 +866,54 @@ mod tests {
     }
 
     #[test]
+    fn rp_matrix_pin_edits_match_compiler_limits_and_undo() {
+        for (src, free, unavailable) in [
+            (include_str!("../../rp2/tests/compile/rp2040.yaml"), 28, 30),
+            (include_str!("../../rp2/tests/compile/rp2350.yaml"), 46, 48),
+        ] {
+            let src = src.replace(
+                "...",
+                "name: Fixture\nreserved_pins: [GP10]\nbuses: { spi: { tx: GP11 } }\n...",
+            );
+            let mut d = Draft::parse(0, "Board".into(), &src).unwrap();
+            let row = path(&d.root, &["matrix", "strobe", "0"]);
+            let col = path(&d.root, &["matrix", "read", "0"]);
+            d.path = row.clone();
+            assert_eq!(d.pin_axis(), Some("Row"));
+            d.path = col[..2].to_vec();
+            assert_eq!(d.pin_axis(), Some("Column"));
+            let pins = rp2_matrix::available_pins(&d.root).unwrap();
+            assert!(pins.contains(&free));
+            for n in [10, 11, unavailable] {
+                assert!(!pins.contains(&n));
+                d.set(row.clone(), format!("GP{n}"), None);
+                assert!(d.export(0).is_err());
+                d.history(true);
+            }
+            let before = rp2_matrix::inputs(&src).unwrap();
+            let old = value(at(&d.root, &row).unwrap());
+            d.set(row.clone(), format!("GP{free}"), None);
+            let new = d.export(0).unwrap();
+            let after = rp2_matrix::inputs(&new).unwrap();
+            assert_ne!(before, after);
+            assert_eq!(
+                after,
+                rp2_matrix::inputs(&src.replacen(&format!("[{old},"), &format!("[GP{free},"), 1))
+                    .unwrap()
+            );
+            let available = rp2_matrix::available_pins(&d.edited().unwrap()).unwrap();
+            assert!(!available.contains(&free));
+            assert!(available.contains(&old[2..].parse().unwrap()));
+            d.history(true);
+            assert_eq!(rp2_matrix::inputs(&d.export(0).unwrap()).unwrap(), before);
+            d.history(false);
+            assert_eq!(d.export(0).unwrap(), new);
+            d.set(col, format!("GP{free}"), None);
+            assert!(d.export(0).is_err());
+        }
+    }
+
+    #[test]
     fn source_round_trips_all_descriptor_documents_and_preserves_types() {
         let device = crate::descriptor::Device::offline();
         for (i, keys, new) in [
@@ -863,8 +997,28 @@ mod tests {
 mod rendering {
     use super::*;
     #[compost]
+    fn pin_preview() {
+        let ui = remember(|| {
+            let mut s = Editor::default();
+            let mut workspace = template();
+            let p = &mut Arc::make_mut(&mut workspace).project;
+            p.open = true;
+            let board = include_str!("../../rp2/tests/compile/rp2350.yaml")
+                .replace("...", "name: Fixture\nreserved_pins: [GP1]\n...");
+            p.docs[0] = Some(Arc::new(Draft::parse(0, "Board".into(), &board).unwrap()));
+            s.files.layout = Some(workspace);
+            s
+        });
+        render(ui);
+    }
+
+    #[compost]
     fn preview() {
         let ui = remember(Editor::default);
+        render(ui);
+    }
+
+    fn render(ui: Ui) {
         material_theme()
             .theme(|| {
                 let mut scheme = MaterialColorScheme::dark();
@@ -885,6 +1039,69 @@ mod rendering {
                         }
                     });
             });
+    }
+
+    #[test]
+    #[ignore = "Requires a graphics adapter"]
+    fn pick_rp_gpio() {
+        use compost_ui::{
+            MOUSE_POINTER_ID, PressKeyEventType, PxPosition, headless::HeadlessConfig,
+        };
+        let mut renderer = EntryPoint::new(pin_preview)
+            .package(ComponentsPackage)
+            .into_headless(HeadlessConfig {
+                width: 540,
+                height: 1700,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.render_frames(4);
+        for action in [
+            "Matrix",
+            "Strobe",
+            "Row 1 · GP32",
+            "GP46",
+            "Undo source edit",
+            "Redo source edit",
+        ] {
+            if action == "GP46" {
+                for unavailable in ["GP1", "GP6", "GP32", "GP47", "GP48"] {
+                    assert!(
+                        renderer
+                            .inspect_components()
+                            .matching_label(unavailable)
+                            .next()
+                            .is_none()
+                    );
+                }
+            }
+            let b = renderer
+                .inspect_components()
+                .matching_label(action)
+                .filter_map(|n| n.bounds())
+                .last()
+                .unwrap_or_else(|| panic!("Missing {action}"));
+            let point = PxPosition::from_f32_xy(b.x + b.width / 2., b.y + b.height / 2.);
+            renderer.pointer_move(MOUSE_POINTER_ID, point);
+            renderer.pointer_press(MOUSE_POINTER_ID, point, PressKeyEventType::Left);
+            renderer.step_frame();
+            renderer.pointer_release(MOUSE_POINTER_ID, point, PressKeyEventType::Left);
+            renderer.render_frames(5);
+            if matches!(action, "GP46" | "Undo source edit" | "Redo source edit") {
+                let expected = if action == "Undo source edit" {
+                    "Row 1 · GP32"
+                } else {
+                    "Row 1 · GP46"
+                };
+                assert!(
+                    renderer
+                        .inspect_components()
+                        .matching_label(expected)
+                        .next()
+                        .is_some()
+                );
+            }
+        }
     }
 
     #[test]

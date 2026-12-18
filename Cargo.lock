@@ -1113,6 +1113,7 @@ dependencies = [
  "js-sys",
  "keyboard-core",
  "pollster 0.4.0",
+ "rp2-matrix",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -3638,6 +3639,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rp2-matrix"
+version = "0.1.0"
+dependencies = [
+ "yaml-rust",
 ]
 
 [[package]]

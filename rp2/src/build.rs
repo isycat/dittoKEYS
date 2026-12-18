@@ -45,6 +45,46 @@ pub fn inputs(source: &str) -> Result<String, String> {
     let [board] = docs.as_slice() else {
         return Err("expected one board".into());
     };
+    let Wiring {
+        chip,
+        rows,
+        cols,
+        settle,
+        release,
+        ..
+    } = wiring(board)?;
+    let mut code = format!(
+        "pub const MATRIX:{chip}::Matrix<{},{}>={chip}::Matrix::new({rows:?},{cols:?},{settle},{release});",
+        rows.len(),
+        cols.len()
+    );
+    if chip == "rp2350" {
+        code += &format!(
+            "pub const PACKAGE:rp2350::Package=rp2350::Package::{};",
+            board["package"].as_str().unwrap()
+        );
+    }
+    Ok(code)
+}
+
+struct Wiring {
+    chip: &'static str,
+    rows: Vec<u8>,
+    cols: Vec<u8>,
+    settle: u32,
+    release: u32,
+    used: BTreeSet<u8>,
+    count: u8,
+}
+
+/// Check a parsed, duplicate-free board using the firmware rules. Return
+/// only pins left free after reserving matrix and peripheral connections.
+pub fn available_pins(board: &Yaml) -> Result<Vec<u8>, String> {
+    let pins = wiring(board)?;
+    Ok((0..pins.count).filter(|p| !pins.used.contains(p)).collect())
+}
+
+fn wiring(board: &Yaml) -> Result<Wiring, String> {
     let (chip, n) = match (board["chip"].as_str(), &board["package"]) {
         (Some("rp2040"), Yaml::BadValue) => ("rp2040", 30),
         (Some("rp2350"), p) if p.as_str() == Some("A") => ("rp2350", 30),
@@ -132,18 +172,15 @@ pub fn inputs(source: &str) -> Result<String, String> {
     if settle == 0 {
         return Err("settle must be positive".into());
     }
-    let mut code = format!(
-        "pub const MATRIX:{chip}::Matrix<{},{}>={chip}::Matrix::new({rows:?},{cols:?},{settle},{release});",
-        rows.len(),
-        cols.len()
-    );
-    if chip == "rp2350" {
-        code += &format!(
-            "pub const PACKAGE:rp2350::Package=rp2350::Package::{};",
-            board["package"].as_str().unwrap()
-        );
-    }
-    Ok(code)
+    Ok(Wiring {
+        chip,
+        rows,
+        cols,
+        settle,
+        release,
+        used,
+        count: n,
+    })
 }
 
 #[test]
