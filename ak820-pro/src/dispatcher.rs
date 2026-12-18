@@ -3,6 +3,7 @@ use crate::{
     Button, Knob, MUTE, Mode, Panel, QueueError, Radio, Report, Slot, State, Status, TextTiming,
     Timing, Transmission,
 };
+use crate::{Platform, board};
 use keyboard_core::typing::Typing;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,6 +52,9 @@ impl Sent {
 }
 
 const CAPACITY: usize = 32;
+const PLAY_PAUSE: u16 = 0xcd;
+const NEXT_TRACK: u16 = 0xb5;
+const DEFAULT_WINDOW: u8 = 30;
 
 /// Feed events in scan order. On Full retry the same event before accepting
 /// another input. Mode changes always take priority over a backed-up queue.
@@ -70,6 +74,8 @@ pub struct Dispatcher {
     // Preserve ownership of a shortcut through Fn release or a host change.
     consumed: [u16; 6],
     muted: bool,
+    play_press: Option<u32>,
+    window_10ms: u8,
     switching: bool,
     selection: Option<(Button, u32)>,
     release: Option<(Button, u32)>,
@@ -94,6 +100,8 @@ impl Dispatcher {
             typing: Typing::new(timing),
             consumed: [0; 6],
             muted: false,
+            play_press: None,
+            window_10ms: DEFAULT_WINDOW,
             switching: false,
             selection: None,
             release: None,
@@ -102,6 +110,19 @@ impl Dispatcher {
 
     pub fn timing(&mut self) -> &mut Timing {
         &mut self.radio.timing
+    }
+
+    /// VIA id_isycat_td_term is expressed in units of ten milliseconds.
+    pub fn set_play_next_window(&mut self, units: u8) -> bool {
+        if !(10..=100).contains(&units) {
+            return false;
+        }
+        self.window_10ms = units;
+        true
+    }
+
+    pub fn play_next_window(&self) -> u8 {
+        self.window_10ms
     }
     pub fn status(&self) -> Status {
         self.radio.status()
@@ -145,10 +166,39 @@ impl Dispatcher {
         self.physical = Report::default();
         self.blocked = self.held;
         self.muted = false;
+        self.play_press = None;
+    }
+
+    // Reserve room on the first press, including the eventual release.
+    // Other input may continue while the second tap is undecided.
+    fn available(&self) -> usize {
+        CAPACITY - self.len - 2 * usize::from(self.play_press.is_some())
+    }
+
+    fn expire_play(&mut self, now: u32) {
+        if self
+            .play_press
+            .is_some_and(|start| now.wrapping_sub(start) >= u32::from(self.window_10ms) * 10)
+        {
+            self.play_press = None;
+            self.tap(PLAY_PAUSE).expect("reserved consumer pulse");
+        }
+    }
+
+    fn play_next(&mut self, now: u32) -> Result<(), QueueError> {
+        self.expire_play(now);
+        if self.play_press.take().is_some() {
+            return self.tap(NEXT_TRACK);
+        }
+        if self.available() < 2 {
+            return Err(QueueError::Full);
+        }
+        self.play_press = Some(now);
+        Ok(())
     }
 
     fn push(&mut self, event: Input) -> Result<(), QueueError> {
-        if self.len == CAPACITY {
+        if self.available() == 0 {
             return Err(QueueError::Full);
         }
         self.inputs[(self.head + self.len) % CAPACITY] = event;
@@ -196,7 +246,7 @@ impl Dispatcher {
 
     /// Queue the whole pulse, restoring a held consumer key on the second edge.
     pub fn tap(&mut self, usage: u16) -> Result<(), QueueError> {
-        if self.len > CAPACITY - 2 {
+        if self.available() < 2 {
             return Err(QueueError::Full);
         }
         self.push(Input::Consumer(usage))?;
@@ -226,7 +276,7 @@ impl Dispatcher {
         layers: Layers,
         now: u32,
     ) -> Result<bool, QueueError> {
-        if row >= 6 || col >= 15 {
+        if usize::from(row) >= board::ROWS || usize::from(col) >= board::COLS {
             return Ok(false);
         }
         let mask = 1 << col;
@@ -235,16 +285,27 @@ impl Dispatcher {
         if held == down {
             return Ok(held);
         }
-        let button = match (row, col) {
-            (2, 1) => Some(Button::Select(Slot::One)),
-            (2, 2) => Some(Button::Select(Slot::Two)),
-            (2, 3) => Some(Button::Select(Slot::Three)),
-            (2, 4) => Some(Button::Dongle),
-            (2, 10) => Some(Button::Pair),
+        let index = row_index * board::COLS + usize::from(col);
+        let (base, function) = match self.panel.platform {
+            Platform::Windows => (0, 2),
+            Platform::Mac => (3, 4),
+        };
+        let button = match board::DEFAULT.keys[function][index].code {
+            0x7e01 => Some(Button::Select(Slot::One)),
+            0x7e02 => Some(Button::Select(Slot::Two)),
+            0x7e03 => Some(Button::Select(Slot::Three)),
+            0x7e04 => Some(Button::Dongle),
+            0x7e05 => Some(Button::Pair),
             _ => None,
         };
-        if (row, col) == (0, 14) {
-            if down || self.muted {
+        if (row, col) == board::KNOB {
+            let layer = if layers.function { function } else { base };
+            let code = board::DEFAULT.keys[layer][index].code;
+            if down && code == 0x7e13 {
+                self.play_next(now)?;
+            } else if down && code != 0xa8 {
+                return Ok(false);
+            } else if down || self.muted {
                 let prior = self.muted;
                 self.muted = down;
                 if let Err(e) = self.push(Input::Consumer(self.consumer())) {
@@ -274,13 +335,15 @@ impl Dispatcher {
             if !layers.swedish {
                 return Ok(false);
             }
-            let pair = match (row, col) {
-                (3, 1) => ('å', 'Å'),
-                (2, 9) => ('ö', 'Ö'),
-                (2, 3) => ('ä', 'Ä'),
-                _ => return Ok(false),
+            let Some(text) = board::DEFAULT.keys[1][index].text(layers.shift) else {
+                return Ok(false);
             };
-            self.text(if layers.shift { pair.1 } else { pair.0 })?;
+            if text.chars().count() > self.available() {
+                return Err(QueueError::Full);
+            }
+            for ch in text.chars() {
+                self.text(ch)?;
+            }
         }
         self.consumed[row_index] ^= mask;
         Ok(true)
@@ -380,6 +443,7 @@ impl Dispatcher {
         usb: impl FnMut(Output) -> bool,
         uart: impl FnOnce(&[u8]) -> bool,
     ) -> Transmission {
+        self.expire_play(now);
         self.next(now, usb_locks, usb);
         let result = self.radio.poll(now, uart);
         // A release can be the last event for hours. Don't rely on a

@@ -215,7 +215,7 @@ fn profile_change_waits_for_inflight_key_and_uses_physical_hold_duration() {
 #[test]
 fn unsent_mute_release_survives_slider_change_and_busy_uart() {
     let mut d = wireless();
-    key(&mut d, 0, 14, true, Layers::default(), 2);
+    key(&mut d, 0, 14, true, function(), 2);
     assert_eq!(tick(&mut d, 2), Some(vec![0xa3, 0xe2, 0]));
     key(&mut d, 0, 14, false, Layers::default(), 3);
     assert_eq!(d.poll(3, 0, |_| panic!(), |_| false), Transmission::Busy);
@@ -228,7 +228,7 @@ fn unsent_mute_release_survives_slider_change_and_busy_uart() {
 #[test]
 fn knob_backpressure_preserves_both_edges_and_restores_held_mute() {
     let mut d = wireless();
-    key(&mut d, 0, 14, true, Layers::default(), 2);
+    key(&mut d, 0, 14, true, function(), 2);
     for _ in 0..15 {
         d.tap(0xea).unwrap();
     }
@@ -341,4 +341,167 @@ fn unplugged_usb_cannot_block_a_new_radio_route() {
     d.set_panel(panel(Mode::Dongle));
     d.set_panel(panel(Mode::Bluetooth));
     assert_eq!(tick(&mut d, 2), Some(vec![0xa6, b'2']));
+}
+
+fn press_knob(d: &mut Dispatcher, now: u32) {
+    key(d, 0, 14, true, Layers::default(), now);
+    key(d, 0, 14, false, Layers::default(), now.wrapping_add(1));
+}
+
+#[test]
+fn windows_knob_starts_on_press_and_fires_once_even_when_held() {
+    let mut d = wireless();
+    assert_eq!(d.play_next_window(), 30);
+    key(&mut d, 0, 14, true, Layers::default(), 10);
+    key(&mut d, 0, 14, true, Layers::default(), 110);
+    assert_eq!(tick(&mut d, 309), None);
+    assert_eq!(tick(&mut d, 310), Some(vec![0xa3, 0xcd, 0]));
+    assert_eq!(tick(&mut d, 311), Some(vec![0xa3, 0, 0]));
+    key(&mut d, 0, 14, false, function(), 500);
+    assert_eq!(tick(&mut d, 900), None);
+}
+
+#[test]
+fn second_tap_is_immediate_next_track_and_third_starts_over() {
+    let mut d = wireless();
+    press_knob(&mut d, 5);
+    press_knob(&mut d, 304);
+    assert_eq!(tick(&mut d, 304), Some(vec![0xa3, 0xb5, 0]));
+    assert_eq!(tick(&mut d, 305), Some(vec![0xa3, 0, 0]));
+    press_knob(&mut d, 306);
+    assert_eq!(tick(&mut d, 605), None);
+    assert_eq!(tick(&mut d, 606), Some(vec![0xa3, 0xcd, 0]));
+    assert_eq!(tick(&mut d, 607), Some(vec![0xa3, 0, 0]));
+}
+
+#[test]
+fn via_window_limits_and_timer_wrap_on_wired_knob() {
+    let mut d = dispatcher(Mode::Usb);
+    assert!(d.set_play_next_window(100));
+    assert!(!d.set_play_next_window(101));
+    assert_eq!(d.play_next_window(), 100);
+    assert!(d.set_play_next_window(10));
+    assert!(!d.set_play_next_window(9));
+    assert_eq!(d.play_next_window(), 10);
+    press_knob(&mut d, u32::MAX - 49);
+    d.poll(49, 0, |_| panic!(), |_| panic!());
+    // At exactly the deadline these are two singles, even between polls.
+    press_knob(&mut d, 50);
+    d.poll(
+        51,
+        0,
+        |o| {
+            assert_eq!(o, Output::Consumer(0xcd));
+            false
+        },
+        |_| panic!(),
+    );
+    let mut frames = Vec::new();
+    for now in 52..152 {
+        d.poll(
+            now,
+            0,
+            |o| {
+                frames.push(o);
+                true
+            },
+            |_| panic!(),
+        );
+    }
+    assert_eq!(
+        frames,
+        [
+            Output::Consumer(0xcd),
+            Output::Consumer(0),
+            Output::Consumer(0xcd),
+            Output::Consumer(0)
+        ]
+    );
+}
+
+#[test]
+fn windows_fn_mac_and_mac_fn_mute_on_press_and_release_without_delay() {
+    for (mac, func) in [(false, true), (true, false), (true, true)] {
+        let mut d = wireless();
+        if mac {
+            d.set_panel(Panel::from_port_b(!(1 << 12)));
+        }
+        key(
+            &mut d,
+            0,
+            14,
+            true,
+            Layers {
+                function: func,
+                ..Default::default()
+            },
+            4,
+        );
+        assert_eq!(tick(&mut d, 4), Some(vec![0xa3, 0xe2, 0]));
+        d.set_panel(panel(Mode::Bluetooth));
+        key(&mut d, 0, 14, false, Layers::default(), 6);
+        assert_eq!(tick(&mut d, 6), Some(vec![0xa3, 0, 0]));
+        assert_eq!(tick(&mut d, 900), None);
+    }
+}
+
+#[test]
+fn pending_knob_pulses_reserve_two_slots_and_survive_reconnection() {
+    for double in [false, true] {
+        let mut d = wireless();
+        rx(&mut d, [0x5b, 0x33, 0x8e], 2);
+        for _ in 0..16 {
+            d.tap(0xe9).unwrap();
+        }
+        assert_eq!(
+            d.shortcut(0, 14, true, Layers::default(), 3),
+            Err(QueueError::Full)
+        );
+        rx(&mut d, [0x5b, 0x32, 0x8d], 4);
+        assert_eq!(tick(&mut d, 4), Some(vec![0xa3, 0xe9, 0]));
+        assert_eq!(
+            d.shortcut(0, 14, true, Layers::default(), 5),
+            Err(QueueError::Full)
+        );
+        assert_eq!(tick(&mut d, 5), Some(vec![0xa3, 0, 0]));
+        rx(&mut d, [0x5b, 0x34, 0x8f], 6);
+        press_knob(&mut d, 7);
+        assert_eq!(d.text('a'), Err(QueueError::Full));
+        if double {
+            press_knob(&mut d, 9);
+        }
+        assert_eq!(tick(&mut d, 307), None);
+        rx(&mut d, [0x5b, 0x32, 0x8d], 308);
+        for now in 308..338 {
+            assert_eq!(
+                tick(&mut d, now),
+                Some(vec![0xa3, if now % 2 == 0 { 0xe9 } else { 0 }, 0])
+            );
+        }
+        assert_eq!(
+            tick(&mut d, 338),
+            Some(vec![0xa3, if double { 0xb5 } else { 0xcd }, 0])
+        );
+        assert_eq!(tick(&mut d, 339), Some(vec![0xa3, 0, 0]));
+        assert_eq!(tick(&mut d, 340), None);
+    }
+}
+
+#[test]
+fn pending_single_does_not_follow_the_slider_or_a_new_profile() {
+    for slider in [true, false] {
+        let mut d = wireless();
+        press_knob(&mut d, 4);
+        if slider {
+            d.set_panel(panel(Mode::Dongle));
+        } else {
+            key(&mut d, 2, 1, true, function(), 6);
+        }
+        assert_eq!(
+            tick(&mut d, 6),
+            Some(vec![0xa6, if slider { b'0' } else { b'1' }])
+        );
+        rx(&mut d, [0x5b, 0x32, 0x8d], 7);
+        assert_eq!(tick(&mut d, 500), None);
+    }
 }

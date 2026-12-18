@@ -1,0 +1,29 @@
+//! Declarative AK820 Pro inputs and shared keymap. The panel revision changes
+//! display initialization only. No code here configures peripheral registers.
+pub const BOARD: &str = include_str!("../board.yaml");
+pub const LAYOUT: &str = include_str!("../hardware_layout.yaml");
+pub const KEYMAP: &str = include_str!("../keymap.yaml");
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Pin {
+    pub port: u8,
+    pub bit: u8,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Lcd {
+    pub madctl: u8,
+    pub inversion: bool,
+}
+include!(concat!(env!("OUT_DIR"), "/wiring.rs"));
+#[allow(clippy::large_const_arrays)]
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/map.rs"));
+}
+pub use generated::{COLS, ENCODER, KEYS, Map, NAME, PID, RELEASE, ROWS, VID};
+/// Keep a single copy of the complete map in read-only memory.
+pub static DEFAULT: Map = generated::DEFAULT;
+
+#[cfg(feature = "via")]
+/// Generated geometry for the editor. The original QMK firmware's custom
+/// keycodes and menus require its own VIA definition.
+pub const VIA_LAYOUT: &str = include_str!(concat!(env!("OUT_DIR"), "/via.json"));

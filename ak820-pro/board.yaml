@@ -1,0 +1,48 @@
+---
+name: AJAZZ AK820 Pro
+id: ak820-pro
+chip: hfd80cp100
+qmk_processor: SN32F299F
+bootloader: sn32-dfu
+usb: { vid: 0x0C45, pid: 0x8009, release: 1.0.0, manufacturer: AJAZZ, product: AK820 PRO }
+matrix:
+  strobe: [B14, B15, B19, D19, A19, A18]
+  read: [A4, A5, C0, C1, C2, C3, A6, A7, C4, C5, C6, C7, C14, C8, C9]
+  diodes: col_to_row
+  unselected: high
+  debounce: { time: 5ms }
+encoder: { a: B2, b: A10, edges: 2, press: knob }
+switches: { windows: B1, bluetooth: B12, dongle: B13 }
+charge: { charging: B16, standby: B17 }
+indicators: { charging: B18, windows_lock: C15, caps_lock: D15 }
+buses:
+  spi0: { sck: D0, mosi: D2 }
+  spi1: { sck: A12 }
+  rtc: { scl: A14, sda: A15 }
+  uart2: { baud: 115200 }
+radio: { driver: ch582f, bus: uart2 }
+flash: { bus: spi1, cs: A13 }
+lcd:
+  driver: gc9107
+  bus: spi0
+  cs: B8
+  dc: D14
+  reset: A17
+  backlight: A16
+  size: [128, 128]
+  offset: [1, 2]
+  variants:
+    v1: { madctl: 0xA8, inversion: false }
+    v2: { madctl: 0x68, inversion: true }
+leds:
+  driver: sn32f2xx
+  columns: matrix.read
+  # Each group is red, blue, green in hardware order.
+  rows:
+    - [A11, B4, B5]
+    - [A8, A9, D8]
+    - [D9, D10, D11]
+    - [D12, D13, D16]
+    - [D17, D18, C10]
+    - [C11, C12, C13]
+...

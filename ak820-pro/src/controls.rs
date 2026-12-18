@@ -1,5 +1,5 @@
 //! Sampled AK820 Pro inputs. No GPIO access or assumptions about scan rate.
-use crate::Mode;
+use crate::{Mode, board};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -23,26 +23,26 @@ impl Panel {
         let low = |pin: u8| levels & (1u32 << pin) == 0;
         // The Bluetooth contact wins if both are asserted. An inactive
         // dongle contact must never cancel an active Bluetooth selection.
-        let mode = if low(12) {
+        let mode = if low(board::SWITCHES_BLUETOOTH.bit) {
             Mode::Bluetooth
-        } else if low(13) {
+        } else if low(board::SWITCHES_DONGLE.bit) {
             Mode::Dongle
         } else {
             Mode::Usb
         };
         Self {
             mode,
-            platform: if low(1) {
+            platform: if low(board::SWITCHES_WINDOWS.bit) {
                 Platform::Windows
             } else {
                 Platform::Mac
             },
-            charging: low(16) && !low(17),
+            charging: low(board::CHARGE_CHARGING.bit) && !low(board::CHARGE_STANDBY.bit),
         }
     }
 }
 
-/// Default consumer usage for the knob switch, matrix row 0, column 14.
+/// Fn+knob and Mac knob. The owner's Windows base layer uses Play / Next.
 pub const MUTE: u16 = 0xe2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

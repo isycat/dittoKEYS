@@ -9,3 +9,14 @@ description = "AK820 Pro keyboard-side UART interface for the CH582F radio"
 
 [dependencies]
 keyboard-core = { path = "../keyboard-core" }
+
+[build-dependencies]
+keyboard-config = { path = "../keyboard-config" }
+yaml-rust = "0.4.5"
+
+[dev-dependencies]
+serde_json = "1"
+yaml-rust = "0.4.5"
+
+[features]
+via = ["keyboard-core/via", "keyboard-config/via"]
