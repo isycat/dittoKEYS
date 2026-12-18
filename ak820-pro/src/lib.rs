@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod board;
 mod controls;
 mod dispatcher;
 mod uart;
