@@ -3,7 +3,7 @@
 //! Writing vectors last cannot guarantee recovery during power loss.
 #[cfg(any(test, feature = "loader-test"))]
 pub mod device;
-mod fingerprint;
+pub(crate) mod fingerprint;
 mod recovery;
 pub use recovery::MAX_RECORD_BYTES;
 #[cfg(test)]

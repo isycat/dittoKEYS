@@ -11,7 +11,7 @@ pub(super) fn is_v12(data: &[u8]) -> bool {
             ]
 }
 
-pub(super) fn sha256(data: &[u8]) -> [u32; 8] {
+pub(crate) fn sha256(data: &[u8]) -> [u32; 8] {
     let mut state = [
         0x6a09e667u32,
         0xbb67ae85,
