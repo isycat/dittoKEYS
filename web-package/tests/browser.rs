@@ -42,6 +42,7 @@ fn packaged_configurator() {
 fn fixture(root: &Path, dir: &Path, name: &str, features: &str) {
     let status = Command::new(env!("CARGO"))
         .current_dir(root)
+        .env("DITTOKEYS_WEB_IMAGE", "test-id")
         .args([
             "rustc",
             "--locked",
@@ -85,4 +86,11 @@ fn offline_browser_transports() {
         .status()
         .expect("Install Node.js 20+ to run the browser transport tests");
     assert!(status.success(), "Browser transport checks failed");
+    let status = Command::new("node")
+        .current_dir(root)
+        .args(["--unhandled-rejections=strict", "tests/browser/build.cjs"])
+        .arg(dir.join("browser_test.js"))
+        .status()
+        .expect("Install Node.js 20+ to run the browser build tests");
+    assert!(status.success(), "Browser build checks failed");
 }

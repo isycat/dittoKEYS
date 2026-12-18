@@ -33,22 +33,31 @@ fn main() -> std::io::Result<()> {
         compiler::qualify(root, cargo)?;
         return fs::write("/work/.ditto-prepared", host);
     }
-    let handle = |input: &[u8]| {
-        build_guest::response(build_guest::parse(input).and_then(|(source, via)| {
-            fs::write("/work/dittoKEYS/isycat/src/game_mode.rs", source)
-                .map_err(|e| e.to_string())?;
-            compiler::compile(root, &mut cargo(), via)
-        }))
+    let compile = |source: &str, via: bool| {
+        fs::write("/work/dittoKEYS/isycat/src/game_mode.rs", source).map_err(|e| e.to_string())?;
+        compiler::compile(root, &mut cargo(), via)
     };
     if std::env::args().nth(1).as_deref() == Some("--browser") {
-        let request = fs::read("/input/request")?;
-        fs::write("/output/response", handle(&request))
+        use std::io::Read;
+        // Read one byte past the maximum so a truncated oversized request
+        // cannot be mistaken for valid source.
+        let mut request = Vec::new();
+        fs::File::open("/input/request")?
+            .take(build_guest::BROWSER_REQUEST_LIMIT as u64 + 1)
+            .read_to_end(&mut request)?;
+        let reply =
+            build_guest::browser_handle(&request, compile).map_err(std::io::Error::other)?;
+        fs::write("/output/response", reply)
     } else {
         let port = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open("/dev/virtio-ports/ditto.build")?;
-        build_vm::guest::serve(port, handle)
+        build_vm::guest::serve(port, |input| {
+            build_guest::response(
+                build_guest::parse(input).and_then(|(src, via)| compile(src, via)),
+            )
+        })
     }
 }
 #[cfg(not(target_os = "linux"))]

@@ -2,7 +2,7 @@
 use super::Result;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 fn err(e: JsValue) -> String {
     format!("CheerpX build failed. {e:?}")
@@ -34,6 +34,67 @@ struct Guest {
     linux: JsValue,
     input: JsValue,
     output: JsValue,
+    _lock: DiskLock,
+}
+
+// Both the writable root overlay and the output device persist across tabs.
+// Keep exclusive ownership for the whole mount, including warm idle time.
+struct DiskLock(Function);
+
+impl Drop for DiskLock {
+    fn drop(&mut self) {
+        let _ = self.0.call0(&JsValue::UNDEFINED);
+    }
+}
+
+async fn lock_disk(image: &str) -> Result<DiskLock> {
+    let locks = get(&get(&js_sys::global(), "navigator")?, "locks")?;
+    if locks.is_null() || locks.is_undefined() {
+        return Err("This browser cannot reserve the build disk.".into());
+    }
+    let request = get(&locks, "request")?
+        .dyn_into::<Function>()
+        .map_err(err)?;
+    let options = object(&[("ifAvailable", true.into())])?;
+    let mut release = None;
+    let held = Promise::new(&mut |resolve, _| release = Some(DiskLock(resolve)));
+    let mut notify = None;
+    let granted = Promise::new(&mut |resolve, _| notify = Some(resolve));
+    let notify = notify.unwrap();
+    let callback = Closure::<dyn FnMut(JsValue) -> Promise>::new(move |lock: JsValue| {
+        let ok = !lock.is_null() && !lock.is_undefined();
+        let _ = notify.call1(&JsValue::UNDEFINED, &ok.into());
+        held.clone()
+    });
+    let pending = request
+        .call3(
+            &locks,
+            &format!("dittokeys-{image}").into(),
+            &options,
+            callback.as_ref(),
+        )
+        .map_err(err)?;
+    // A rejected request never invokes the callback. Race both so the UI
+    // receives that error without waiting on the grant notification.
+    let ok = JsFuture::from(Promise::race(&Array::of2(&granted, &pending)))
+        .await
+        .map_err(err)?;
+    if ok.as_bool() != Some(true) {
+        return Err("The build disk is in use. Close the other build tab and retry.".into());
+    }
+    Ok(release.unwrap())
+}
+
+fn request_id() -> Result<[u8; 16]> {
+    let crypto = get(&js_sys::global(), "crypto")?;
+    let random = get(&crypto, "getRandomValues")?
+        .dyn_into::<Function>()
+        .map_err(err)?;
+    let data = Uint8Array::new_with_length(16);
+    random.call1(&crypto, &data).map_err(err)?;
+    let mut id = [0; 16];
+    data.copy_to(&mut id);
+    Ok(id)
 }
 thread_local! {static SESSION:RefCell<Option<Guest>>=const{RefCell::new(None)};}
 async fn launch() -> Result<Guest> {
@@ -48,6 +109,7 @@ async fn launch() -> Result<Guest> {
     {
         return Err("Invalid build image identifier.".into());
     }
+    let lock = lock_disk(image).await?;
     let runtime = call(&js_sys::global(), "loadCheerpX", &[]).await?;
     let disk = call(
         &get(&runtime, "HttpBytesDevice")?,
@@ -90,10 +152,13 @@ async fn launch() -> Result<Guest> {
         linux,
         input,
         output,
+        _lock: lock,
     })
 }
 pub async fn build(request: Vec<u8>) -> Result<(Vec<u8>, String)> {
     let start = js_sys::Date::now();
+    let id = request_id()?;
+    let request = build_guest::browser_request(id, &request)?;
     let guest = match SESSION.with(|s| s.take()) {
         Some(v) => v,
         None => launch().await?,
@@ -123,16 +188,21 @@ pub async fn build(request: Vec<u8>) -> Result<(Vec<u8>, String)> {
         return Err("The build guest stopped before returning a result.".into());
     }
     let blob = call(&guest.output, "readFileAsBlob", &["/response".into()]).await?;
-    if blob.is_null()
-        || !get(&blob, "size")?
-            .as_f64()
-            .is_some_and(|n| n <= 256. * 1024.)
-    {
+    if blob.is_null() || blob.is_undefined() {
+        return Err("The compiler produced no output.".into());
+    }
+    let size = get(&blob, "size")?.as_f64().unwrap_or_default();
+    if !(21.0..=build_guest::BROWSER_REPLY_LIMIT as f64).contains(&size) {
         return Err("Invalid guest output.".into());
     }
-    let reply = Uint8Array::new(&call(&blob, "arrayBuffer", &[]).await?).to_vec();
+    let data = Uint8Array::new(&call(&blob, "arrayBuffer", &[]).await?);
+    if size != f64::from(data.length()) {
+        return Err("Incomplete guest output.".into());
+    }
+    let reply = data.to_vec();
+    let payload = build_guest::browser_payload(id, &reply)?;
     SESSION.with(|s| s.replace(Some(guest)));
-    let image = build_guest::verify(&reply)?;
+    let image = build_guest::verify(payload)?;
     Ok((
         image,
         format!("CheerpX · {:.2} s", (js_sys::Date::now() - start) / 1000.),

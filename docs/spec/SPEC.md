@@ -274,6 +274,8 @@ All three CTRL builds reserve a 1,984-byte first-boot slot inside the applicatio
 
 The first custom Rust build edits the personal Game mode module. The app sends its UTF-8 source and a profile flag to a Linux worker. It accepts a bounded diagnostic or an image that passes the CTRL validator. The worker runs stock Cargo offline with a frozen dependency set and the ARM standard library. The [desktop prototype](../../build-vm/README.md) uses QEMU and a framed virtio port. The browser uses a CheerpX input directory and reads the result from a separate output directory. Both use the same [guest workspace contract](../../build-guest/README.md).
 
+Only one tab can mount a given writable compiler disk at a time. The browser holds a Web Lock while the guest is running or warm between edits. Each build carries a random 128-bit identifier that the worker echoes in its reply. The app rejects stale, truncated or oversized output before offering firmware to save or flash.
+
 Shipping still requires prepared toolchain images, repeatable snapshots, runtime packaging and end-to-end measurements. A host Cargo benchmark or a simulated VM process cannot establish VM build speed.
 
 ## 11. Flashing (DECIDED)
