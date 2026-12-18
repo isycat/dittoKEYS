@@ -1,0 +1,10 @@
+---
+# Synthetic compiler fixture. These pins do not describe the owner's PCB.
+chip: rp2040
+matrix:
+  strobe: [GP1, GP2]
+  read: [GP3, GP29]
+  diodes: col_to_row
+  settle: 3us
+  release: 1us
+...
