@@ -83,6 +83,7 @@ pub(super) struct Approval {
     id: Identity,
     target: Target,
     record: Arc<[u8]>,
+    snapshot: [u32; 8],
     #[cfg(target_family = "wasm")]
     selection: web::Selection,
 }
@@ -193,8 +194,7 @@ pub(super) async fn execute(
     }
     let ui = job.ui;
     activity(ui, "Checking firmware", None);
-    let mut prepared = None;
-    let record: Arc<[u8]> = match mode {
+    let plan = match mode {
         Mode::Backup => {
             let bundled = [Protocol::Native, Protocol::Via, Protocol::Both]
                 .into_iter()
@@ -206,26 +206,21 @@ pub(super) async fn execute(
             ui.with_mut(|s| s.files.loader.export = Some(Arc::from(bytes)));
             return Ok("Firmware read and verified.".into());
         }
-        Mode::Install | Mode::Fallback => {
-            let plan = if mode == Mode::Fallback {
-                device::prepare_fallback(link, id, &job.target.candidate).await
-            } else {
-                device::prepare_auto(link, id, &job.target.candidate).await
-            }
-            .map_err(|e| e.to_string())?;
-            let record = Arc::from(plan.record());
-            prepared = Some(plan);
-            record
+        Mode::Install | Mode::Fallback => if mode == Mode::Fallback {
+            device::prepare_fallback(link, id, &job.target.candidate).await
+        } else {
+            device::prepare_auto(link, id, &job.target.candidate).await
         }
+        .map_err(|e| e.to_string())?,
         Mode::Restore => {
             let bytes = backup::load(id.uid).await?;
-            device::check_recovery(link, id, &bytes)
+            device::prepare_recovery(link, id, &bytes)
                 .await
-                .map_err(|e| e.to_string())?;
-            Arc::from(bytes)
+                .map_err(|e| e.to_string())?
         }
     };
     let Some(approval) = job.approved else {
+        let snapshot = plan.snapshot_digest();
         return ui.with_mut(|s| {
             if s.files.loader.generation != job.generation {
                 return Err("Selection changed. Check again.".into());
@@ -233,14 +228,15 @@ pub(super) async fn execute(
             s.files.loader.approval = Some(Approval {
                 id,
                 target: job.target,
-                record,
+                record: Arc::from(plan.record()),
+                snapshot,
                 #[cfg(target_family = "wasm")]
                 selection,
             });
             Ok("Checked. No flash writes yet.".into())
         });
     };
-    if approval.record != record {
+    if !plan.matches_review(approval.id, &approval.record, approval.snapshot) {
         return Err("Flash or recovery data changed. Check again.".into());
     }
     let mut progress = |p: Progress| {
@@ -263,15 +259,15 @@ pub(super) async fn execute(
     if !current() {
         return Err("Selection changed. Check again.".into());
     }
-    let result = if let Some(plan) = prepared {
+    let result = if mode != Mode::Restore {
         activity(ui, "Saving and checking backup", None);
-        let persisted = backup::save_next(id.uid, &record).await?;
+        let persisted = backup::save_next(id.uid, plan.record()).await?;
         if !current() {
             return Err("Selection changed. Check again.".into());
         }
         plan.install(link, &persisted, &mut progress).await
     } else {
-        device::recover(link, id, &record, &mut progress).await
+        plan.install(link, &approval.record, &mut progress).await
     };
     result.map_err(|e| {
         format!("{e}. Restart the bootloader before retrying. Keep the saved recovery data.")
@@ -308,7 +304,22 @@ pub(super) fn verified_message(elapsed_ms: u64, next: &str) -> String {
     )
 }
 
-fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
+fn review_active(loader: &Check, generation: u64) -> bool {
+    !loader.running && loader.generation == generation
+}
+
+#[test]
+fn old_review_controls_expire_on_disconnect_or_new_job() {
+    let mut loader = Check::default();
+    let shown = loader.generation;
+    assert!(review_active(&loader, shown));
+    loader.keyboard_read();
+    assert!(!review_active(&loader, shown));
+    loader.running = true;
+    assert!(!review_active(&loader, loader.generation));
+}
+
+fn start(ui: Ui, mode: Mode, port_name: String, confirm: Option<u64>) {
     let job = ui.with_mut(|s| {
         let f = &mut s.files;
         if s.busy || f.loader.running || s.connected {
@@ -319,7 +330,11 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: bool) {
             return None;
         }
         f.sync(&s.config, s.device.as_deref());
-        let approved = if confirm {
+        let approved = if let Some(shown) = confirm {
+            // A delayed click must never consume a newer review on the same port.
+            if !review_active(&f.loader, shown) {
+                return None;
+            }
             Some(f.loader.approval.take()?)
         } else {
             None
@@ -390,17 +405,18 @@ pub(super) fn review(ui: Ui, port: String, restore: bool) {
             Mode::Install
         },
         port,
-        false,
+        None,
     )
 }
 pub(super) fn fallback(ui: Ui, port: String) {
-    start(ui, Mode::Fallback, port, false)
+    start(ui, Mode::Fallback, port, None)
 }
 pub(super) fn export(ui: Ui, port: String) {
-    start(ui, Mode::Backup, port, false)
+    start(ui, Mode::Backup, port, None)
 }
 
 pub(super) fn controls(ui: Ui, state: &Check) {
+    let shown = state.generation;
     if ui.with(|s| s.connected || s.busy) {
         note("Waiting for the keyboard session to end.", MUTED);
         return;
@@ -409,6 +425,7 @@ pub(super) fn controls(ui: Ui, state: &Check) {
     if state.review_example {
         review_details(
             ui,
+            shown,
             "Install bundled Native HID + VIA with stock defaults".into(),
             0x12345678,
             false,
@@ -446,17 +463,19 @@ pub(super) fn controls(ui: Ui, state: &Check) {
         };
         review_details(
             ui,
+            shown,
             label,
             u32::from_be_bytes(a.id.uid[12..].try_into().unwrap()),
             a.id.hardware_boot_protected(),
             mode == Mode::Restore,
-            move || start(ui, mode, name.clone(), true),
+            move || start(ui, mode, name.clone(), Some(shown)),
         );
     }
 }
 
 fn review_details(
     ui: Ui,
+    shown: u64,
     label: String,
     suffix: u32,
     protected: bool,
@@ -493,7 +512,11 @@ fn review_details(
     wrap(move || {
         let confirm = confirm.clone();
         button("Cancel", false, true, move || {
-            ui.with_mut(|s| s.files.loader.invalidate())
+            ui.with_mut(|s| {
+                if review_active(&s.files.loader, shown) {
+                    s.files.loader.invalidate()
+                }
+            })
         });
         button("Flash and restart", true, true, move || confirm());
     });

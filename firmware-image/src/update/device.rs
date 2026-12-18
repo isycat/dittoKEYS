@@ -434,6 +434,18 @@ impl Prepared {
     pub fn record(&self) -> &[u8] {
         &self.record
     }
+
+    /// Bind an interactive review to this session's full readable flash.
+    /// During recovery the persisted record only describes the original
+    /// flash, not the contents of the blocks about to be overwritten.
+    pub fn snapshot_digest(&self) -> [u32; 8] {
+        fingerprint::sha256(self.plan.flash())
+    }
+
+    pub fn matches_review(&self, id: Identity, record: &[u8], snapshot: [u32; 8]) -> bool {
+        self.id == id && self.record() == record && self.snapshot_digest() == snapshot
+    }
+
     /// The caller must commit the record, close storage and reopen it.
     pub async fn install(
         self,
@@ -447,6 +459,23 @@ impl Prepared {
         apply(link, self.id, self.plan, progress).await
     }
 }
+/// Prepare an interactive restore without writing. Compare the identity,
+/// record and snapshot_digest across review and confirmation. The returned
+/// plan checks the same snapshot again immediately before the first write.
+pub async fn prepare_recovery(
+    link: &mut impl Link,
+    id: Identity,
+    record: &[u8],
+) -> Result<Prepared, Error> {
+    let flash = snapshot(link, id).await?;
+    let plan = Simulator::cold_recover(record, id.uid, id.sblk, &flash)?;
+    Ok(Prepared {
+        id,
+        plan,
+        record: record.to_vec(),
+    })
+}
+
 /// Inspect the on-disk recovery record against the actual connected
 /// device without requiring a bootable application or writing anything.
 pub async fn check_recovery(
@@ -454,8 +483,7 @@ pub async fn check_recovery(
     id: Identity,
     record: &[u8],
 ) -> Result<Progress, Error> {
-    let flash = snapshot(link, id).await?;
-    Ok(Simulator::cold_recover(record, id.uid, id.sblk, &flash)?.progress())
+    Ok(prepare_recovery(link, id, record).await?.plan.progress())
 }
 
 pub async fn recover(
@@ -464,9 +492,10 @@ pub async fn recover(
     record: &[u8],
     progress: impl FnMut(Progress),
 ) -> Result<(), Error> {
-    let flash = snapshot(link, id).await?;
-    let plan = Simulator::cold_recover(record, id.uid, id.sblk, &flash)?;
-    apply(link, id, plan, progress).await
+    prepare_recovery(link, id, record)
+        .await?
+        .install(link, record, progress)
+        .await
 }
 
 enum Command {

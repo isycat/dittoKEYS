@@ -516,6 +516,41 @@ fn cache_must_be_observable_and_inactive() {
 }
 
 #[test]
+fn restore_requires_fresh_review_after_interrupted_update() {
+    let candidate = image(2 * SECTOR - 90, 0x53);
+    let backup = image(1000, 0x87);
+    let mut peer = Peer::owner(&backup, 2 * SECTOR);
+    let original = peer.flash.clone();
+    let id = complete(identify(&mut peer)).unwrap();
+    let record = complete(prepare(&mut peer, id, &candidate, &backup))
+        .unwrap()
+        .record()
+        .to_vec();
+    // Review after a power failure with erased vectors.
+    peer.flash[START..peer.end].fill(0xff);
+    let reviewed = complete(prepare_recovery(&mut peer, id, &record)).unwrap();
+    let digest = reviewed.snapshot_digest();
+    assert!(reviewed.matches_review(id, &record, digest));
+    // An intervening write in the same planned span is deliberately valid
+    // for cold recovery, but cannot reuse a previous restore approval.
+    peer.flash[START + SECTOR + 1] = 0x42;
+    let changed = complete(prepare_recovery(&mut peer, id, &record)).unwrap();
+    assert_eq!(changed.record(), record);
+    assert!(!changed.matches_review(id, &record, digest));
+    assert_eq!(peer.writes, 0);
+    // A second change after confirmation is caught by apply's last read.
+    peer.flash[START + ROW] = 0x63;
+    assert!(complete(changed.install(&mut peer, &record, |_| {})).is_err());
+    assert_eq!(peer.writes, 0);
+    let fresh = complete(prepare_recovery(&mut peer, id, &record)).unwrap();
+    let confirmed = complete(prepare_recovery(&mut peer, id, &record)).unwrap();
+    assert!(confirmed.matches_review(id, &record, fresh.snapshot_digest()));
+    complete(confirmed.install(&mut peer, &record, |_| {})).unwrap();
+    assert_eq!(peer.flash, original);
+    assert_eq!(peer.programmed.last(), Some(&START));
+}
+
+#[test]
 fn stale_preparation_prevents_first_write() {
     let candidate = image(1025, 0xa2);
     let backup = image(960, 0xb7);
