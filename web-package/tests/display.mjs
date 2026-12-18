@@ -10,13 +10,17 @@ import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 
 const exe = process.env.DITTOKEYS_CHROMIUM ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
+const benchmark = process.argv.includes("--benchmark");
+const gpu = benchmark && process.env.DITTOKEYS_BENCH_GPU === "1";
+const baseline = benchmark && process.env.DITTOKEYS_BENCH_BASELINE === "1";
+const packageDir = baseline ? "target/web-benchmark-baseline" : "target/web";
 const assets = new Map();
 for (const [file, type] of [
     ["index.html", "text/html; charset=utf-8"],
     ["configurator.js", "text/javascript"],
     ["configurator_bg.wasm", "application/wasm"],
     ["Inter-LICENSE.txt", "text/plain; charset=utf-8"],
-]) assets.set("/" + file, [type, await readFile(join("target/web", file))]);
+]) assets.set("/" + file, [type, await readFile(join(packageDir, file))]);
 
 const server = createServer((req, res) => {
     const asset = assets.get(["/?scale=1", "/?scale=1.5"].includes(req.url) ? "/index.html" : req.url);
@@ -35,7 +39,7 @@ const stopped = new AbortController();
 const cancel = () => stopped.abort();
 process.once("SIGINT", cancel);
 process.once("SIGTERM", cancel);
-const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(90000)]);
+const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(benchmark ? 240000 : 90000)]);
 try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening", {signal});
@@ -48,7 +52,7 @@ try {
         "--user-data-dir=" + profile, "--remote-debugging-port=0",
         "--disable-background-networking", "--disable-component-update", "--disable-sync",
         "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-        "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-unsafe-webgpu",
+        ...(gpu ? [] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-unsafe-webgpu"]),
         "about:blank",
     ], {windowsHide:true, stdio:"ignore"});
     await once(browser, "spawn", {signal});
@@ -109,6 +113,15 @@ try {
         const pixels = ctx.getImageData(0, 0, width, height).data;
         const scale = devicePixelRatio;
         const red = (x, y) => pixels[4 * (Math.round(y * scale) * width + Math.round(x * scale))];
+        const narrow = width === 660 * scale;
+        const ink = (x, y, w, h) => {
+            let count = 0;
+            for (let j = 0; j < h * scale; j++)
+                for (let i = 0; i < w * scale; i++)
+                    if (red(x + i / scale, y + j / scale) > 125) count++;
+            return count;
+        };
+        const keys = narrow ? [[104,425], [158,394], [344,394]] : [[253,365], [353,308], [695,308]];
         // The extra ink at each arrowhead moves its centre of mass toward
         // the tip. Four identical missing glyphs cannot pass this check.
         const tilt = (x, y, vertical) => {
@@ -120,11 +133,19 @@ try {
                 (Math.min(...coords) + Math.max(...coords)) / 2;
         };
         return {
-            width, height, base:red(134, 110), alt:red(204, 110),
-            arrows:[tilt(1036,479,false), tilt(1150,479,false), tilt(1093,422,true), tilt(1093,479,true)],
+            width, height,
+            base:narrow ? red(42,274) : red(134,110),
+            alt:narrow ? red(112,274) : red(204,110),
+            arrows:narrow
+                ? [tilt(529,487,false), tilt(591,487,false), tilt(560,456,true), tilt(560,487,true)]
+                : [tilt(1036,479,false), tilt(1150,479,false), tilt(1093,422,true), tilt(1093,479,true)],
+            nav:narrow && [110,198,286,374,462,550].every(x =>
+                ink(x - 11,178,22,20) > 4 && ink(x - 34,208,68,13) > 8),
+            typing:narrow && red(266,188) > 40 && red(90,188) < 40,
+            selectedA:narrow && ink(99,432,6,12) > 5,
             // On AltGr, A/E/O become å/ä/ö. Compare the bright glyph masks,
             // excluding the Shift sublabels and bottom accent bars.
-            letters:[[253,365], [353,308], [695,308]].map(([x,y]) => {
+            letters:keys.map(([x,y]) => {
                 let ink = "";
                 for (let j = 1; j < 17 * scale; j++)
                     for (let i = 3; i < 21 * scale; i++)
@@ -133,35 +154,56 @@ try {
             }),
         };
     }
-    for (const scale of [1, 1.5]) {
-        await call("Emulation.setDeviceMetricsOverride", {width:1280, height:900, deviceScaleFactor:scale, mobile:false});
+    async function click(x, y) {
+        for (const type of ["mousePressed","mouseReleased"])
+            await call("Input.dispatchMouseEvent", {type, x, y, button:"left", clickCount:1});
+    }
+    async function display(scale, width, height) {
+        const narrow = width === 660;
+        await call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:scale, mobile:false});
         await call("Page.navigate", {url:"http://" + host + "/?scale=" + scale});
-        async function capture(alt) {
+        async function capture(name, ready) {
             for (let attempt = 0; attempt < 50; attempt++) {
                 await delay(120, null, {signal});
                 assert.deepEqual(errors, []);
                 if (!await evaluate(`location.search === "?scale=${scale}" && !document.querySelector("output")
-                     && document.querySelector("canvas")?.width === ${1280 * scale}
-                     && document.querySelector("canvas")?.height === ${900 * scale}`)) continue;
+                     && document.querySelector("canvas")?.width === ${width * scale}
+                     && document.querySelector("canvas")?.height === ${height * scale}`)) continue;
                 const {data} = await call("Page.captureScreenshot");
                 const p = await evaluate(`(${sample})("${data}")`);
-                assert.equal(p.width, 1280 * scale);
-                assert.equal(p.height, 900 * scale);
-                if (alt ? p.base < 80 && p.alt > 165 : p.base > 165 && p.alt < 80) {
-                    const path = "target/web-display-" + (alt ? "altgr-" : "") + scale * 100 + ".png";
+                assert.equal(p.width, width * scale);
+                assert.equal(p.height, height * scale);
+                if (ready(p)) {
+                    if (narrow) assert.ok(p.nav, "Missing navigation icon or label");
+                    const path = "target/web-display-" + (narrow ? "narrow-" : "") + name + scale * 100 + ".png";
                     await writeFile(path, Buffer.from(data, "base64"));
                     console.log(path, p.width, "×", p.height);
                     return p;
                 }
             }
-            throw Error("Missing " + (alt ? "AltGr" : "Base") + " at scale " + scale);
+            throw Error("Missing " + (name || "Base") + " at " + width + " × " + scale);
         }
-        const {arrows:[left,right,up,down]} = await capture(false);
+        const {arrows:[left,right,up,down]} = await capture("", p => p.base > 165 && p.alt < 80);
         assert.ok(left < 0 && right > 0 && up < 0 && down > 0, "Invalid arrow legends");
-        for (const type of ["mousePressed","mouseReleased"])
-            await call("Input.dispatchMouseEvent", {type, x:230, y:110, button:"left", clickCount:1});
-        const {letters} = await capture(true);
+        if (narrow) await click(118,439); // A key
+        await click(narrow ? 140 : 230, narrow ? 274 : 110);
+        const {letters, selectedA} = await capture("altgr-", p => p.base < 80 && p.alt > 165);
         assert.ok(letters.every(Boolean) && new Set(letters).size === 3, "Missing AltGr legends");
+        if (narrow) {
+            assert.ok(selectedA, "A selection missing after switching layers");
+            await click(286,188);
+            await capture("typing-", p => p.typing);
+        }
+    }
+    if (benchmark) {
+        const {measure} = await import("./performance.mjs");
+        const wasm = assets.get("/configurator_bg.wasm")[1];
+        await measure({call, evaluate, signal, host, errors, gpu, baseline, wasm});
+    } else {
+        for (const scale of [1, 1.5]) {
+            await display(scale, 1280, 900);
+            await display(scale, 660, 840);
+        }
     }
     assert.deepEqual(errors, []);
 } finally {
@@ -169,14 +211,16 @@ try {
     server.closeAllConnections();
     if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({id:99000,method:"Browser.close"}));
-        await Promise.race([once(ws, "close"),delay(1500)]);
+        await Promise.race([once(ws, "close"), delay(10000, null, {ref:false})]);
         ws.close();
     }
     if (browser?.pid && browser.exitCode === null) {
         const exited = once(browser, "exit");
-        const guard = setTimeout(() => browser.kill(), 3000);
+        const guard = setTimeout(() => browser.kill(), 10000);
         await exited;
         clearTimeout(guard);
     }
-    await rm(profile, {recursive:true, force:true, maxRetries:3, retryDelay:100});
+    // On Windows the launcher can exit before the browser and GPU process
+    // have released the profile's lockfile.
+    await rm(profile, {recursive:true, force:true, maxRetries:10, retryDelay:200});
 }
