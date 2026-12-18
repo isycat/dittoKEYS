@@ -1,0 +1,11 @@
+---
+# Synthetic compiler fixture crossing both SIO registers.
+chip: rp2350
+package: B
+matrix:
+  strobe: [GP6, GP32]
+  read: [GP47, GP2, GP3]
+  diodes: col_to_row
+  settle: 4us
+  release: 1us
+...

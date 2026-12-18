@@ -1,0 +1,12 @@
+[package]
+name = "rp2-compile-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rp2040 = { path = "../../rp2040" }
+rp2350 = { path = "../../rp2350" }
+
+[build-dependencies]
+rp2-matrix = { path = "../..", features = ["build"] }

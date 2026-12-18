@@ -1,0 +1,15 @@
+[workspace]
+members = ["rp2040", "rp2350", "tests/compile"]
+resolver = "3"
+
+[package]
+name = "rp2-matrix"
+version = "0.1.0"
+edition = "2024"
+description = "Shared active-low keyboard matrix scanning for Raspberry Pi microcontrollers"
+
+[features]
+build = ["dep:yaml-rust"]
+
+[dependencies]
+yaml-rust = { version = "0.4.5", optional = true }

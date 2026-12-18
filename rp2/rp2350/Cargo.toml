@@ -1,0 +1,8 @@
+[package]
+name = "rp2350"
+version = "0.1.0"
+edition = "2024"
+description = "RP2350 SIO keyboard matrix driver"
+
+[dependencies]
+rp2-matrix = { path = "..", version = "0.1.0" }
