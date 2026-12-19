@@ -70,4 +70,46 @@ jobs:
           }
           $header = Get-Content -LiteralPath target/web/configurator_bg.wasm -AsByteStream -TotalCount 8
           if (($header -join ',') -ne '0,97,115,109,1,0,0,0') { throw "Invalid WASM header" }
+
+  linux:
+    runs-on: [self-hosted, linux, x64, gcp-spot]
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          target: thumbv7em-none-eabihf,wasm32-unknown-unknown
+
+      - name: Fetch locked dependencies for offline firmware builds
+        run: cargo fetch --locked --target thumbv7em-none-eabihf --target x86_64-unknown-linux-gnu --target wasm32-unknown-unknown
+
+      - name: Test firmware image validation and offline SAM-BA transcripts
+        run: cargo test --locked --manifest-path firmware-image/Cargo.toml
+
+      - name: Test desktop VM transport
+        run: cargo test --locked --manifest-path build-vm/Cargo.toml
+
+      - name: Test guest request and image validation
+        run: cargo test --locked --manifest-path build-guest/Cargo.toml
+
+      - name: Test workspace
+        run: cargo test --locked --workspace
+
+      - name: Build bundled WASM configurator and browser bindings
+        run: cargo run --locked --manifest-path web-package/Cargo.toml
+
+      - name: Check browser package
+        shell: bash
+        run: |
+          for name in index.html configurator.js configurator_bg.wasm; do
+            test -s "target/web/$name" || { echo "Empty or missing $name"; exit 1; }
+          done
+          test "$(od -An -tx1 -N8 target/web/configurator_bg.wasm | tr -d '[:space:]')" = "0061736d01000000"
+
 ...
