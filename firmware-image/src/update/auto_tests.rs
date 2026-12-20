@@ -50,7 +50,7 @@ fn export_after_switching_from_combined_to_single_protocol() {
     }
 }
 
-// Keep the owner's readback outside version control. The local fixture is
+// Keep device readback dumps outside version control. The local fixture is
 // the whole application region, without the loader or settings sectors.
 #[test]
 #[ignore = "requires DITTOKEYS_CTRL_DUMP, DITTOKEYS_BUNDLE and DITTOKEYS_V12"]
@@ -140,7 +140,7 @@ fn automatic_rejects_erased_unknown_and_incompatible_images_without_writes() {
 }
 
 #[test]
-#[ignore = "requires DITTOKEYS_BUNDLE and the owner's DITTOKEYS_V12 backup"]
+#[ignore = "requires DITTOKEYS_BUNDLE and a local DITTOKEYS_V12 backup"]
 fn automatic_v12_preserves_exact_backup_and_captures_stale_tail() {
     extern crate std;
     let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());
@@ -254,7 +254,7 @@ fn selected_fallback_is_the_new_application() {
 }
 
 #[test]
-#[ignore = "requires DITTOKEYS_BUNDLE and the owner's DITTOKEYS_V12 backup"]
+#[ignore = "requires DITTOKEYS_BUNDLE and a local DITTOKEYS_V12 backup"]
 fn explicit_qmk_fallback_and_cold_restore() {
     extern crate std;
     let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());

@@ -113,7 +113,7 @@ port. The peer models commands and flash contents. Actual controller timing,
 ECC faults and bootloader support for direct register writes require a spare
 board and an independent recovery method.
 
-To replay the owner's December 17 update and fallback cases, set
+To replay the update and fallback regression cases, set
 `DITTOKEYS_CTRL_DUMP` to the 212,992-byte application region captured from
 `0x4000..0x38000`. Keep it local because firmware can contain personal data.
 The test reproduces the mismatch against QMK v12 and verifies automatic

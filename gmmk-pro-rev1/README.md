@@ -84,7 +84,7 @@ Timing, diode polarity and direction still need a physical check.
 The matrix, LED routing and pin assignments follow the
 [rev1 ANSI hardware data](https://github.com/qmk/qmk_firmware/tree/3d4da6de29c8635c9cd232ce456d8fec8d31921b/keyboards/gmmk/pro/rev1/ansi)
 and the [shared pin definitions](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/keyboards/gmmk/pro/config.h).
-Credit to Glorious and Gigahawk. The owner's VIA file confirms 320F:5044
+Credit to Glorious and Gigahawk. The reference VIA file confirms 320F:5044
 and the 11 by 8 matrix. The ISO plate needs its own layout. The rev2 uses
 a different MCU and bootloader.
 

@@ -2,7 +2,7 @@
 
 [Specification](docs/spec/SPEC.md)
 
-Rust keyboard firmware and a shared [Compost](configurator/) desktop and WebAssembly configurator. Work on `dev` starts with the Drop CTRL v1. The [specification](docs/spec/SPEC.md) tracks design decisions and the [ARM comparison](emulator/README.md) explains how to replay the owner's working v12 firmware.
+Rust keyboard firmware and a shared [Compost](configurator/) desktop and WebAssembly configurator. Work on `dev` starts with the Drop CTRL v1. The [specification](docs/spec/SPEC.md) tracks design decisions and the [ARM comparison](emulator/README.md) explains how to replay the reference v12 firmware.
 
 **Development builds only.** Physical enumeration, power behavior, timing, persistent writes and bootloader recovery still need hardware verification. Keep your working firmware. The update simulator works on synthetic memory. The app can write settings to compatible firmware when you explicitly apply them.
 

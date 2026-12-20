@@ -38,22 +38,22 @@ td:first-child{white-space:nowrap;font-weight:600}
 .o{background:var(--warn-c);color:var(--warn)}
 @media(max-width:600px){table{font-size:13px}}
 </style></head><body>
-<header><div><h1>Keyboard firmware + configurator</h1><p>Project spec for the agent building it. Every line is a requirement. <span class="d">DECIDED</span> means agreed with the owner; <span class="o">OPEN</span> means pick what fits, say why, keep it swappable.</p></div></header>
+<header><div><h1>Keyboard firmware + configurator</h1><p>Project specification. <span class="d">DECIDED</span> means agreed with the maintainer; <span class="o">OPEN</span> means pick what fits, say why, keep it swappable.</p></div></header>
 <nav aria-label="Sections"><a href="#1-why">Why</a><a href="#2-hard-rules-decided">Hard rules</a><a href="#3-firmware-architecture-decided">Firmware architecture</a><a href="#4-board-definition-data">Board definition</a><a href="#5-engine-behaviour-keyboard-core">Engine behaviour</a><a href="#6-acceptance-owners-drop-ctrl-v1-first-target">Acceptance: owner's Drop CTRL v1</a><a href="#7-boards-in-order-decided-order">Boards, in order</a><a href="#8-companion-app">Companion app</a><a href="#9-custom-board-frontends-document-only-do-not-implement">Custom board frontends</a><a href="#10-builds">Builds</a><a href="#11-flashing-decided">Flashing</a><a href="#12-open-questions-decide-document-keep-swappable">OPEN questions</a></nav>
 <main><h1 id="keyboard-firmware-configurator-project-spec">Keyboard firmware + configurator: project spec</h1>
-<p>For the agent building this. Terse on purpose; every line is a requirement unless marked otherwise.</p>
+<p>Terse on purpose; every line is a requirement unless marked otherwise.</p>
 <ul>
-<li><strong class="d">DECIDED</strong>: agreed with the owner. Do not change without asking.</li>
+<li><strong class="d">DECIDED</strong>: finalized design decision.</li>
 <li><strong class="o">OPEN</strong>: not decided. Pick what fits, say why, and keep it swappable. Do not treat examples as choices.</li>
 </ul>
 <p>References (in this docs folder): <code>rust-mockup/</code> (crate layout, YAML samples, README with a feature-to-file table), <code>configurator-mockup/index.html</code> (UI mock, open in a browser), the QMK fork <code>isycat/qmk_firmware</code> (current working QMK implementation of every feature below; the behaviour to match).</p>
 
 <h2 id="1-why">1. Why</h2>
-<p>Replace QMK + VIA for the owner's keyboards, and make a base anyone can publish boards on.</p>
+<p>Replace QMK + VIA for the reference keyboards, and make a base anyone can publish boards on.</p>
 <ul>
 <li>QMK drops chips: <code>arm_atsam</code> (Drop CTRL) was removed in 0.27, so the CTRL is stuck on 0.26.11. Huge C codebase, hard to change.</li>
 <li>VIA: poor UX; needs hand-written JSON definition files; cannot map a key to a typed character; cannot support arbitrary keyboards or custom features without hacks. Vial has the same limits.</li>
-<li>The owner's current setup needed generator scripts (<code>gen_layers.py</code>, <code>gen_via_definition.py</code>) and a hacked <code>VIA_EEPROM_MAGIC_DATE</code> so reflashing didn't wipe the keymap. Both must disappear by design.</li>
+<li>The reference current setup needed generator scripts (<code>gen_layers.py</code>, <code>gen_via_definition.py</code>) and a hacked <code>VIA_EEPROM_MAGIC_DATE</code> so reflashing didn't wipe the keymap. Both must disappear by design.</li>
 <li>Before QMK, features lived in an AutoHotkey script: fake input, sticky-modifier bugs. Everything must be real HID from the keyboard.</li>
 </ul>
 <h2 id="2-hard-rules-decided">2. Hard rules (<span class="d">DECIDED</span>)</h2>
@@ -105,7 +105,7 @@ td:first-child{white-space:nowrap;font-weight:600}
 <tr>
 <td>Personal</td>
 <td><code>isycat</code></td>
-<td>The owner's keymap (replaces stock), <code>features.yaml</code> layered on the board's, custom Rust behaviours (<code>src/game_mode.rs</code>). <code>publish = false</code>. <strong>This crate builds the firmware</strong> (one <code>firmware!</code> call in <code>main.rs</code>).</td>
+<td>The reference keymap (replaces stock), <code>features.yaml</code> layered on the board's, custom Rust behaviours (<code>src/game_mode.rs</code>). <code>publish = false</code>. <strong>This crate builds the firmware</strong> (one <code>firmware!</code> call in <code>main.rs</code>).</td>
 </tr>
 </tbody>
 </table></div>
@@ -194,20 +194,20 @@ td:first-child{white-space:nowrap;font-weight:600}
 <li><strong>Drop CTRL v1</strong>: Microchip SAMD51J18A (256 KiB flash, 192 KiB RAM); 2× ISSI IS31FL3733 (I2C 0x50, 0x5F) for 87 key + 32 underglow RGB LEDs; Microchip USB2422 hub (0x2C); 16-bit shift register (SPI) for USB port muxing/power; ADC on VBUS and CC lines. Drop bootloader (SAM-BA fork), app at 0x4000; USB 04D8:EED2. Pins/addresses in <code>drop-ctrl-v1/board.yaml</code>.</li>
 <li><strong>GMMK Pro</strong> (original, rev1): STM32F303, ROM DFU 0483:DF11. (rev2 = WB32F3G71, DFU 342D:DFA0, ANSI/ISO variants.)</li>
 <li><strong>AK820 Pro</strong>: HFD80CP100 (Sonix SN32F29x-class clone, SN32F290 stock fw) + WCH CH582F radio over UART (own firmware, never touched). <strong>Bluetooth is its most important mode.</strong> LCD with assets on external 16 MB SPI flash (two panel revisions); knob; battery. Sonix boot ROM 0C45:7140, separate from user flash; stock (PID 8009) enters it via a 64-byte vendor HID feature report on usage page 0xFF13, so no pins needed. C drivers via FFI first.</li>
-<li><strong>RP2040 / RP2350</strong> boards, including the owner's own PCB. UF2 bootloader.</li>
+<li><strong>RP2040 / RP2350</strong> boards, including the reference own PCB. UF2 bootloader.</li>
 </ol>
 <h2 id="8-companion-app">8. Companion app</h2>
 <h3 id="platform-decided">Platform (<span class="d">DECIDED</span>)</h3>
 <ul>
 <li>One Rust codebase for desktop and browser.</li>
-<li>UI: <strong>compost-ui</strong> (the owner's Compose-like Rust UI crate on crates.io; supports WASM).</li>
+<li>UI: <strong>compost-ui</strong> (the reference Compose-like Rust UI crate on crates.io; supports WASM).</li>
 <li>Browser talks to keyboards over WebHID / WebUSB where the browser offers them; desktop uses native USB/HID. Library choices <span class="o">OPEN</span>.</li>
 <li>Native path: the app loads a keyboard from its crate's data / the firmware's self-description and configures it live (not only builds firmware). Generic UI is generated from the crate's YAML/config. VIA path: VIA JSON generated from the same YAML.</li>
 </ul>
 <h3 id="style-decided">Style (<span class="d">DECIDED</span>)</h3>
 <ul>
-<li>Material 3 Expressive, dark, <strong>lavender</strong> palette, matching the owner's existing apps' M3 theme. Mock CSS variables are the reference: primary <code>#bcb1f1</code>, on-primary <code>#1f1650</code>, primary container <code>#322e63</code>, tertiary <code>#9fd0e0</code>, background <code>#111118</code>, surfaces <code>#15151d</code>/<code>#1d1c28</code>/<code>#242330</code>/<code>#2b2a3a</code>, ink <code>#ecebf5</code>, muted <code>#a9a7c1</code>, outline <code>#76748d</code>, warn <code>#f2c14e</code>. Roboto Flex, Material Symbols Rounded, springy motion, respects reduced motion.</li>
-<li>Plain keyboard icon. <strong>Never copy, imitate or generate the owner's app logos.</strong></li>
+<li>Material 3 Expressive, dark, <strong>lavender</strong> palette, matching the reference existing apps' M3 theme. Mock CSS variables are the reference: primary <code>#bcb1f1</code>, on-primary <code>#1f1650</code>, primary container <code>#322e63</code>, tertiary <code>#9fd0e0</code>, background <code>#111118</code>, surfaces <code>#15151d</code>/<code>#1d1c28</code>/<code>#242330</code>/<code>#2b2a3a</code>, ink <code>#ecebf5</code>, muted <code>#a9a7c1</code>, outline <code>#76748d</code>, warn <code>#f2c14e</code>. Roboto Flex, Material Symbols Rounded, springy motion, respects reduced motion.</li>
+<li>Plain keyboard icon. <strong>Never copy, imitate or generate the reference app logos.</strong></li>
 <li>No visible horizontal scrollbars anywhere.</li>
 <li>A proper visual product, not a UI-ified YAML editor.</li>
 </ul>

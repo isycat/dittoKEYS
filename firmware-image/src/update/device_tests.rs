@@ -336,7 +336,7 @@ impl Link for Peer {
 }
 
 #[test]
-#[ignore = "requires DITTOKEYS_BUNDLE and the owner's DITTOKEYS_V12 backup"]
+#[ignore = "requires DITTOKEYS_BUNDLE and a local DITTOKEYS_V12 backup"]
 fn v12_install_and_recovery_all_protocols() {
     extern crate std;
     let root = std::path::PathBuf::from(std::env::var_os("DITTOKEYS_BUNDLE").unwrap());

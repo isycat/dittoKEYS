@@ -41,11 +41,11 @@ Two storage traces change the A binding to B, switch between the native-only and
 
 The three first-boot checks populate the in-memory image with a C binding on the physical A key. The host reads it through the selected protocol, changes it to B, and checks for B again after a simulated cold boot with the same application and retained storage. No test writes to hardware or modifies the input image.
 
-All three builds exercise Fn+Esc on tap and hold and Fn+B on release against the original v12 image. The separate `saved-via` fixture exercises the owner's earlier transparent Fn+Esc mapping. The emulator checks the reset cookie and system reset request, then stops before executing the physical bootloader.
+All three builds exercise Fn+Esc on tap and hold and Fn+B on release against the original v12 image. The separate `saved-via` fixture exercises the reference earlier transparent Fn+Esc mapping. The emulator checks the reset cookie and system reset request, then stops before executing the physical bootloader.
 
 ### Measured CTRL run at 6a2b883
 
-All 35 scenarios passed with rustc 1.100.1. The reference was the owner's `massdrop_ctrl_isycat_v12_emdash.bin` (SHA-256 `114113b7976badf759cdf2b97841aa05dc3ff5cca75ca3179ff0ff7263cc78e3`). The 127,620-byte combined image had SHA-256 `13fc16efbb9348ef20586351dca897e496a66761b6c9d3e488a5ab953803b277`. The smallest observed gap from static RAM to the stack across Rust traces was 42,512 bytes. This is path coverage only.
+All 35 scenarios passed with rustc 1.100.1. The reference was the reference Drop CTRL v12 firmware binary (SHA-256 `114113b7976badf759cdf2b97841aa05dc3ff5cca75ca3179ff0ff7263cc78e3`). The 127,620-byte combined image had SHA-256 `13fc16efbb9348ef20586351dca897e496a66761b6c9d3e488a5ab953803b277`. The smallest observed gap from static RAM to the stack across Rust traces was 42,512 bytes. This is path coverage only.
 
 | Warm workload | v12 | Rust | Rust with 644 raw HID replies |
 |---|---:|---:|---:|

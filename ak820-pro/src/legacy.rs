@@ -1,4 +1,4 @@
-//! Offline translation between the owner's VIA v12 buffers and the editor.
+//! Offline translation between the reference VIA v12 buffers and the editor.
 //! The wire layer order is Windows, Windows Fn, Mac, Mac Fn. The editor
 //! additionally owns an AltGr layer at index 1 which never goes on this wire.
 use crate::board::{COLS, DEFAULT, ENCODER, KEYS, Map, ROWS};
@@ -10,7 +10,7 @@ pub const MATRIX_BYTES: usize = LAYERS.len() * CELLS * 2;
 pub const ENCODER_BYTES: usize = LAYERS.len() * 4;
 pub type Turns = [[u16; 2]; ENCODER.len()];
 
-// The owner's 27 keyboard-specific codes include 0x7e10..0x7e1a.
+// The 27 keyboard-specific codes include 0x7e10..0x7e1a.
 // The core consumes those as text and some earlier codes as tap gestures.
 // Keep this board's actions in a separate, editor-only range.
 const WIRE_BASE: u16 = 0x7e00;

@@ -204,7 +204,7 @@ fn matrix(run: &Path, cold_all: bool) -> Result<()> {
             return Err("Rust source edit did not change firmware".into());
         }
         fs::write(&rust_path, &rust)?;
-        // The compiled v12 map and the owner's saved VIA map differ at Esc.
+        // The compiled v12 map and the reference saved VIA map differ at Esc.
         // Exercise both with the same compiler, linker and application checks.
         if mode == "both" {
             let saved = original.replacen("      esc: Bootloader", "", 1);

@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the owner's private exported VIA layout"]
+    #[ignore = "requires a local exported VIA layout fixture"]
     fn owner_layout() {
         let backup =
             std::fs::read_to_string(std::env::var_os("DITTOKEYS_VIA_BACKUP").unwrap()).unwrap();

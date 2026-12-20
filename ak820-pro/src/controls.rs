@@ -42,7 +42,7 @@ impl Panel {
     }
 }
 
-/// Fn+knob and Mac knob. The owner's Windows base layer uses Play / Next.
+/// Fn+knob and Mac knob. The default Windows base layer uses Play / Next.
 pub const MUTE: u16 = 0xe2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

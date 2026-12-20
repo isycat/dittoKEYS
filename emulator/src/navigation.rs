@@ -92,7 +92,7 @@ pub(super) const RECOVERY: &[(u32, u64, u64)] = &[
     (86, 728, 744),
     (25, 758, 774),
     (25, 806, 822),
-    // Right Ctrl and the owner's Right Alt (AltGr layer).
+    // Right Ctrl and Right Alt (AltGr layer).
     (47, 840, 976),
     (84, 856, 872),
     (86, 886, 902),

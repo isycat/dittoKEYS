@@ -147,7 +147,7 @@ fn reject_overlaps_and_inconsistent_panel_variants() {
 }
 
 #[test]
-#[ignore = "set AK820_REFERENCE to a local copy of the owner's ak820-pro reference directory"]
+#[ignore = "set AK820_REFERENCE to a local copy of a local ak820-pro reference directory"]
 fn owner_geometry_keymaps_and_panel_initialization() {
     use std::{fs, path::PathBuf};
     let root = PathBuf::from(std::env::var_os("AK820_REFERENCE").unwrap());

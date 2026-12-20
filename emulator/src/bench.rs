@@ -105,7 +105,7 @@ impl Metrics {
     pub(super) fn missed(&self, baseline: &Self) -> Vec<&'static str> {
         assert!(
             !self.qmk && baseline.qmk,
-            "compare a Rust image to the owner's v12 reference"
+            "compare a Rust image to the v12 reference binary"
         );
         for (rust, reference) in self.pages.into_iter().zip(baseline.pages) {
             // v12 blocks while sending multi-report chords. Demand at
