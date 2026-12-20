@@ -3,7 +3,7 @@ name = "is31fl3733"
 version = "0.2.0"
 edition = "2024"
 description = "ISSI IS31FL3733 12x16 LED matrix driver (embedded-hal I2C)"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-only"
 keywords = ["led", "driver", "i2c", "embedded-hal", "no-std"]
 
 [features]
