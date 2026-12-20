@@ -259,6 +259,8 @@ Keep the architecture open for an **optional** per-board custom UI component for
 
 ## 10. Builds
 
+The web configurator lives at [dittokeys.isy.cat](https://dittokeys.isy.cat/) on a dedicated Firebase Hosting site. Publish the [tested web package](../../web-package/README.md#publishing) over HTTPS. Keep the document cross-origin isolated and revalidate the unversioned JavaScript and WASM together on each visit.
+
 Build and test locally in the development environment. Reserve GitHub Actions for publishing. Do not dispatch, re-run or wait for Actions during development. Leave triggers and Linux jobs unchanged. Keep Windows and macOS matrix entries commented out while minutes are unavailable and gate standalone jobs for those systems on `vars.ACTIONS_MINUTES == 'true'`.
 
 - **Prebuilt firmware path (DECIDED)**: per-chip prebuilt firmware + a config blob generated from YAML, so boards defined purely as data need **no compile at all**. Compile only when custom Rust is involved.

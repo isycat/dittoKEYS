@@ -27,7 +27,30 @@ definition. It does not start the UI or contact a keyboard.
 cargo test --offline --locked --manifest-path web-package/Cargo.toml --test browser packaged_configurator -- --ignored --nocapture
 ```
 
-### Display smoke test
+## Publishing
+
+The Firebase project is `isycat` and the Hosting site is `dittokeys`.
+Set the Hover CNAME for `dittokeys.isy.cat` to `dittokeys.web.app`.
+Use the [Firebase origin](https://dittokeys.web.app/) to check a release
+independently of custom DNS and certificate provisioning.
+
+1. Set `DITTOKEYS_BUNDLE` to the completed build-check directory. Leave
+   `DITTOKEYS_WEB_IMAGE` and `DITTOKEYS_WEB_DISK` unset for the standard site.
+   Build the web package and run the package and display tests on that build.
+2. Create a [Hosting version](https://firebase.google.com/docs/hosting/api-deploy)
+   for `sites/dittokeys`. Include only `index.html`, `configurator.js`,
+   `configurator_bg.wasm` and `Inter-LICENSE.txt` from `target/web/`.
+   A previous build can leave a private development disk in that directory.
+3. Use the preview's isolation headers on every path. Set
+   `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`,
+   `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`
+   and `Cache-Control: no-cache`. Serve WASM as `application/wasm`.
+4. Compare the active file hashes with the uploaded gzip streams, then
+   release the version with the source commit in its message. Fetch the
+   root page and the three assets over HTTPS. Verify the headers and
+   compare the decompressed bytes with the tested package on both domains.
+
+## Display smoke test
 
 After packaging, use Node.js 22+ and a local Chromium browser to render
 the app at 100% and 150%. The test defaults to Microsoft Edge on Windows.
