@@ -79,7 +79,7 @@ pub(super) const TRACE: &[(u32, u64, u64)] = &[
     (37, 1350, 1910), // B held over the threshold and released
 ];
 
-// v12 starts with QK_BOOT at Fn+Esc. The owner's VIA export
+// v12 starts with QK_BOOT at Fn+Esc. The reference VIA export
 // drop_ctrl_v1_isycat.layout.json changes only this position to KC_TRNS.
 // Read both factory bindings, then use the firmware's own VIA callback to
 // apply and check that one change for the shared replay.

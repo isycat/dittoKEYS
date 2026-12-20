@@ -314,7 +314,7 @@ fn main() {
             &path,
             &env::args_os()
                 .nth(2)
-                .expect("supply the owner's v12 reference"),
+                .expect("supply the v12 reference binary"),
         );
     }
     if let Some(mode) = env::var_os("CTRL_LIVE_LAYOUT") {
@@ -322,7 +322,7 @@ fn main() {
         assert!(env::var_os("CTRL_REBOOT_ELF").is_none() && !storage::reclaim());
         let qmk = env::args_os()
             .nth(2)
-            .expect("live layout needs the owner's v12 reference");
+            .expect("live layout needs the v12 reference binary");
         let (reference, _) = run(&qmk, &mut vec![], false);
         let mut bytes = vec![];
         for reboot in [false, true] {

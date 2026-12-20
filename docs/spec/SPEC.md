@@ -1,25 +1,23 @@
 # Keyboard firmware + configurator: project spec
 
-For the agent building this. Terse on purpose; every line is a requirement unless marked otherwise.
+Terse on purpose; every line is a requirement unless marked otherwise.
 
-- **DECIDED**: agreed with the owner. Do not change without asking.
+- **DECIDED**: finalized design decision.
 - **OPEN**: not decided. Pick what fits, say why, and keep it swappable. Do not treat examples as choices.
 
-Use the owner's running Drop CTRL v1 firmware as the authority for the existing layout. Section 6 records the verified firmware defaults. Live VIA overrides take precedence where known. Use the QMK fork `isycat/qmk_firmware` to interpret behaviour. The Rust mockup sketches crate structure. The [configurator design](../configurator-mockup/index.html) defines the desktop and web UI. Match its layout, typography, spacing, visual states, responsive behavior and interactions. Every value shown in the design is sample data, including the selected key, layers, mappings, example text, colours, counts, connection and lock states. Derive defaults from the firmware and board, use verified device data when connected and keep offline previews clearly identified.
+Use the reference Drop CTRL v1 firmware as the authority for the existing layout. Section 6 records the verified firmware defaults. Live VIA overrides take precedence where known. Use the QMK fork `isycat/qmk_firmware` to interpret behaviour. The Rust mockup sketches crate structure. The [configurator design](../configurator-mockup/index.html) defines the desktop and web UI. Match its layout, typography, spacing, visual states, responsive behavior and interactions. Every value shown in the design is sample data, including the selected key, layers, mappings, example text, colours, counts, connection and lock states. Derive defaults from the firmware and board, use verified device data when connected and keep offline previews clearly identified.
 
-Work on `dev` until the owner changes branches. Use Conventional Commits.
-
-Track tasks, bugs, assignments and progress in the [dittoSPACE backlog](https://dittospace.isy.cat/p/dittokeys/items) for `dittokeys`. Use the item ID when linking work to a change. Keep requirements and design decisions in this specification.
+Work on `dev` until the maintainer changes branches. Use Conventional Commits. Keep requirements and design decisions in this specification.
 
 ---
 
 ## 1. Why
 
-Replace QMK + VIA for the owner's keyboards, and make a base anyone can publish boards on.
+Replace QMK + VIA for the reference keyboards, and make a base anyone can publish boards on.
 
 - QMK drops chips: `arm_atsam` (Drop CTRL) was removed in 0.27, so the CTRL is stuck on 0.26.11. Huge C codebase, hard to change.
 - VIA: poor UX; needs hand-written JSON definition files; cannot map a key to a typed character; cannot support arbitrary keyboards or custom features without hacks. Vial has the same limits.
-- The owner's current setup needed generator scripts (`gen_layers.py`, `gen_via_definition.py`) and a hacked `VIA_EEPROM_MAGIC_DATE` so reflashing didn't wipe the keymap. Both must disappear by design.
+- The reference current setup needed generator scripts (`gen_layers.py`, `gen_via_definition.py`) and a hacked `VIA_EEPROM_MAGIC_DATE` so reflashing didn't wipe the keymap. Both must disappear by design.
 - Before QMK, features lived in an AutoHotkey script: fake input, sticky-modifier bugs. Everything must be real HID from the keyboard.
 
 ## 2. Hard rules (DECIDED)
@@ -47,7 +45,7 @@ Dependency chain, bottom to top:
 | MCU support | `samd51j18a` | One crate per specific MCU. Wraps existing community HALs (e.g. `atsamd-hal`, `usb-device`, `usbd-hid`) onto core traits. **Chip-level fixes live here once**, e.g. raw HID replies are queued until the IN endpoint accepts them, never dropped (QMK's arm_atsam dropped VIA replies). Bootloader jump per bootloader via Cargo feature (`boot-massdrop`, `boot-uf2`, ...). Storage backend (SAMD51: SmartEEPROM, fallback page log in last 16 KiB; never rewrite fuses/user page from firmware). |
 | Chip drivers | `is31fl3733`, `usb2422` | Standalone, generic, on `embedded-hal` 1.x. Know nothing about any board. Optional `keyboard-core` feature to implement core traits (e.g. a chain of LED drivers as `Leds`). Usable by any board. |
 | Board | `drop-ctrl-v1` | Generic, publishable, nothing personal. A library, does not build firmware on its own. Files: `board.yaml`, `hardware_layout.yaml`, `keymap.yaml` (stock keymap), `features.yaml`, small Rust for hardware the core doesn't drive (CTRL: `src/power.rs`). Holds capabilities every owner wants (lighting zones with a real off; optional Caps/Scroll Lock LEDs, off by default; USB port/power settings). |
-| Personal | `isycat` | The owner's keymap (replaces stock), `features.yaml` layered on the board's, custom Rust behaviours (`src/game_mode.rs`). `publish = false`. **This crate builds the firmware** (one `firmware!` call in `main.rs`). |
+| Personal | `isycat` | The reference keymap (replaces stock), `features.yaml` layered on the board's, custom Rust behaviours (`src/game_mode.rs`). `publish = false`. **This crate builds the firmware** (one `firmware!` call in `main.rs`). |
 
 The CTRL uses a cooperative main loop entered through `cortex-m-rt`. Poll USB, matrix, lighting, power and pending storage work in bounded steps. Advance time from the wrapping DWT cycle counter. Keep queued reports until the endpoint accepts them. This keeps scheduling visible and saves executor overhead, but any blocking peripheral operation can delay scanning. Measure worst-case latency with lighting and configuration traffic active.
 
@@ -159,16 +157,16 @@ D0 and D6 byte 28 advertises macros (bit 0) and compare-before-commit (bit 1). D
 
 Everything below works today in the QMK fork and must work in the new firmware, configurable from the app. Values are current defaults.
 
-On 2026-12-16 the live CTRL reported VIA v12, four layers, 16 empty macro slots and 352 matrix positions matching the saved `drop_ctrl_v1_isycat.layout.json`. The compiled v12 map binds Fn+Esc to Bootloader (0x7C00). The only difference in the live map is transparent Fn+Esc. Insert the native AltGr layer after Base and translate the two layer keys accordingly. Use the live values for the personal defaults except for Fn+Esc, which retains the immediate bootloader binding at the owner's request. Existing stored settings take precedence.
+On 2026-12-16 the live CTRL reported VIA v12, four layers, 16 empty macro slots and 352 matrix positions matching the saved `drop_ctrl_v1_isycat.layout.json`. The compiled v12 map binds Fn+Esc to Bootloader (0x7C00). The only difference in the live map is transparent Fn+Esc. Insert the native AltGr layer after Base and translate the two layer keys accordingly. Use the live values for the personal defaults except for Fn+Esc, which retains the immediate bootloader binding at the reference request. Existing stored settings take precedence.
 
 The v12 MD_BOOT binding checks the duration when the key is released. Holding Fn+B past 500 ms must leave the application running until B goes up. Shorter holds do nothing. The Rust reset request follows the debounced release directly. QMK adds approximately 250 ms of shutdown time.
 
-- **Keymap**. Defaults checked against `massdrop_ctrl_isycat_v12_emdash.bin` in the owner's `keyboard-firmware/isycat` directory. Caps = F24, Left Win = Tap/Hold 1 (tap Alt+F23, hold LGui), Right Alt = AltGr layer, Menu = RGui, Pause = tap dance. Fn+Esc enters the bootloader immediately, Fn+B enters on release after a hold of at least 500 ms, Fn+G toggles game mode, Fn+Z cycles zones, Fn+N toggles NKRO, Fn+M toggles debug, Fn+P sends Ctrl+Keypad5 and Fn+L adds Ctrl to the inherited key. Preserve the media and RGB bindings. Layer 2 is transparent. Layer 3 blocks F3–F7, Grave and 1–3 and otherwise falls through to Base.
-- **AltGr layer** maps A/[ to å/Å, O/; to ö/Ö, E/' to ä/Ä and - to —/–. The owner's v12 image passes / and 1 through as Right Alt combinations. Inverted punctuation stays available in the Spanish pack.
+- **Keymap**. Defaults checked against `massdrop_ctrl_isycat_v12_emdash.bin` in the reference `keyboard-firmware/isycat` directory. Caps = F24, Left Win = Tap/Hold 1 (tap Alt+F23, hold LGui), Right Alt = AltGr layer, Menu = RGui, Pause = tap dance. Fn+Esc enters the bootloader immediately, Fn+B enters on release after a hold of at least 500 ms, Fn+G toggles game mode, Fn+Z cycles zones, Fn+N toggles NKRO, Fn+M toggles debug, Fn+P sends Ctrl+Keypad5 and Fn+L adds Ctrl to the inherited key. Preserve the media and RGB bindings. Layer 2 is transparent. Layer 3 blocks F3–F7, Grave and 1–3 and otherwise falls through to Base.
+- **AltGr layer** maps A/[ to å/Å, O/; to ö/Ö, E/' to ä/Ä and - to —/–. The reference v12 image passes / and 1 through as Right Alt combinations. Inverted punctuation stays available in the Spanish pack.
 - **Nav remaps** (each group toggleable): Ctrl+PgUp/PgDn → Ctrl+Home/End; Home/End (no Ctrl) → Ctrl+Home/End; Ctrl+[Shift]+Left/Right → [Shift]+Home/End (no Alt/Win); Alt+[Shift]+Left/Right → Ctrl+[Shift]+Left/Right (word jump, Alt masked); Ctrl+Alt+Left/Right → Ctrl+Shift+Tab / Ctrl+Tab.
 - **Pause tap dance**: 1 tap Play/Pause, 2 taps Next, window 300 ms, fires on the 2nd tap.
 - **Lighting**: zones with real off; per-key paint; underglow modes; **Scroll Lock LED on, red = mic muted** (PC sets Scroll Lock when the mic is muted), drawn even when zone is Off.
-- **Personal lighting**. The live VIA read reported all zones, Solid at HSV (251, 251, 0), speed 0, underglow following the keys, and paint enabled. Esc uses palette slot 1, the sole customized lavender slot, HSV (176, 186, 255). The slot assignment comes from the owner's description because v12 exposes palette values but no per-key paint map. Scroll Lock uses HSV (0, 255, 255) and the F1 game indicator uses HSV (147, 221, 255). Personal `lighting.defaults` fields override the board defaults. `lighting.paint.keys` maps physical key IDs to one-based palette slots.
+- **Personal lighting**. The live VIA read reported all zones, Solid at HSV (251, 251, 0), speed 0, underglow following the keys, and paint enabled. Esc uses palette slot 1, the sole customized lavender slot, HSV (176, 186, 255). The slot assignment comes from the reference description because v12 exposes palette values but no per-key paint map. Scroll Lock uses HSV (0, 255, 255) and the F1 game indicator uses HSV (147, 221, 255). Personal `lighting.defaults` fields override the board defaults. `lighting.paint.keys` maps physical key IDs to one-based palette slots.
 - **Game mode** (custom Rust, `src/game_mode.rs`): toggle Fn+G; follows the PC's Num Lock (PC flips it when a fullscreen game starts); F1 sends another key outside game mode (default Alt+F23); option to bypass remaps and AltGr in game mode; light F1 in game mode (colour, brightness). `active` is live, not saved.
 - **USB (board crate)**. Both Ctrl+Shift+Fn+U and Ctrl+Shift+Fn+I toggle the extra USB-C port between auto and always on (both use `U_T_AUTO` in v12). Dimming LEDs on weak USB ports remains a separate assignable action and app setting. Show measured 5 V in the app.
 - Stays on the PC (not firmware's job): the fullscreen detection that flips Num Lock, the mic mute itself.
@@ -176,20 +174,20 @@ The v12 MD_BOOT binding checks the duration when the key is released. Holding Fn
 
 ### Firmware parity and performance
 
-Treat the firmware actually running on the owner's keyboard as the baseline. Record the reference binary and distinguish compiled defaults from live settings. Compare HID output for identical timed matrix transitions, host LED replies and configuration traffic. Exercise both ARM images under emulation and document peripheral coverage and gaps.
+Treat the firmware actually running on the reference keyboard as the baseline. Record the reference binary and distinguish compiled defaults from live settings. Compare HID output for identical timed matrix transitions, host LED replies and configuration traffic. Exercise both ARM images under emulation and document peripheral coverage and gaps.
 
 F1 replacement runs before AltGr fallback. Its synthetic Alt clears on the next key press while a physically held modifier remains active. Fn restores suppressed navigation modifiers as soon as the layer is entered. During text playback keep previously held non-modifier keys in their HID slots, restore the report from the start of playback, then deliver later physical changes in order. A delayed Num Lock restore uses the current key state.
 
 One timing difference is tracked separately. If Right Alt is released during an Alt code before S and D go down, the v12 sender blocks scanning and reports Right Alt briefly with those letters. The Rust scanner observes the earlier release. The emulator checks both exact sequences separately and reports the discrepancy.
 
-Beat the owner's QMK firmware on the same board. Measure scan time and input-to-report latency including tail latency, with lighting active and under configuration traffic. Keep debounce conditions and USB polling equivalent. Emulator instruction counts can guide optimization. Confirm timing on hardware before claiming a speedup.
+Beat the reference QMK firmware on the same board. Measure scan time and input-to-report latency including tail latency, with lighting active and under configuration traffic. Keep debounce conditions and USB polling equivalent. Emulator instruction counts can guide optimization. Confirm timing on hardware before claiming a speedup.
 
 ## 7. Boards, in order (DECIDED order)
 
 1. **Drop CTRL v1**: Microchip SAMD51J18A (256 KiB flash, [128 KiB SRAM](https://www.microchip.com/en-us/product/ATSAMD51J18A)); 2× ISSI IS31FL3733 (I2C 0x50, 0x5F) for 87 key + 32 underglow RGB LEDs; Microchip USB2422 hub (0x2C); 16-bit shift register (SPI) for USB port muxing/power; ADC on VBUS and CC lines. Drop bootloader (SAM-BA fork), app at 0x4000; USB 04D8:EED2. Pins/addresses in `drop-ctrl-v1/board.yaml`.
 2. **GMMK Pro** (original, rev1): STM32F303, ROM DFU 0483:DF11. (rev2 = WB32F3G71, DFU 342D:DFA0, ANSI/ISO variants.)
 3. **AK820 Pro**: HFD80CP100 (Sonix SN32F29x-class clone, SN32F290 stock fw) + WCH CH582F radio over UART (own firmware, never touched). **Bluetooth is its most important mode.** LCD with assets on external 16 MB SPI flash (two panel revisions); knob; battery. Sonix boot ROM 0C45:7140, separate from user flash; stock (PID 8009) enters it via a 64-byte vendor HID feature report on usage page 0xFF13, so no pins needed. C drivers via FFI first.
-4. **RP2040 / RP2350** boards, including the owner's own PCB. UF2 bootloader.
+4. **RP2040 / RP2350** boards, including the reference own PCB. UF2 bootloader.
 
 The [rev1 ANSI definition](../../gmmk-pro-rev1/board.yaml) has 83 switches, including the unlit knob press. The [layout](../../gmmk-pro-rev1/hardware_layout.yaml) routes 82 key LEDs and 16 side LEDs through two AW20216S chips. The [STM32F303 input driver](../../stm32f303/README.md) compiles GPIO groups from the board definition. Sample each row in one port read and resolve a full [four-edge encoder cycle](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/drivers/encoder/encoder_quadrature.c) against the active layer's current parent chain. Keep the two directions independently assignable per layer. The base turns adjust volume and Fn selects the previous or next track. Neither a shared USB ID nor a matching matrix establishes that an image is safe for another revision.
 
@@ -199,7 +197,7 @@ The [GMMK preflight](../../firmware-image/src/gmmk_pro.rs) distinguishes the fiv
 
 The [AK820 Pro radio interface](../../ak820-pro/README.md) runs on the keyboard side. Queue Bluetooth reports in order through reconnection, including each press and release of an Alt code. Sample both transport contacts together with Bluetooth taking priority. The knob uses two edges per step. Reserve space for its press and release together. Preserve the radio firmware.
 
-On the owner's AK820 Pro Windows layer, one knob press sends Play/Pause after the gesture window. A second press within that window sends Next immediately. Measure from the first press. Default to 300 ms and support 100–1000 ms in steps of 10 ms. Fn and Mac use immediate Mute. Clear pending gestures when changing hosts.
+On the reference AK820 Pro Windows layer, one knob press sends Play/Pause after the gesture window. A second press within that window sends Next immediately. Measure from the first press. Default to 300 ms and support 100–1000 ms in steps of 10 ms. Fn and Mac use immediate Mute. Clear pending gestures when changing hosts.
 
 The [AK820 Pro VIA adapter](../../ak820-pro/src/legacy.rs) preserves the four original Windows and Mac layers and their encoder turns. AltGr stays in the editor. Translate layer references in both directions. Keep the 27 board actions separate from text slots and reject exports that would discard a text binding on a wire layer.
 
@@ -207,7 +205,7 @@ A keymap can declare board-specific actions in an optional `keycodes` mapping fr
 
 The layout editor follows the board's lighting driver. On the GMMK Pro rev1 each AW20216S assignment uses one SW and three colour CS channels. Keep the unlit knob's explicit null assignment. On the AK820 Pro an LED shares the key's matrix coordinates, so it follows matrix edits and swaps automatically. The CTRL retains one CS and three SW channels per LED.
 
-The [RP2040 and RP2350 scanners](../../rp2/README.md) use the board's ordered GPIO lists and timing. Require an explicit RP2350 package so the compiler can reject pins unavailable on the smaller package. Reserve onboard connections and other peripherals before assigning matrix pins. The compiler fixtures supply no defaults for the owner's PCB.
+The [RP2040 and RP2350 scanners](../../rp2/README.md) use the board's ordered GPIO lists and timing. Require an explicit RP2350 package so the compiler can reject pins unavailable on the smaller package. Reserve onboard connections and other peripherals before assigning matrix pins. The compiler fixtures supply no defaults for the reference PCB.
 
 The board editor uses the compiler's pin checks for import, editing and export. Opening a matrix row or column shows only unused pins on the selected package. Changing one assignment frees its previous pin and supports undo and redo.
 
@@ -219,14 +217,14 @@ For RP2350 boards requiring the [E10 workaround](https://github.com/raspberrypi/
 
 ### Platform (DECIDED)
 - One Rust codebase for desktop and browser.
-- UI: **compost-ui** (the owner's Compose-like Rust UI crate on crates.io; supports WASM).
+- UI: **compost-ui** (the reference Compose-like Rust UI crate on crates.io; supports WASM).
 - Connect opens the browser's WebHID chooser on HTTPS or localhost. Desktop uses `hidapi`. Select the configuration collection (usage page 0xFF60, usage 0x61) and verify the native protocol before accepting edits. Native-only and combined firmware support this connection. VIA-only builds use VIA. Keep offline editing and export available when the browser lacks hardware APIs or the user cancels.
 - Both desktop and web must support flashing. The Drop bootloader enumerates separately. Use Web Serial in the browser and the Windows serial interface through SetupAPI on Windows. Detect update mode automatically on Windows. Require explicit selection for multiple devices and for browser permission. The shared SAM-BA USB ID alone cannot identify a CTRL. No CTRL operation requires WebUSB. Reserve WebUSB for bootloaders exposing a claimable USB interface such as DFU. Browser permissions for one interface do not grant access to another.
 - Native path: the app loads a keyboard from its crate's data / the firmware's self-description and configures it live (not only builds firmware). Generic UI is generated from the crate's YAML/config. VIA path: VIA JSON generated from the same YAML.
 
 ### Style (DECIDED)
-- Material 3 Expressive, dark, **lavender** palette, matching the owner's existing apps' M3 theme. Mock CSS variables are the reference: primary `#bcb1f1`, on-primary `#1f1650`, primary container `#322e63`, tertiary `#9fd0e0`, background `#111118`, surfaces `#15151d`/`#1d1c28`/`#242330`/`#2b2a3a`, ink `#ecebf5`, muted `#a9a7c1`, outline `#76748d`, warn `#f2c14e`. Roboto Flex, Material Symbols Rounded, springy motion, respects reduced motion.
-- Plain keyboard icon. **Never copy, imitate or generate the owner's app logos.**
+- Material 3 Expressive, dark, **lavender** palette, matching the reference existing apps' M3 theme. Mock CSS variables are the reference: primary `#bcb1f1`, on-primary `#1f1650`, primary container `#322e63`, tertiary `#9fd0e0`, background `#111118`, surfaces `#15151d`/`#1d1c28`/`#242330`/`#2b2a3a`, ink `#ecebf5`, muted `#a9a7c1`, outline `#76748d`, warn `#f2c14e`. Roboto Flex, Material Symbols Rounded, springy motion, respects reduced motion.
+- Plain keyboard icon. **Never copy, imitate or generate the reference app logos.**
 - No visible horizontal scrollbars anywhere.
 - A proper visual product, not a UI-ified YAML editor.
 
@@ -305,21 +303,21 @@ Recovery must also work after the app closes during an update. Before erasing, p
 
 On the CTRL, installing a shorter image can leave bytes from an older build in later erase blocks. For standalone firmware exports, preserve the exact length of QMK v12 or a byte-for-byte match to a bundled image with erased padding to the end of its last block. Verify the bytes again before saving. For other raw images retain all bytes through the last non-erased byte in the firmware region. Export length never limits the recovery record or expands the update's erase range.
 
-The standard Windows and web apps include the experimental Drop CTRL v1 updater. Choose a compatible CTRL application or the included firmware. Windows watches for update mode while the page is open. Enumeration never opens serial ports. The browser requests permission on user action. Confirmation opens a fresh serial session and rechecks the chip identity, geometry, firmware and protected contents. Require an observable, disabled CMCC before trusting flash reads. The owner's controller returned chip ID `0x60060306` and loader version `v2.20 Mar 27 2019 10:04:47 [ctrl]`. Match the complete version including the board suffix.
+The standard Windows and web apps include the experimental Drop CTRL v1 updater. Choose a compatible CTRL application or the included firmware. Windows watches for update mode while the page is open. Enumeration never opens serial ports. The browser requests permission on user action. Confirmation opens a fresh serial session and rechecks the chip identity, geometry, firmware and protected contents. Require an observable, disabled CMCC before trusting flash reads. The reference controller returned chip ID `0x60060306` and loader version `v2.20 Mar 27 2019 10:04:47 [ctrl]`. Match the complete version including the board suffix.
 
 Bind each review to the exact firmware bytes, action, protocol and selected port. Ask for Web Serial permission once per review. Close the port during review and reopen that same handle on confirmation. If the device changes or disappears, require a fresh review. Never substitute another authorized port.
 
 Restore review also covers the current contents of the entire readable firmware region, including partially written blocks. Recheck that snapshot and the saved record at confirmation, then compare the firmware again before writing. A change requires a new review. A delayed click can only confirm or cancel the review it came from.
 
-Read the installed firmware automatically during review. Recognize the owner's QMK v12 by its exact fingerprint or validate a compatible dittoKEYS application. Preserve every byte affected by the erase, including any old data beyond the v12 image. Export the application separately from this internal recovery record. Keep up to 64 immutable recovery records per chip in Windows local application data or persistent IndexedDB on the same origin. Only append after confirmation and verification of the currently installed application. Reuse an identical latest record. Recover from the latest record and refuse gaps, capacity limits, missing persistence or a failed readback before erase.
+Read the installed firmware automatically during review. Recognize the reference QMK v12 by its exact fingerprint or validate a compatible dittoKEYS application. Preserve every byte affected by the erase, including any old data beyond the v12 image. Export the application separately from this internal recovery record. Keep up to 64 immutable recovery records per chip in Windows local application data or persistent IndexedDB on the same origin. Only append after confirmation and verification of the currently installed application. Reuse an identical latest record. Recover from the latest record and refuse gaps, capacity limits, missing persistence or a failed readback before erase.
 
 The experimental driver follows the [Massdrop loader](https://github.com/Massdrop/mdloader/blob/c4d56b478da8a061231d1992a263a8a1ae5873c6/mdloader_common.c) SRAM transfer model. Use Rust helpers linked at `0x20018000` with a mailbox at `0x20018040`. Verify helper bytes before execution and verify transfers in both directions. Compile the reader without erase or program operations. Only use the writer after confirmation.
 
 Follow [QMK Toolbox’s Drop CTRL path](https://github.com/qmk/qmk_toolbox/blob/0e627f8a69bc9565a96426b0b33d39f0b938a666/src/QmkToolbox.Core/Bootloader/Impl/AtmelSamBaDevice.cs#L17-L22) through mdloader. Limit Windows serial payloads to 500 bytes. Stage consecutive 512-byte pages within a single 8 KiB erase block. Check the batch CRC-32 in SRAM before programming, verify each page locally and read back the batch on the host. Keep the first page separate until the complete pre-activation comparison passes.
 
-On 2026-12-17 the read-only helper captured the owner's complete Drop CTRL v1 application region. The installed 128,132-byte application matched a previous Native HID + VIA build byte for byte. Comparing it with QMK v12 reproduces a mismatch at `0x4000`. Keep QMK v12 as the behaviour reference and a supported fallback. Never assume it is the currently installed firmware.
+On 2026-12-17 the read-only helper captured the reference complete Drop CTRL v1 application region. The installed 128,132-byte application matched a previous Native HID + VIA build byte for byte. Comparing it with QMK v12 reproduces a mismatch at `0x4000`. Keep QMK v12 as the behaviour reference and a supported fallback. Never assume it is the currently installed firmware.
 
-The owner's March 2019 CTRL returned STATUS `0x0F11`, RUNLOCK `0xFFFFFFFF` and SEESTAT `0x00030111`. There is no hardware boot-region protection on this board. Bind this configuration to the measured chip and loader, SBLK 1 and PSZ 3. Warn before confirmation. Bound every erase and write to the application from `0x4000` up to but excluding `0x38000` and respect the actual mapped end. Check each page and write the vector page last. Never unlock flash, change fuses or access SmartEEPROM backing blocks. Verify the complete mapped array before requesting restart. Require a fresh HID read to report reconnection. Check VIA-only images in VIA. A successful serial write cannot establish that the keyboard booted.
+The reference March 2019 CTRL returned STATUS `0x0F11`, RUNLOCK `0xFFFFFFFF` and SEESTAT `0x00030111`. There is no hardware boot-region protection on this board. Bind this configuration to the measured chip and loader, SBLK 1 and PSZ 3. Warn before confirmation. Bound every erase and write to the application from `0x4000` up to but excluding `0x38000` and respect the actual mapped end. Check each page and write the vector page last. Never unlock flash, change fuses or access SmartEEPROM backing blocks. Verify the complete mapped array before requesting restart. Require a fresh HID read to report reconnection. Check VIA-only images in VIA. A successful serial write cannot establish that the keyboard booted.
 
 Test interruption and cold restore on separately authorized hardware with independent recovery available. The final vector write is not atomic. A torn page can cause a controller ECC error during the initial read, even during recovery. Stop on controller errors. Verify bootloader re-entry, settings preservation, enumeration, input and restore on hardware before declaring the updater hardware-qualified.
 

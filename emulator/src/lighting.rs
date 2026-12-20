@@ -6,7 +6,7 @@ pub(super) const SETUP_PACKETS: usize = 8;
 pub(super) const END_US: u64 = SETUP_US + 2_560_000;
 pub(super) const TRACE: &[(u32, u64, u64)] = &[
     (25, 390, 415),  // Paint A, no HID keystroke.
-    (0, 2490, 2515), // Paint Esc with the owner's lavender.
+    (0, 2490, 2515), // Paint Esc with the default lavender.
 ];
 pub(super) fn locks(us: u64) -> u8 {
     if us >= SETUP_US + 2_460_000 {
@@ -22,7 +22,7 @@ pub(super) fn due(n: usize) -> u64 {
 }
 // Timestamp, meaningful bytes of the VIA packet and expected GET value.
 pub(super) const COMMANDS: &[(u64, [u8; 5], u8)] = &[
-    // The v12 binary starts with factory defaults, whereas the owner's
+    // The v12 binary starts with factory defaults, whereas the reference
     // profile is dark apart from Esc. Normalize both to the same gradient.
     (5_000, [7, 0, 1, 0, 0], 0),   // all zones
     (10_000, [7, 3, 2, 13, 0], 0), // cycle left/right

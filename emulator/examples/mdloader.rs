@@ -1,6 +1,6 @@
 //! Offline Massdrop SRAM applet replay. No serial or HID access.
 //! Run from the repo root with mdloader-source and qmk-toolbox-source
-//! checkouts in target/ and the owner's keyboard-firmware checkout adjacent.
+//! checkouts in target/ and a local keyboard-firmware checkout adjacent.
 //! The hooks below trace erase commands and flash stores. They model
 //! successful automatic writes, not programming timing, faults or power loss.
 use std::fs;

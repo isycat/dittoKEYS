@@ -1,4 +1,4 @@
-//! Replay the owner's saved VIA matrix on v12 and the five-layer ARM builds.
+//! Replay the reference saved VIA matrix on v12 and the five-layer ARM builds.
 //! The configurator importer and the historical four-layer digest must agree.
 use crate::{Cpu, Machine, transfer::digest, usb};
 use isycat::Config;

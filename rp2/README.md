@@ -7,7 +7,7 @@ firmware path needs no allocator. Only the build feature uses yaml-rust.
 Board packages pass the same board YAML to `rp2_matrix::inputs` and the
 keymap compiler. The [compile tests](tests/compile) exercise generated
 constants, both halves of RP2350 SIO and the actual scan functions using
-synthetic data. Their pins and timings do not describe the owner's PCB.
+synthetic data. Their pins and timings do not describe production hardware.
 
 Specify `chip: rp2040` or `chip: rp2350` with `package: A` or `package: B`
 for RP2350. List pins as GP numbers in `matrix.strobe` and `matrix.read`.

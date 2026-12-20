@@ -1,5 +1,5 @@
 ---
-# Synthetic compiler fixture. These pins do not describe the owner's PCB.
+# Synthetic compiler fixture. These pins do not describe production hardware.
 chip: rp2040
 matrix:
   strobe: [GP1, GP2]

@@ -1,6 +1,6 @@
 //! Verify actual IS31FL3733 DMA data independently of the Rust renderer.
 use drop_ctrl_v1::LEDS;
-// Expected v12 PWM triplets for the owner's HSV [176,186,255] and [147,221,255].
+// Expected v12 PWM triplets for the reference HSV [176,186,255] and [147,221,255].
 pub(super) const ESC: [u8; 3] = [95, 68, 255];
 pub(super) const GAME: [u8; 3] = [33, 153, 255];
 
