@@ -3,7 +3,7 @@ name = "drop-ctrl-v1"
 version = "1.0.0"
 edition = "2024"
 description = "Drop CTRL v1 (SAMD51J18A) board definition for keyboard-core"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-only"
 keywords = ["keyboard", "firmware", "drop", "ctrl"]
 include = ["src/**", "*.yaml", "memory.x"]
 
