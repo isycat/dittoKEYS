@@ -54,7 +54,7 @@ struct Prepared {
     bytes: Result<Arc<[u8]>>,
 }
 impl Files {
-    #[cfg(feature = "loader-test")]
+    #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
     fn flash_protocol(&self) -> Option<Protocol> {
         if self.result[Kind::Firmware as usize].is_none() {
             return Some(self.protocol);
@@ -65,6 +65,7 @@ impl Files {
             .find(|p| p.image().is_some_and(|(image, _)| image == bytes))
     }
 
+    #[cfg(any(windows, target_family = "wasm"))]
     fn flash_image(&self) -> Result<&[u8]> {
         match &self.result[Kind::Firmware as usize] {
             Some(Ok(_)) => self
@@ -77,6 +78,7 @@ impl Files {
         }
     }
 
+    #[cfg(any(windows, target_family = "wasm"))]
     fn selected_name(&self, kind: Kind) -> Option<String> {
         self.result[kind as usize]
             .as_ref()?
@@ -1325,6 +1327,7 @@ pub fn firmware(ui: Ui, width: f64) {
         });
 }
 fn firmware_content(ui: Ui, width: f64) {
+    #[cfg(any(windows, target_family = "wasm"))]
     let more = remember(|| false);
     let expanded = remember(|| false);
     let editable = !ui.with(|s| s.files.firmware_locked());
