@@ -1,13 +1,13 @@
 //! Drop CTRL updater. Detection never opens a serial port.
 use super::*;
-#[cfg(any(not(feature = "loader-test"), all(windows, test)))]
+#[cfg(any(not(feature = "loader-test"), all(windows, test, bundled)))]
 use firmware_image::Image;
-#[cfg(any(not(feature = "loader-test"), test))]
+#[cfg(any(not(feature = "loader-test"), all(windows, test, bundled)))]
 use firmware_image::samba::Error as ProbeError;
 #[cfg(target_family = "wasm")]
 #[path = "loader_web.rs"]
 mod web;
-#[cfg(all(windows, any(not(feature = "loader-test"), test)))]
+#[cfg(all(windows, any(not(feature = "loader-test"), all(test, bundled))))]
 use firmware_image::samba::{Preview, Probe};
 #[cfg(windows)]
 use std::{
@@ -82,7 +82,7 @@ impl Check {
     }
 }
 
-#[cfg(any(not(feature = "loader-test"), test))]
+#[cfg(any(not(feature = "loader-test"), all(windows, test, bundled)))]
 fn reason(e: ProbeError) -> String {
     match e {
         ProbeError::Mismatch(address) => {
@@ -96,7 +96,7 @@ fn reason(e: ProbeError) -> String {
     }
 }
 
-#[cfg(all(windows, any(not(feature = "loader-test"), test)))]
+#[cfg(all(windows, any(not(feature = "loader-test"), all(test, bundled))))]
 fn compare(link: &mut (impl Read + Write), image: &Image, backup: &[u8]) -> Result<Preview> {
     let mut probe = Probe::new(image, backup).map_err(reason)?;
     let deadline = Instant::now() + Duration::from_secs(60);
