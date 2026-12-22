@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fixture = require(process.argv[2]);
 const via = require(process.argv[3]);
 const usb = {usbVendorId: 0x03eb, usbProductId: 0x6124};
+const serialBufferSize = 1024 * 1024;
+const writtenBySession = [];
 const raw = {vendorId: 0x04d8, productId: 0xeed2, usagePage: 0xff60, usage: 0x61};
 const stalled = () => new Promise(() => {});
 let mode, opened, closed, reports, listener, selections, sessions;
@@ -27,13 +29,18 @@ const serial = {
                 if (closed && mode === 'unplugged') throw new DOMException('Disconnected', 'NetworkError');
                 sessions++;
                 closed = false;
-                assert.deepEqual(opts, {baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none'});
+                assert.deepEqual(opts, {
+                    baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none',
+                    flowControl: 'none', bufferSize: serialBufferSize
+                });
+                writtenBySession.push(0);
                 opened = true;
                 this.readable = new ReadableStream({start(c) { reader = c; }});
                 this.writable = new WritableStream({
                     write(data) {
                         reports++;
                         if (mode === 'firmware') {
+                            writtenBySession[sessions - 1] += data.byteLength;
                             const reply = fixture.monitor_packet(data);
                             for (let i = 0; i < reply.length; i += 61) reader.enqueue(reply.slice(i, i + 61));
                             return;
@@ -112,6 +119,7 @@ globalThis.install = (kind, scenario) => {
     mode = scenario;
     reports = 0;
     selections = sessions = 0;
+    writtenBySession.length = 0;
     opened = mode === 'opened';
     closed = false;
     globalThis.isSecureContext = mode !== 'insecure';
@@ -183,6 +191,16 @@ fixture.session_exercise().then(() => via.exercise_probe()).then(() => fixture.e
         assert.equal(selections, 2);
         assert.equal(sessions, 4);
         assert(closed);
-        console.log('Web Serial review, install and restore passed with', reports, 'stream writes');
+        for (const n of writtenBySession) assert(n > 0 && n < serialBufferSize);
+        console.log('Web Serial review, install and restore passed with', reports,
+            'stream writes, bytes per session:', writtenBySession);
+        for (const fault of ['transient', 'persistent', 'adjacent']) {
+            install('serial', 'firmware');
+            await fixture.serial_helper_review(fault === 'persistent', fault === 'adjacent');
+            assert.equal(selections, 1);
+            assert.equal(sessions, 1);
+            assert(closed);
+            console.log('Web Serial helper corruption', fault, fault === 'transient' ? 'repaired' : 'rejected');
+        }
     })
     .then(() => require('./backup.cjs')(fixture)).finally(() => clearTimeout(watchdog));

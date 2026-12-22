@@ -9,11 +9,21 @@ use firmware_image::update::{
 const BASE: usize = 0x20018000;
 const MAIL: usize = BASE + 0x40;
 const BUFFER: usize = BASE + 0x1000;
-// Match the Windows mdloader serial packet limit. Keep the smaller
-// transfers on Web Serial, where the underlying driver is unknown.
-const PACKET: usize = if cfg!(windows) { 500 } else { 240 };
+// Match mdloader's Windows transfer limit. Leave a short final USB packet
+// in both directions, including at the end of an image or block.
+const PACKET: usize = 500;
 const READ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ctrl-read.bin"));
 const WRITE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ctrl-write.bin"));
+pub(super) const UPLOAD_MISMATCH: Error = Error::Applet("RAM upload did not verify");
+
+fn packet_len(remaining: usize) -> usize {
+    let n = remaining.min(PACKET);
+    if n != 0 && n.is_multiple_of(64) {
+        n - 4
+    } else {
+        n
+    }
+}
 
 pub(super) trait Wire: Link {
     async fn send(&mut self, data: &[u8]) -> Result<(), Error>;
@@ -60,24 +70,21 @@ impl<'a, L: Wire> Ram<'a, L> {
         }
     }
     async fn send_bytes(&mut self, addr: usize, data: &[u8]) -> Result<(), Error> {
-        for (i, b) in data.chunks(PACKET).enumerate() {
+        let mut off = 0;
+        while off < data.len() {
+            let n = packet_len(data.len() - off);
             self.wire
-                .exchange(
-                    &format!("S{:08x},{:08x}#", addr + i * PACKET, b.len()),
-                    &mut [],
-                )
+                .exchange(&format!("S{:08x},{n:08x}#", addr + off), &mut [])
                 .await?;
-            self.wire.send(b).await?;
+            self.wire.send(&data[off..off + n]).await?;
+            off += n;
         }
         Ok(())
     }
     async fn receive(&mut self, addr: usize, out: &mut [u8]) -> Result<(), Error> {
         let mut off = 0;
         while off < out.len() {
-            let mut n = (out.len() - off).min(PACKET);
-            if n.is_multiple_of(64) {
-                n -= 4
-            }
+            let n = packet_len(out.len() - off);
             self.wire
                 .exchange(
                     &format!("R{:08x},{n:08x}#", addr + off),
@@ -88,6 +95,35 @@ impl<'a, L: Wire> Ram<'a, L> {
         }
         Ok(())
     }
+    // A Web Serial write can be split inside a binary S payload. Only repair
+    // a completed readback mismatch, never a transport error. Addresses and
+    // values come exclusively from the embedded helper, never from the port.
+    #[cfg(target_family = "wasm")]
+    async fn repair_helper(&mut self, check: &mut [u8]) -> Result<(), Error> {
+        if self.image.len() > BUFFER - BASE || !self.image.len().is_multiple_of(4) {
+            return Err(Error::Geometry);
+        }
+        for (i, word) in self.image.as_chunks::<4>().0.iter().enumerate() {
+            if check[i * 4..i * 4 + 4] == *word {
+                continue;
+            }
+            let addr = BASE + i * 4;
+            let value = u32::from_le_bytes(*word);
+            self.wire
+                .exchange(&format!("W{addr:08x},{value:08x}#"), &mut [])
+                .await?;
+            let mut readback = [0; 4];
+            self.wire
+                .exchange(&format!("w{addr:08x},#"), &mut readback)
+                .await?;
+            if readback != *word {
+                return Err(UPLOAD_MISMATCH);
+            }
+        }
+        // A word check alone cannot establish that adjacent code is intact.
+        self.receive(BASE, check).await
+    }
+
     async fn load(&mut self) -> Result<(), Error> {
         if self.loaded {
             return Ok(());
@@ -95,8 +131,12 @@ impl<'a, L: Wire> Ram<'a, L> {
         self.send_bytes(BASE, self.image).await?;
         let mut check = vec![0; self.image.len()];
         self.receive(BASE, &mut check).await?;
+        #[cfg(target_family = "wasm")]
         if check != self.image {
-            return Err(Error::Applet("RAM upload did not verify"));
+            self.repair_helper(&mut check).await?;
+        }
+        if check != self.image {
+            return Err(UPLOAD_MISMATCH);
         }
         self.loaded = true;
         Ok(())

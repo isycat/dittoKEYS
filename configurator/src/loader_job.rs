@@ -96,8 +96,7 @@ pub(super) struct Job {
     image_protocol: Option<Protocol>,
 }
 
-use super::ram::{Ram, Wire};
-#[cfg(windows)]
+use super::ram::{Ram, UPLOAD_MISMATCH, Wire};
 use firmware_image::update::Error;
 #[cfg(windows)]
 impl Wire for Serial {
@@ -165,6 +164,15 @@ fn activity(ui: Ui, label: &'static str, percent: Option<u8>) {
     }
 }
 
+fn preflight_error(error: Error) -> String {
+    match error {
+        UPLOAD_MISMATCH => {
+            "USB transfer failed. Firmware unchanged. Reconnect and try again.".into()
+        }
+        _ => error.to_string(),
+    }
+}
+
 pub(super) async fn execute(
     wire: &mut impl Wire,
     job: Job,
@@ -194,7 +202,7 @@ pub(super) async fn execute(
                 .collect::<Vec<_>>();
             let bytes = device::backup_matching(link, id, &bundled)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(preflight_error)?;
             ui.with_mut(|s| s.files.loader.export = Some(Arc::from(bytes)));
             return Ok("Firmware read and verified.".into());
         }
@@ -203,12 +211,12 @@ pub(super) async fn execute(
         } else {
             device::prepare_auto(link, id, &job.target.candidate).await
         }
-        .map_err(|e| e.to_string())?,
+        .map_err(preflight_error)?,
         Mode::Restore => {
             let bytes = backup::load(id.uid).await?;
             device::prepare_recovery(link, id, &bytes)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(preflight_error)?
         }
     };
     let Some(approval) = job.approved else {
