@@ -512,8 +512,6 @@ fn tabs(ui: Ui) {
     }
 }
 fn layer_settings(ui: Ui) {
-    const PARENT: f64 = 96.;
-    const HELD: f64 = 104.;
     let e = ui.get();
     let l = e.layer;
     wrap(move || {
@@ -616,7 +614,7 @@ fn legend(ui: Ui) {
                         (WARN, "Changed from your firmware’s default"),
                     ] {
                         line_of(GAP_S, move || {
-                            swatch(shade, CARD_GAP, 3.);
+                            swatch(shade, CARD_GAP, board::RING[0]);
                             line(label, NOTE, MUTED)
                         });
                     }
@@ -750,6 +748,11 @@ pub fn stage(ui: Ui, width: f64) {
                                     .horizontal_scroll(scroll)
                                     .size_in(Some(Dp(shown)), None, None, None),
                             )
+                            .main_axis_alignment(if width < frame::WIDE - frame::RAIL {
+                                MainAxisAlignment::Center
+                            } else {
+                                MainAxisAlignment::Start
+                            })
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .children(move || toolbar(ui, shown));
                     });
@@ -782,7 +785,6 @@ pub fn stage(ui: Ui, width: f64) {
                 });
         });
 }
-const TABS: f64 = 34.;
 fn toolbar(ui: Ui, width: f64) {
     match ui.with(|s| s.page) {
         Page::Keymap => tabs(ui),

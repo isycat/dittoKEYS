@@ -55,10 +55,10 @@ mod desktop {
     impl Glyph {
         fn dimensions(self) -> (f64, f64, f64) {
             match self {
-                Self::Menu => (32., 32., 16.),
-                Self::Undo | Self::Redo => (24., 24., 16.),
-                Self::Down => (14., 24., 10.),
-                _ => (34., HEIGHT, 20.),
+                Self::Menu => frame::MENU,
+                Self::Undo | Self::Redo => frame::HISTORY,
+                Self::Down => frame::OLDER,
+                _ => frame::WINDOW,
             }
         }
         fn paint(self, scope: DrawScope, tint: Color) {
@@ -353,7 +353,7 @@ mod desktop {
                         let running = ui.with(|s| s.files.loader_running());
                         row()
                             .modifier(caption(ui, Modifier::new().fill_max_height()))
-                            .item_spacing(Dp(8.))
+                            .item_spacing(Dp(GAP))
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .children(|| {
                                 spacer().modifier(size(
@@ -367,14 +367,14 @@ mod desktop {
                                 symbol(outlined::KEYBOARD_SVG, ACCENT, ICON_L);
                                 line("dittoKEYS", LABEL_TEXT, INK);
                             });
-                        spacer().modifier(caption(ui, size(8., HEIGHT)));
+                        spacer().modifier(caption(ui, size(GAP, HEIGHT)));
                         main_menu(ui);
                         spacer()
                             .modifier(caption(ui, Modifier::new().weight(1.).fill_max_height()));
                         history(ui, true);
                         history(ui, false);
                         if !cfg!(target_os = "macos") {
-                            spacer().modifier(caption(ui, size(8., HEIGHT)));
+                            spacer().modifier(caption(ui, size(GAP, HEIGHT)));
                             window_buttons(ui, running);
                         }
                     });

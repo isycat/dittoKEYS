@@ -20,6 +20,8 @@ for (const [file, type] of [
     ["configurator.js", "text/javascript"],
     ["configurator_bg.wasm", "application/wasm"],
     ["Inter-LICENSE.txt", "text/plain; charset=utf-8"],
+    ["RobotoFlex-LICENSE.txt", "text/plain; charset=utf-8"],
+    ["SourceCodePro-LICENSE.txt", "text/plain; charset=utf-8"],
 ]) assets.set("/" + file, [type, await readFile(join(packageDir, file))]);
 
 const server = createServer((req, res) => {
@@ -45,8 +47,10 @@ try {
     await once(server, "listening", {signal});
     host = "127.0.0.1:" + server.address().port;
     // Check loopback access before launching Edge, including in restricted CI.
-    const license = await fetch("http://" + host + "/Inter-LICENSE.txt", {signal});
-    assert.equal(await license.text(), await readFile("configurator/fonts/Inter-LICENSE", "utf8"));
+    for (const font of ["Inter", "RobotoFlex", "SourceCodePro"]) {
+        const license = await fetch(`http://${host}/${font}-LICENSE.txt`, {signal});
+        assert.equal(await license.text(), await readFile(`configurator/fonts/${font}-LICENSE`, "utf8"));
+    }
     browser = spawn(exe, [
         "--headless=new", "--no-first-run", "--no-default-browser-check",
         "--user-data-dir=" + profile, "--remote-debugging-port=0",

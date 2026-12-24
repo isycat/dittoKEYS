@@ -484,7 +484,6 @@ fn capabilities(ui: Ui, width: f64) {
             line(origin, CAPTION, MUTED);
             badge(state, PIECE, MUTED);
         });
-        const TRAY: f64 = 260.;
         let room = inside(width);
         let count = ((room + GAP) / (TRAY + GAP)).floor().clamp(1., 3.);
         let w = ((room + GAP) / count).floor() - GAP;

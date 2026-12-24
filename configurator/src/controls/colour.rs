@@ -90,7 +90,7 @@ pub fn channel(
                         Modifier::new().match_parent_size(),
                         move |scope: DrawScope| {
                             let [w, h] = THUMB.map(|v| Dp(v).to_pixels_f32());
-                            let edge = Dp(2.).to_pixels_f32();
+                            let edge = Dp(EDGE).to_pixels_f32();
                             let x = (scope.width - w) * at;
                             let radius = w / 2. + edge;
                             scope.draw_round_rect(

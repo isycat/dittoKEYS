@@ -299,7 +299,7 @@ fn preview(ui: Ui, width: f64) {
             drawing(ui, &w, inside(width));
         }
         let removable = !dirty && !swapping && plan.keys.len() > 1;
-        wrap(move || {
+        let tools = move || {
             icon_text(
                 Look::Plain,
                 outlined::ADD_SVG,
@@ -335,12 +335,25 @@ fn preview(ui: Ui, width: f64) {
                     })
                 },
             );
-        });
+        };
+        let hint = "Select a second key to exchange row and column addresses. Physical positions stay fixed.";
+        if swapping && width >= TWO_COLUMNS {
+            row()
+                .modifier(wide())
+                .item_spacing(Dp(GAP))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(move || {
+                    tools();
+                    stretch();
+                    line(hint, NOTE, TEAL);
+                });
+        } else {
+            wrap(tools);
+        }
         if swapping {
-            note(
-                "Select a second key to exchange row and column addresses. Physical positions stay fixed.",
-                TEAL,
-            );
+            if width < TWO_COLUMNS {
+                note(hint, TEAL);
+            }
         } else {
             note(
                 "Select a key to edit it. One key unit is 19.05 mm. Matrix positions start at zero.",
@@ -373,8 +386,8 @@ fn drawing(ui: Ui, w: &Arc<Workspace>, room: f64) {
 }
 /// The keys at their row and column.
 fn grid(ui: Ui, w: &Arc<Workspace>, room: f64) {
-    const HEAD: f64 = 58.;
-    const ROW: f64 = 25.;
+    const HEAD: f64 = MATRIX[0];
+    const ROW: f64 = MATRIX[1];
     let w = w.clone();
     let cell = ((room - HEAD) / w.plan.cols as f64 - GAP_XS).max(1.);
     // Too many columns to name each with a word.

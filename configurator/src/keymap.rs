@@ -751,7 +751,7 @@ fn detail(ui: Ui, width: f64) {
                 let (label, help, position) = (label.clone(), help.clone(), position.clone());
                 column()
                     .modifier(weight(1.))
-                    .item_spacing(Dp(2.))
+                    .item_spacing(Dp(GAP_XS / 2.))
                     .children(move || {
                         para(position.clone(), BODY, MUTED);
                         para(label.clone(), VALUE, INK);

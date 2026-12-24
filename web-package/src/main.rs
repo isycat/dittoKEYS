@@ -37,10 +37,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .typescript(false)
         .generate(&dir)?;
     fs::write(dir.join("index.html"), include_str!("../index.html"))?;
-    fs::write(
-        dir.join("Inter-LICENSE.txt"),
-        include_bytes!("../../configurator/fonts/Inter-LICENSE"),
-    )?;
+    for (name, license) in [
+        (
+            "Inter",
+            include_str!("../../configurator/fonts/Inter-LICENSE"),
+        ),
+        (
+            "RobotoFlex",
+            include_str!("../../configurator/fonts/RobotoFlex-LICENSE"),
+        ),
+        (
+            "SourceCodePro",
+            include_str!("../../configurator/fonts/SourceCodePro-LICENSE"),
+        ),
+    ] {
+        fs::write(dir.join(format!("{name}-LICENSE.txt")), license)?;
+    }
     println!("Built {}", dir.display());
     Ok(())
 }

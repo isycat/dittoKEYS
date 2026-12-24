@@ -22,10 +22,13 @@ fn run(args: &[&str]) {
     } else {
         "target/web"
     };
-    assert_eq!(
-        fs::read(root.join(dir).join("Inter-LICENSE.txt")).unwrap(),
-        include_bytes!("../../configurator/fonts/Inter-LICENSE")
-    );
+    for font in ["Inter", "RobotoFlex", "SourceCodePro"] {
+        let source = root.join("configurator/fonts").join(font);
+        assert_eq!(
+            fs::read(root.join(dir).join(format!("{font}-LICENSE.txt"))).unwrap(),
+            fs::read(format!("{}-LICENSE", source.display())).unwrap()
+        );
+    }
     let status = Command::new("node")
         .current_dir(root)
         .arg("web-package/tests/display.mjs")

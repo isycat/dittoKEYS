@@ -73,15 +73,11 @@ fn effect_tiles_share_immutable_pixels_across_redraws() {
 }
 
 fn thumbnail(effect: u8, width: f64) {
-    const HEIGHT: f64 = 32.;
-    const DROP: [f64; 2] = [24., 10.];
-    // The colour the firmware gives a fresh hit.
-    const HIT: u32 = 0xf3374b;
     let paint = move || {
         image()
             .painter(tile(effect))
             .content_scale(ContentScale::FillBounds)
-            .modifier(size(width, HEIGHT).clip_shape(rounded(GAP_S)));
+            .modifier(size(width, EFFECT_HEIGHT).clip_shape(rounded(GAP_S)));
     };
     if effect == 8 {
         // Keep the reactive highlight circular at every tile width.

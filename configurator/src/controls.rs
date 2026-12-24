@@ -112,8 +112,61 @@ pub mod board {
     pub const CAP_LEGEND: f64 = 17.;
 }
 
+/// Source code, in the colours of the ditto code editor.
+mod syntax {
+    pub const GROUND: u32 = 0x131212;
+    pub const PLAIN: u32 = 0xcccccc;
+    pub const KEYWORD: u32 = 0x9a74b1;
+    pub const DECLARATION: u32 = 0xdddddd;
+    pub const FUNCTION: u32 = 0xc0a5dc;
+    pub const FIELD_NAME: u32 = 0xdfd1fa;
+    pub const LOCAL: u32 = 0xc8b9ea;
+    pub const PARAMETER: u32 = 0xe5e5e5;
+    pub const ANNOTATION: u32 = 0xa9a0e2;
+    pub const STRING: u32 = 0x9b8dc6;
+    pub const NUMBER: u32 = 0xaf9bd2;
+    pub const COMMENT: u32 = 0x8a87be;
+}
+
+/// The window around a page.
+pub mod frame {
+    /// The rail stands beside the page from this width.
+    pub const WIDE: f64 = 900.;
+    /// The header is one line from this width.
+    pub const ONE_LINE: f64 = 760.;
+    pub const START: [f64; 2] = [1280., 900.];
+    pub const LEAST: [f64; 2] = [660., 550.];
+    pub const RAIL: f64 = 88.;
+    /// A place on the narrow row.
+    pub const PLACE_WIDTH: f64 = 84.;
+    pub const PLACE: f64 = 56.;
+    pub const PLACE_GAP: f64 = 3.;
+    pub const MARK: [f64; 2] = [52., 28.];
+    pub const ICON: f64 = 20.;
+    pub const TOOL: f64 = 36.;
+    pub const TOOL_RADIUS: f64 = 9.;
+    pub const HEADER: f64 = 42.;
+    pub const UNDER_HEADER: f64 = 10.;
+    /// The keyboard's name, so the lock lights never move.
+    pub const NAME: f64 = 214.;
+    pub const NOTICE: [f64; 2] = [660., 48.];
+    #[cfg(not(target_family = "wasm"))]
+    /// A title bar button and its picture.
+    pub const MENU: (f64, f64, f64) = (32., 32., 16.);
+    #[cfg(not(target_family = "wasm"))]
+    pub const HISTORY: (f64, f64, f64) = (24., 24., 16.);
+    #[cfg(not(target_family = "wasm"))]
+    pub const OLDER: (f64, f64, f64) = (14., 24., 10.);
+    #[cfg(not(target_family = "wasm"))]
+    pub const WINDOW: (f64, f64, f64) = (34., super::BAR, 20.);
+}
+
 // Sizes, in dp. Screens name these rather than writing their own.
 pub const HAIR: f64 = 1.;
+/// The line under a value, and round what has the focus.
+pub const EDGE: f64 = 2.;
+/// Inside a value that stands on its own bar.
+pub const VALUE_PAD: f64 = 5.;
 pub const GAP_XS: f64 = 4.;
 pub const GAP_S: f64 = 6.;
 pub const GAP: f64 = 8.;
@@ -137,6 +190,17 @@ pub const TILE_RADIUS: f64 = 9.;
 /// A key in the picker, and a lighting effect.
 pub const TILE: [f64; 2] = [92., 50.];
 pub const EFFECT_TILE: [f64; 2] = [130., 62.];
+pub const EFFECT_HEIGHT: f64 = 32.;
+/// A raindrop, where the effect picture shows one light.
+pub const DROP: [f64; 2] = [24., 10.];
+/// The colour the firmware gives a fresh hit.
+pub const HIT: u32 = 0xf3374b;
+/// Tabs over the keyboard, and the fields beside them.
+pub const TABS: f64 = 34.;
+pub const PARENT: f64 = 96.;
+pub const HELD: f64 = 104.;
+/// A firmware file and its button.
+pub const TRAY: f64 = 260.;
 /// The label column in front of a field.
 pub const LABEL: f64 = 104.;
 /// A page read from top to bottom, such as an update.
@@ -151,6 +215,8 @@ pub const NARROW_HEADER: f64 = 700.;
 /// A key's width on the hardware layout, and the least that holds a name.
 pub const LAYOUT_PITCH: f64 = 56.;
 pub const LETTERED: f64 = 26.;
+/// The matrix's row names, and its rows.
+pub const MATRIX: [f64; 2] = [58., 25.];
 /// Two cards stand side by side from this width.
 pub const TWO_COLUMNS: f64 = 860.;
 pub const THREE_COLUMNS: f64 = 1080.;
@@ -470,7 +536,7 @@ pub fn state_ground(ground: Option<u32>, interaction: State<InteractionState>) -
 }
 fn ring(m: Modifier, interaction: State<InteractionState>, radius: f64) -> Modifier {
     if interaction.with(|s| s.is_focused() && !s.is_hovered() && !s.is_pressed()) {
-        m.border_with_shape(Dp(2.), color(ACCENT), rounded(radius))
+        m.border_with_shape(Dp(EDGE), color(ACCENT), rounded(radius))
     } else {
         m
     }
@@ -816,7 +882,7 @@ pub fn tile(
         .alpha(if enabled { 1. } else { OFF })
         .background_with_shape(state_ground(Some(ground), interaction), shape);
     let m = if current {
-        m.border_with_shape(Dp(2.), color(ACCENT), shape)
+        m.border_with_shape(Dp(EDGE), color(ACCENT), shape)
     } else {
         m
     };
@@ -914,7 +980,7 @@ pub fn tab(
     chosen: bool,
     click: impl Fn() + Send + Sync + 'static,
 ) {
-    const HEIGHT: f64 = 34.;
+    const HEIGHT: f64 = TABS;
     let label = label.into();
     let interaction = remember(InteractionState::new);
     boxed()
@@ -1531,7 +1597,7 @@ pub fn opener(
         .height(Dp(FIELD))
         .background_with_shape(color(WELL), rounded(RADIUS));
     let m = if open {
-        m.border_with_shape(Dp(2.), color(ACCENT), rounded(RADIUS))
+        m.border_with_shape(Dp(EDGE), color(ACCENT), rounded(RADIUS))
     } else if hot {
         m.border_with_shape(Dp(HAIR), color(OUTLINE), rounded(RADIUS))
     } else {
@@ -1824,4 +1890,43 @@ pub fn scheme() -> MaterialColorScheme {
     scheme.tertiary = color(TEAL);
     scheme.error = color(ERROR);
     scheme
+}
+
+#[test]
+fn screens_name_their_colours_and_sizes() {
+    fn scan(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scan(&path, found);
+                continue;
+            }
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if ["controls.rs", "performance.rs", "position.rs"].contains(&name)
+                || name.ends_with("tests.rs")
+            {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let screen = source.split("#[cfg(test)]").next().unwrap();
+            for (i, text) in screen.lines().enumerate() {
+                let size = text.split("Dp(").skip(1).any(|rest| {
+                    let value = rest.split(')').next().unwrap();
+                    value.parse::<f64>().is_ok_and(|n| n != 0.)
+                });
+                let colour = ["color(0x", "u32 = 0x"].iter().any(|start| {
+                    text.split(start)
+                        .skip(1)
+                        .any(|rest| rest.bytes().take_while(u8::is_ascii_hexdigit).count() == 6)
+                });
+                if size || colour {
+                    found.push(format!("{name}:{}: {}", i + 1, text.trim()));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    scan(std::path::Path::new(root), &mut found);
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }

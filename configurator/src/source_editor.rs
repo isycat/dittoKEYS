@@ -1120,7 +1120,7 @@ mod rendering {
                 scheme.primary = color(ACCENT);
                 scheme.on_primary = color(DARK);
                 scheme.primary_container = color(ACCENT_BG);
-                scheme.secondary_container = color(0x37364b);
+                scheme.secondary_container = color(ACCENT_BG);
                 MaterialTheme::from_color_scheme(scheme)
             })
             .child(move || {

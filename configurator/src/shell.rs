@@ -4,19 +4,6 @@ use super::*;
 use compost_components::modifier::ModifierExt as _;
 use compost_foundation::modifier::InteractionState;
 
-/// From this width the pages stand in a rail beside the editor.
-pub const WIDE: f64 = 900.;
-pub const RAIL: f64 = 88.;
-/// The top section's own height, and what it keeps clear under it.
-const TOP: f64 = 42.;
-const UNDER: f64 = 10.;
-const PLACE: f64 = 56.;
-const MARK: [f64; 2] = [52., 28.];
-const TOOLS: f64 = 36.;
-const ICON_RAIL: f64 = 20.;
-/// Names take this much, so the state beside them never shifts.
-const NAME: f64 = 214.;
-
 fn locks(ui: Ui, enabled: bool) {
     row().item_spacing(Dp(GAP_XS)).children(move || {
         let e = ui.get();
@@ -85,7 +72,7 @@ fn device(ui: Ui, enabled: bool) {
         );
         let name = name.clone();
         column()
-            .modifier(Modifier::new().width(Dp(NAME)))
+            .modifier(Modifier::new().width(Dp(frame::NAME)))
             .children(move || {
                 line(name.clone(), STRONG, INK);
                 line(detail, CAPTION, MUTED);
@@ -136,15 +123,13 @@ fn read_choice(ui: Ui) {
 
 /// One notice at a time, centred, just under the title bar.
 pub(super) fn notice(ui: Ui, width: f64) {
-    const LEAST: f64 = 48.;
-    const MOST: f64 = 660.;
     let e = ui.get();
     if e.files.loader_running() || e.status.is_empty() || e.request_read && !e.busy {
         return;
     }
     let busy = e.busy;
     let message = e.status.clone();
-    let room = (width - 2. * CARD_PAD).min(MOST);
+    let room = (width - 2. * CARD_PAD).min(frame::NOTICE[0]);
     boxed()
         .modifier(wide().padding_symmetric(Dp(0.), Dp(GAP)))
         .alignment(Alignment::TopCenter)
@@ -154,7 +139,7 @@ pub(super) fn notice(ui: Ui, width: f64) {
             let words = room - 2. * CARD_PAD - ICON - 2. * GAP - FIELD;
             row()
                 .modifier(
-                    floating(Modifier::new().default_min_size(Dp(0.), Dp(LEAST)))
+                    floating(Modifier::new().default_min_size(Dp(0.), Dp(frame::NOTICE[1])))
                         .block_touch_propagation()
                         .padding_symmetric(Dp(CARD_PAD), Dp(GAP)),
                 )
@@ -240,7 +225,7 @@ pub(super) fn header(ui: Ui, width: f64, wide: bool) {
     let ready = ui.with(|s| !s.busy && !s.request_read) && !running;
     let margin = if wide { GAP_XS / 2. } else { CARD_PAD };
     // Room for the names, the state and the locks on one line.
-    let one_line = width >= 760.;
+    let one_line = width >= frame::ONE_LINE;
     if choosing {
         band(margin, one_line, move || read_choice(ui));
         return;
@@ -316,12 +301,12 @@ fn history(ui: Ui) {
 fn band(margin: f64, single: bool, content: impl Fn() + Send + Sync + 'static) {
     if single {
         row()
-            .modifier(inset(margin).height(Dp(TOP)))
+            .modifier(inset(margin).height(Dp(frame::HEADER)))
             .item_spacing(Dp(GAP_L))
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(content);
         if margin < CARD_PAD {
-            gap(HAIR, UNDER);
+            gap(HAIR, frame::UNDER_HEADER);
         }
     } else {
         flow_row()
@@ -344,8 +329,10 @@ fn tools(ui: Ui, enabled: bool) {
     let ground = if active { ACCENT } else { ACCENT_BG };
     boxed()
         .modifier(press(
-            size(TOOLS, TOOLS)
-                .background_with_shape(state_ground(Some(ground), interaction), rounded(9.)),
+            size(frame::TOOL, frame::TOOL).background_with_shape(
+                state_ground(Some(ground), interaction),
+                rounded(frame::TOOL_RADIUS),
+            ),
             "Firmware tools",
             enabled,
             interaction,
@@ -356,7 +343,7 @@ fn tools(ui: Ui, enabled: bool) {
             symbol(
                 outlined::MEMORY_SVG,
                 if active { DARK } else { ON_ACCENT_BG },
-                ICON_RAIL,
+                frame::ICON,
             )
         });
 }
@@ -377,7 +364,11 @@ pub(super) fn nav(ui: Ui, wide: bool) {
         #[cfg(not(target_family = "wasm"))]
         (Page::Ide, "Firmware IDE", outlined::CODE_SVG),
     ];
-    let place_width = if wide { RAIL } else { 84. };
+    let place_width = if wide {
+        frame::RAIL
+    } else {
+        frame::PLACE_WIDTH
+    };
     let items = move || {
         if wide {
             tools(ui, enabled);
@@ -391,7 +382,7 @@ pub(super) fn nav(ui: Ui, wide: bool) {
             let interaction = remember(InteractionState::new);
             boxed()
                 .modifier(press(
-                    size(place_width, PLACE),
+                    size(place_width, frame::PLACE),
                     name,
                     enabled,
                     interaction,
@@ -405,7 +396,7 @@ pub(super) fn nav(ui: Ui, wide: bool) {
                         .children(move || {
                             boxed()
                                 .modifier(motion::indicator(
-                                    size(MARK[0], MARK[1]),
+                                    size(frame::MARK[0], frame::MARK[1]),
                                     selected,
                                     interaction,
                                     RADIUS,
@@ -415,7 +406,7 @@ pub(super) fn nav(ui: Ui, wide: bool) {
                                     symbol(
                                         asset,
                                         if selected { ON_ACCENT_BG } else { MUTED },
-                                        ICON_RAIL,
+                                        frame::ICON,
                                     )
                                 });
                             if selected {
@@ -432,10 +423,10 @@ pub(super) fn nav(ui: Ui, wide: bool) {
         column()
             .modifier(
                 Modifier::new()
-                    .width(Dp(RAIL))
+                    .width(Dp(frame::RAIL))
                     .fill_max_height()
                     .vertical_scroll(scroll)
-                    .padding_symmetric(Dp(0.), Dp(3.)),
+                    .padding_symmetric(Dp(0.), Dp(frame::PLACE_GAP)),
             )
             .item_spacing(Dp(GAP_XS))
             .cross_axis_alignment(CrossAxisAlignment::Center)

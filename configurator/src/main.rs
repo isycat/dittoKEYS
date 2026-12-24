@@ -27,7 +27,7 @@ mod via_layout;
 
 use compost_components::{
     ComponentsPackage,
-    alignment::{Alignment, CrossAxisAlignment},
+    alignment::{Alignment, CrossAxisAlignment, MainAxisAlignment},
     boxed::{box_with_constraints, boxed},
     column::column,
     flow_row::flow_row,
@@ -158,10 +158,10 @@ fn body(ui: Ui, width: f64) {
 fn workspace(ui: Ui, width: f64) {
     #[cfg(all(target_family = "wasm", feature = "loader-test"))]
     loader_guard::set(ui.with(|s| s.files.loader_running()));
-    let wide = width >= shell::WIDE;
+    let wide = width >= controls::frame::WIDE;
     // The rail begins at the window frame. Only the editor column
     // reserves vertical space for the device and transfer controls.
-    let editor_width = width - if wide { shell::RAIL } else { 0. };
+    let editor_width = width - if wide { controls::frame::RAIL } else { 0. };
     let (left, right) = if wide {
         (0., GAP_L)
     } else {
@@ -241,8 +241,8 @@ fn app() {
 }
 fn entry() -> EntryPoint {
     let mut config = CompostConfig::default();
-    config.window.initial_inner_size = Some([Dp(1280.), Dp(900.)]);
-    config.window.minimum_outer_size = Some([Dp(660.), Dp(550.)]);
+    config.window.initial_inner_size = Some(controls::frame::START.map(Dp));
+    config.window.minimum_outer_size = Some(controls::frame::LEAST.map(Dp));
     config.web = config.web.with_canvas_id("configurator");
     host::configure(&mut config);
     EntryPoint::new(app)

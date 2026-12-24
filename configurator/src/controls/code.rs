@@ -7,18 +7,7 @@ use compost_components::{
     md3::text_field::{TextFieldLineLimit, text_field},
 };
 
-const GROUND: u32 = 0x131212;
-const PLAIN: u32 = 0xcccccc;
-const KEYWORD: u32 = 0x9a74b1;
-const DECLARATION: u32 = 0xdddddd;
-const FUNCTION: u32 = 0xc0a5dc;
-const FIELD_NAME: u32 = 0xdfd1fa;
-const LOCAL: u32 = 0xc8b9ea;
-const PARAMETER: u32 = 0xe5e5e5;
-const ANNOTATION: u32 = 0xa9a0e2;
-const STRING: u32 = 0x9b8dc6;
-const NUMBER: u32 = 0xaf9bd2;
-const COMMENT: u32 = 0x8a87be;
+use super::syntax::*;
 
 const TEXT: Type = Type(13., 22., 400);
 /// Source Code Pro advances six tenths of its size.
