@@ -76,16 +76,28 @@ pub fn channel(
                 .modifier(strip)
                 .alignment(Alignment::Center)
                 .children(move || {
-                    spacer().modifier(
-                        wide()
-                            .height(Dp(STRIP))
-                            .clip_shape(rounded(STRIP / 2.))
-                            .background(Brush::linear_gradient(
-                                [0., 0.],
-                                [f32::INFINITY, 0.],
-                                [(0., ends[0]), (1., ends[1])],
-                            )),
-                    );
+                    // Two round ends in their own colours, and the blend between.
+                    boxed()
+                        .modifier(draw_behind(
+                            wide()
+                                .height(Dp(STRIP))
+                                .padding_symmetric(Dp(STRIP / 2.), Dp(0.)),
+                            move |scope: DrawScope| {
+                                let [w, h] = [scope.width, scope.height];
+                                for (x, end) in [0., w - 2. * h].into_iter().zip(ends) {
+                                    scope.draw_round_rect([x, 0.], [2. * h, h], h / 2., end);
+                                }
+                            },
+                        ))
+                        .children(move || {
+                            spacer().modifier(wide().height(Dp(STRIP)).background(
+                                Brush::linear_gradient(
+                                    [0., 0.],
+                                    [f32::INFINITY, 0.],
+                                    [(0., ends[0]), (1., ends[1])],
+                                ),
+                            ));
+                        });
                     spacer().modifier(draw_behind(
                         Modifier::new().match_parent_size(),
                         move |scope: DrawScope| {

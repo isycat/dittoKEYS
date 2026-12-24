@@ -69,7 +69,7 @@ async function read(data, y) {
     const rgb = (x, y) => Array.from(ctx.getImageData(
         Math.round(x * devicePixelRatio), Math.round(y * devicePixelRatio), 1, 1
     ).data.slice(0, 3));
-    return {nav:rgb(29,y), key:rgb(277,390), tab:rgb(134,110), solid:rgb(132,205)};
+    return {nav:rgb(29,y), key:rgb(270,340), tab:rgb(133,84)};
 }
 
 export async function measure({call, evaluate, signal, host, errors, gpu, baseline, wasm}) {
@@ -86,7 +86,7 @@ export async function measure({call, evaluate, signal, host, errors, gpu, baseli
         for (const type of ["mousePressed","mouseReleased"])
             await mouse(type, x, y, {button:"left", clickCount:1});
     }
-    const wheel = deltaY => mouse("mouseWheel", 188, 611, {deltaX:0, deltaY});
+    const wheel = deltaY => mouse("mouseWheel", 283, 830, {deltaX:0, deltaY});
     async function capture(y, title) {
         assert.deepEqual(errors, []);
         const {data} = await call("Page.captureScreenshot");
@@ -114,7 +114,7 @@ export async function measure({call, evaluate, signal, host, errors, gpu, baseli
         for (let i = 0; i < 50 && !ready; i++) {
             await wait(100);
             if (await evaluate("!!window.measurements?.submits.length && !document.querySelector('output')"))
-                ready = (await capture(88)).tab[0] > 170;
+                ready = (await capture(61)).tab[0] > 170;
         }
         assert.ok(ready, "Missing Base page");
         const adapter = await evaluate("measurements.adapter");
@@ -127,7 +127,7 @@ export async function measure({call, evaluate, signal, host, errors, gpu, baseli
         const samples = results[preference] = {adapter, switches:[], scroll:[]};
         // Warm each route first, then verify every selected navigation indicator.
         for (let round = 0; round < 4; round++) {
-            for (const [label,y] of [["Behaviours",152], ["Typing",216], ["Game mode",344], ["Keymap",88]]) {
+            for (const [label,y] of [["Behaviours",121], ["Typing",181], ["Game mode",301], ["Keymap",61]]) {
                 await click(48,y);
                 await wait(370);
                 const {nav} = await capture(y);
@@ -136,37 +136,39 @@ export async function measure({call, evaluate, signal, host, errors, gpu, baseli
             }
         }
         report("Release to next WebGPU submit", samples.switches);
-        await click(48,280); // Lighting
-        await wait(550);
-        await click(188,783); // Horizontal rainbow
-        await mouse("mouseMoved",188,611);
-        await wait(350);
+        // The Keymap page is the last one open, and the one that scrolls.
+        await mouse("mouseMoved",283,830);
         for (let n = 0; n < 10; n++) {
-            await wheel(50 * scale);
+            await wheel(10 * scale);
             await wait(80);
         }
         await wait(480);
         samples.scroll.push(...await timing("Scroll",10));
-        const scrolled = await capture(280,"scroll");
-        assert.ok(scrolled.solid[0] > 170 && scrolled.solid[1] < 60, "Solid tile missing after scroll");
-        await click(190,502); // Effect colour
+        const scrolled = await capture(61,"scroll");
+        assert.ok(scrolled.tab[0] < 100, "Keymap did not scroll");
+        await wheel(-150 * scale);
         await wait(400);
-        await click(430,707); // LED brightness
+        await click(44,241); // Lighting
+        await wait(550);
+        await click(653,610); // Horizontal rainbow
         await wait(350);
-        await mouse("mouseMoved",188,611);
-        await wheel(-650 * scale);
+        await click(350,742); // Effect colour
+        await wait(400);
+        await click(276,882); // LED brightness
+        await wait(350);
+        await mouse("mouseMoved",283,830);
         await wait(650);
         report("Wheel to next WebGPU submit", samples.scroll);
         for (const moving of [!reduced, reduced]) {
             const name = moving ? "live" : "paused";
-            const before = await capture(280,name);
+            const before = await capture(241,name);
             const start = await evaluate("performance.now()");
             await wait(2200);
             const {submits, frames} = await evaluate(`({
                 submits:measurements.submits.filter(t => t >= ${start}),
                 frames:measurements.frames.filter(t => t >= ${start}),
             })`);
-            const after = await capture(280);
+            const after = await capture(241);
             console.log(name, "A pixel", before.key, "→", after.key, "submits", submits.length);
             assert.ok(Math.max(...before.key) > 60, "A key is dark");
             assert.equal(before.key.join() !== after.key.join(), moving, name + " A key motion");
@@ -201,7 +203,7 @@ export async function measure({call, evaluate, signal, host, errors, gpu, baseli
                 report("Submit through completion callback", work.filter(t => t.done).map(t => t.done - t.end));
             }
             if (moving || reduced) {
-                await click(583,110); // Play or pause
+                await click(1180,69); // Play or pause
                 await wait(550);
             }
         }

@@ -125,7 +125,7 @@ try {
                     if (red(x + i / scale, y + j / scale) > 125) count++;
             return count;
         };
-        const keys = narrow ? [[104,425], [158,394], [344,394]] : [[253,365], [353,308], [695,308]];
+        const keys = narrow ? [[86,302], [142,270], [332,270]] : [[232,311], [332,251], [692,251]];
         // The extra ink at each arrowhead moves its centre of mass toward
         // the tip. Four identical missing glyphs cannot pass this check.
         const tilt = (x, y, vertical) => {
@@ -138,15 +138,15 @@ try {
         };
         return {
             width, height,
-            base:narrow ? red(42,274) : red(134,110),
-            alt:narrow ? red(112,274) : red(204,110),
+            base:narrow ? red(181,168) : red(133,84),
+            alt:narrow ? red(237,168) : red(189,84),
             arrows:narrow
-                ? [tilt(529,487,false), tilt(591,487,false), tilt(560,456,true), tilt(560,487,true)]
-                : [tilt(1036,479,false), tilt(1150,479,false), tilt(1093,422,true), tilt(1093,479,true)],
-            nav:narrow && [110,198,286,374,462,550].every(x =>
-                ink(x - 11,178,22,20) > 4 && ink(x - 34,208,68,13) > 8),
-            typing:narrow && red(266,188) > 40 && red(90,188) < 40,
-            selectedA:narrow && ink(99,432,6,12) > 5,
+                ? [tilt(532,365,false), tilt(594,365,false), tilt(564,333,true), tilt(564,365,true)]
+                : [tilt(1055,432,false), tilt(1175,432,false), tilt(1113,372,true), tilt(1113,432,true)],
+            nav:narrow && [120,204,288,372,456,540].every(x =>
+                ink(x - 11,82,22,20) > 4 && ink(x - 34,111,68,13) > 8),
+            typing:narrow && red(266,92) > 40 && red(98,92) < 40,
+            selectedA:narrow && ink(81,305,6,12) > 5,
             // On AltGr, A/E/O become å/ä/ö. Compare the bright glyph masks,
             // excluding the Shift sublabels and bottom accent bars.
             letters:keys.map(([x,y]) => {
@@ -189,13 +189,13 @@ try {
         }
         const {arrows:[left,right,up,down]} = await capture("", p => p.base > 165 && p.alt < 80);
         assert.ok(left < 0 && right > 0 && up < 0 && down > 0, "Invalid arrow legends");
-        if (narrow) await click(118,439); // A key
-        await click(narrow ? 140 : 230, narrow ? 274 : 110);
+        if (narrow) await click(106,316); // A key
+        await click(narrow ? 230 : 182, narrow ? 153 : 69);
         const {letters, selectedA} = await capture("altgr-", p => p.base < 80 && p.alt > 165);
         assert.ok(letters.every(Boolean) && new Set(letters).size === 3, "Missing AltGr legends");
         if (narrow) {
             assert.ok(selectedA, "A selection missing after switching layers");
-            await click(286,188);
+            await click(288,92);
             await capture("typing-", p => p.typing);
         }
     }

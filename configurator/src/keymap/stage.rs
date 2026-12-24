@@ -147,7 +147,13 @@ struct LedPaint {
 }
 impl DrawModifierNode for LedPaint {
     fn draw(&self, ctx: &mut DrawModifierContext<'_, '_>, content: &mut dyn DrawModifierContent) {
-        lit(self.pixel.sample(self.frame.get()), self.light).draw(ctx, content);
+        let rgb = self.pixel.sample(self.frame.get());
+        // A light round the case that is off isn't there to see.
+        if rgb == BLACK && matches!(self.light, Spot::Case) {
+            content.draw(ctx.render_input);
+        } else {
+            lit(rgb, self.light).draw(ctx, content);
+        }
     }
 }
 pub(super) fn shorten(label: &str, w: f64, sz: f64) -> String {
