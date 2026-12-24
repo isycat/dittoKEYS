@@ -1846,9 +1846,13 @@ pub fn property(label: &'static str, value: impl Into<String>) {
 }
 pub fn progress(label: &'static str, m: Modifier, fraction: Option<f32>) {
     let bar = compost_components::md3::progress::linear_progress_indicator()
-        .modifier(m.height(Dp(GAP)))
+        .modifier(
+            m.height(Dp(GAP))
+                .background_with_shape(color(WELL), rounded(GAP_XS)),
+        )
         .color(color(ACCENT))
-        .track_color(color(ACCENT_BG))
+        .track_color(color(WELL))
+        .draw_stop_indicator(false)
         .accessibility_label(label);
     if let Some(fraction) = fraction {
         bar.progress(fraction);

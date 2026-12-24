@@ -481,7 +481,8 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
                                 },
                             );
                         }
-                        if verified && !detected {
+                        // With several keyboards each has its own button below.
+                        if detected && !single || verified && !detected {
                             return;
                         }
                         let name = port.clone();
