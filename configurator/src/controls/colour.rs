@@ -78,17 +78,15 @@ pub fn channel(
                 .children(move || {
                     // Two round ends in their own colours, and the blend between.
                     boxed()
-                        .modifier(draw_behind(
-                            wide()
-                                .height(Dp(STRIP))
-                                .padding_symmetric(Dp(STRIP / 2.), Dp(0.)),
-                            move |scope: DrawScope| {
+                        .modifier(
+                            draw_behind(wide().height(Dp(STRIP)), move |scope: DrawScope| {
                                 let [w, h] = [scope.width, scope.height];
                                 for (x, end) in [0., w - 2. * h].into_iter().zip(ends) {
                                     scope.draw_round_rect([x, 0.], [2. * h, h], h / 2., end);
                                 }
-                            },
-                        ))
+                            })
+                            .padding_symmetric(Dp(STRIP / 2.), Dp(0.)),
+                        )
                         .children(move || {
                             spacer().modifier(wide().height(Dp(STRIP)).background(
                                 Brush::linear_gradient(
