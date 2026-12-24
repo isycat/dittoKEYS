@@ -525,6 +525,45 @@ fn preview_snapshot() {
                     .is_none()
             );
         }
+        if page == "altgr" {
+            use compost_ui::{
+                KeyboardEvent,
+                winit::{
+                    event::ElementState,
+                    keyboard::{Key, NamedKey},
+                },
+            };
+            // Letters go to a row of an open menu, and Enter takes it. Two
+            // rows start with "layer", so the digit decides.
+            for (from, typed, to) in [
+                (
+                    "Fall through to · Base",
+                    "layer 3",
+                    "Fall through to · Layer 3",
+                ),
+                ("Fall through to · Layer 3", "b", "Fall through to · Base"),
+            ] {
+                let p = center!(from);
+                renderer.pointer_move(MOUSE_POINTER_ID, p);
+                renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+                renderer.step_frame();
+                renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+                renderer.render_frames(3);
+                for c in typed.chars() {
+                    let mut key = KeyboardEvent::named(NamedKey::F20, ElementState::Pressed);
+                    key.logical_key = if c == ' ' {
+                        Key::Named(NamedKey::Space)
+                    } else {
+                        Key::Character(c.to_string().into())
+                    };
+                    renderer.inject_key_event(key);
+                }
+                renderer.render_frames(3);
+                renderer.press_key(NamedKey::Enter);
+                renderer.render_frames(3);
+                renderer.inspect_components().labeled(to);
+            }
+        }
         if matches!(page, "altgr" | "behaviour" | "typing" | "layout") {
             let cases: &[(&str, usize, u32, &str)] = if page == "altgr" {
                 &[

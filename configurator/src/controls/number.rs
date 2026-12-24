@@ -9,7 +9,7 @@ use compost_ui::modifier::CursorModifierExt as _;
 use compost_ui::{
     CursorEventContent as Event, FocusRequester, KeyboardInput, KeyboardInputModifierNode,
     PointerInput, PointerInputModifierNode, PressKeyEventType,
-    modifier::{FocusModifierExt as _, ModifierCapabilityExt as _},
+    modifier::FocusModifierExt as _,
     winit::{
         event::ElementState,
         keyboard::{Key, NamedKey},
@@ -346,7 +346,7 @@ fn build(
         });
         row()
             .modifier(ground.padding_symmetric(Dp(GAP), Dp(0.)))
-            .item_spacing(Dp(if tight(unit) { 0. } else { 2. }))
+            .item_spacing(Dp(unit_gap(unit.trim())))
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(move || {
                 line(value.to_string(), BODY, INK);
@@ -354,12 +354,9 @@ fn build(
             });
     });
 }
-fn tight(unit: &str) -> bool {
-    matches!(unit.trim(), "%" | "°" | "×")
-}
 fn unit_of(unit: &'static str) {
     if !unit.trim().is_empty() {
-        line(unit.trim(), Type(BODY.0 * 0.9, BODY.1, 400), MUTED);
+        line(unit.trim(), UNIT, MUTED);
     }
 }
 fn typed(
@@ -480,13 +477,13 @@ fn typed(
                 .text_color(color(INK))
                 .shape(rounded(RADIUS))
                 .accessibility_label(name.clone())
-                .suffix(move || unit_of(unit))
                 .on_change(move |s: String| {
                     draft.set(s.clone());
                     wrong.set(false);
                     s
                 })
                 .on_submit(move || commit());
+            unit_behind(draft.get(), unit);
         });
 }
 

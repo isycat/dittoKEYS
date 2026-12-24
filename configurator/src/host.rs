@@ -24,7 +24,7 @@ mod desktop {
     use super::*;
     use compost_components::{
         canvas::{CanvasPaint, DrawScope, canvas},
-        md3::menus::{MenuController, MenuPlacement},
+        md3::menus::MenuPlacement,
     };
     use compost_ui::{PluginContext, winit::window::Icon};
     const FRAME: u32 = RAISED;
@@ -176,17 +176,17 @@ mod desktop {
             });
     }
     fn main_menu(ui: Ui) {
-        let controller = remember(MenuController::new);
+        let list = Menu::new();
         menu(
-            controller,
+            list,
             MenuPlacement::BelowStart,
             move || {
                 control(
                     Glyph::Menu,
                     "Main menu",
                     !ui.with(|s| s.files.loader_running()),
-                    controller.with(MenuController::is_open),
-                    move || controller.with_mut(MenuController::toggle),
+                    list.is_open(),
+                    move || list.toggle(),
                 );
             },
             move || {
@@ -203,7 +203,7 @@ mod desktop {
                     (Page::Ide, "Firmware IDE"),
                     (Page::Update, "Firmware tools"),
                 ] {
-                    menu_row(controller, label, active == page, move || {
+                    menu_row(list, label, active == page, move || {
                         ui.with_mut(|s| s.navigate(page))
                     });
                 }
@@ -220,7 +220,7 @@ mod desktop {
         })
     }
     fn history(ui: Ui, undo: bool) {
-        let controller = remember(MenuController::new);
+        let list = Menu::new();
         let count = ui.with(|s| {
             if s.busy || s.page == Page::Layout {
                 0
@@ -237,26 +237,23 @@ mod desktop {
             move || restore(ui, undo, 1),
         );
         menu(
-            controller,
+            list,
             MenuPlacement::BelowEnd,
             move || {
                 control(
                     Glyph::Down,
                     if undo { "Undo history" } else { "Redo history" },
                     count > 0,
-                    controller.with(MenuController::is_open),
-                    move || controller.with_mut(MenuController::toggle),
+                    list.is_open(),
+                    move || list.toggle(),
                 );
             },
             move || {
                 for n in 1..=count {
                     let edits = if n == 1 { "edit" } else { "edits" };
-                    menu_row(
-                        controller,
-                        format!("{label} {n} {edits}"),
-                        false,
-                        move || restore(ui, undo, n),
-                    );
+                    menu_row(list, format!("{label} {n} {edits}"), false, move || {
+                        restore(ui, undo, n)
+                    });
                 }
             },
         );

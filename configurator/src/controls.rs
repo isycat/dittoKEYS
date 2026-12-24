@@ -13,13 +13,16 @@ use compost_components::{
     shape_def::{RoundedCorner, Shape},
 };
 use compost_foundation::modifier::{ClickableArgs, InteractionState};
+use compost_ui::{FocusRequester, modifier::ModifierCapabilityExt as _};
 use std::sync::Arc;
 
 mod code;
 mod colour;
+mod letters;
 mod number;
 pub use code::code_editor;
 pub use colour::{channel, colour_value};
+use letters::{Letters, Row, Typing};
 pub use number::{number, work_out};
 
 // Grounds, from the window up.
@@ -305,6 +308,8 @@ pub struct Type(f64, f64, u16);
 pub const BODY: Type = Type(13., 18., 400);
 pub const LABEL_TEXT: Type = Type(13., 18., 500);
 pub const STRONG: Type = Type(13., 18., 600);
+/// A unit, at nine tenths of the number before it.
+const UNIT: Type = Type(13. * 0.9, 18., 400);
 pub const NOTE: Type = Type(12., 17., 400);
 pub const SMALL: Type = Type(12., 16., 500);
 pub const SMALL_STRONG: Type = Type(12., 16., 600);
@@ -1441,9 +1446,51 @@ pub fn written(
     wrong: bool,
     changed: impl Fn(String) + Send + Sync + 'static,
 ) {
-    let frame = checked(m, name, value, wrong, changed);
-    if !unit.is_empty() {
-        frame.suffix(move || line(unit, NOTE, MUTED));
+    let changed = Arc::new(changed);
+    boxed().modifier(m.height(Dp(FIELD))).children(move || {
+        let changed = changed.clone();
+        checked(wide(), name.clone(), value.clone(), wrong, move |s| {
+            changed(s)
+        });
+        unit_behind(value.clone(), unit);
+    });
+}
+/// Draws a unit right behind what a field holds, where the library's own slot
+/// would leave it alone at the field's end. A unit that is typed takes its
+/// place, and so does text that needs the room.
+fn unit_behind(text: String, unit: &'static str) {
+    use compost_components::canvas::{DrawScope, TextMeasurer, draw_behind};
+    let unit = unit.trim();
+    let typed = |c: char| c.is_alphabetic() || matches!(c, '%' | '°');
+    if unit.is_empty() || text.trim().is_empty() || text.trim_end().ends_with(typed) {
+        return;
+    }
+    spacer().modifier(draw_behind(
+        Modifier::new().match_parent_size(),
+        move |scope: DrawScope| {
+            let measurer = TextMeasurer::default();
+            let value = measurer.measure(&text, Dp(BODY.0), BODY.2);
+            let after = measurer.measure(unit, Dp(UNIT.0), UNIT.2);
+            let px = |v: f64| Dp(v).to_pixels_f32();
+            let x = px(GAP) + value.metrics().size[0] as f32 + px(unit_gap(unit));
+            if x + after.metrics().size[0] as f32 <= scope.width - px(GAP) {
+                let baseline = (scope.height - value.metrics().size[1] as f32) / 2.
+                    + value.metrics().first_baseline;
+                scope.draw_text(
+                    &after,
+                    [x, baseline - after.metrics().first_baseline],
+                    color(MUTED),
+                );
+            }
+        },
+    ));
+}
+/// The room between a number and its unit.
+fn unit_gap(unit: &str) -> f64 {
+    if matches!(unit, "%" | "°" | "×") {
+        0.
+    } else {
+        EDGE
     }
 }
 /// The same, saying what fits while it is empty.
@@ -1628,16 +1675,36 @@ pub fn chevron(open: bool) {
         ICON_S,
     );
 }
+/// Whether a menu is open, and what it holds.
+#[derive(Clone, Copy)]
+pub struct Menu {
+    controller: State<MenuController>,
+    letters: State<Letters>,
+}
+impl Menu {
+    pub fn new() -> Self {
+        Self {
+            controller: remember(MenuController::new),
+            letters: remember(Letters::default),
+        }
+    }
+    pub fn is_open(self) -> bool {
+        self.controller.with(MenuController::is_open)
+    }
+    pub fn toggle(self) {
+        self.controller.with_mut(MenuController::toggle)
+    }
+}
 /// The one look of every menu.
 pub fn menu(
-    controller: State<MenuController>,
+    menu: Menu,
     placement: MenuPlacement,
     anchor: impl Fn() + Send + Sync + 'static,
     rows: impl Fn() + Send + Sync + 'static,
 ) {
     let rows = Arc::new(rows);
     menu_anchor()
-        .controller(controller)
+        .controller(menu.controller)
         .placement(placement)
         .offset([Dp(0.), Dp(GAP_XS)])
         .container_color(faint(POPUP, GLASS))
@@ -1646,19 +1713,29 @@ pub fn menu(
         .max_height(compost_ui::Px::from(Dp(12. * BUTTON + 2. * GAP)))
         .anchor_content(anchor)
         .menu_content(move |_| {
+            // It opens at the chosen row, or at the first.
+            compost_ui::launch_once(async move {
+                compost_ui::with_frame_time(|_| ()).await;
+                if let Some(row) = menu.letters.with(Letters::start) {
+                    row.request_focus();
+                }
+            });
             let rows = rows.clone();
             row().children(move || {
                 gap(GAP_XS, HAIR);
                 let rows = rows.clone();
-                column().children(move || rows());
+                column()
+                    .modifier(Modifier::new().push_keyboard_preview_input(Typing(menu.letters)))
+                    .children(move || rows());
                 gap(GAP_XS, HAIR);
             });
         });
 }
 /// The library's own row is never lower than 48 dp, and the design's is 32.
-/// Arrows, Tab and Escape still come from the menu around it.
+/// Arrows, Tab and Escape still come from the menu around it, and letters from
+/// [`Letters`].
 pub fn menu_row(
-    menu: State<MenuController>,
+    menu: Menu,
     label: impl Into<String>,
     selected: bool,
     click: impl Fn() + Send + Sync + 'static,
@@ -1667,16 +1744,34 @@ pub fn menu_row(
     const WIDTH: f64 = 272.;
     let label = label.into();
     let interaction = remember(InteractionState::new);
-    let m = size(WIDTH, BUTTON).background_with_shape(
-        state_ground(selected.then_some(ACCENT_BG), interaction),
-        rounded(GAP_L),
-    );
+    let focus = remember(FocusRequester::new).get();
+    let _row = remember(|| Row(menu.letters, focus));
+    let name = label.to_lowercase();
+    menu.letters.with_mut(|l| {
+        if let Some(row) = l.rows.iter_mut().find(|(row, _)| *row == focus) {
+            row.1 = name;
+        } else {
+            l.rows.push((focus, name));
+        }
+        if selected {
+            l.chosen = Some(focus);
+        }
+    });
+    let at = interaction.with(InteractionState::is_focused);
+    let ground = if selected {
+        Some(ACCENT_BG)
+    } else {
+        at.then_some(CHIP)
+    };
+    let m = size(WIDTH, BUTTON)
+        .background_with_shape(state_ground(ground, interaction), rounded(GAP_L));
     let m = m.clickable(ClickableArgs {
+        focus_requester: Some(focus),
         role: Some(compost_ui::accesskit::Role::MenuItem),
         label: Some(label.clone()),
         interaction_state: Some(interaction),
         on_click: (move || {
-            menu.with_mut(MenuController::close);
+            menu.controller.with_mut(MenuController::close);
             click();
         })
         .into(),
@@ -1703,18 +1798,18 @@ pub fn select(
     keep_open: bool,
     pick: impl Fn(usize) + Send + Sync + 'static,
 ) {
-    let controller = remember(MenuController::new);
+    let list = Menu::new();
     let pick = Arc::new(pick);
     menu(
-        controller,
+        list,
         MenuPlacement::BelowStart,
         move || {
             opener(
                 Modifier::new().width(Dp(width)),
                 value.clone(),
                 name.clone(),
-                controller.with(MenuController::is_open),
-                move || controller.with_mut(MenuController::toggle),
+                list.is_open(),
+                move || list.toggle(),
             )
         },
         move || {
@@ -1723,10 +1818,10 @@ pub fn select(
                     continue;
                 }
                 let pick = pick.clone();
-                menu_row(controller, label.clone(), *chosen, move || {
+                menu_row(list, label.clone(), *chosen, move || {
                     pick(i);
                     if keep_open {
-                        controller.with_mut(MenuController::open);
+                        list.controller.with_mut(MenuController::open);
                     }
                 });
             }
