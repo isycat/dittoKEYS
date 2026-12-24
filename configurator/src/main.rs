@@ -14,9 +14,9 @@ mod keymap;
 #[cfg(all(target_family = "wasm", feature = "loader-test"))]
 mod loader_guard;
 mod macro_editor;
-mod motion;
 #[cfg(all(windows, debug_assertions, not(test)))]
 mod monitor;
+mod motion;
 mod panels;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod performance;
@@ -138,30 +138,36 @@ fn body(ui: Ui, width: f64) {
     let page = ui.with(|s| s.page);
     column()
         .modifier(Modifier::new().width(Dp(width)))
-        .item_spacing(Dp(16.))
+        .item_spacing(Dp(CARD_GAP))
         .children(move || {
             if matches!(
                 page,
                 Page::Keymap | Page::Lighting | Page::Game | Page::Behaviour | Page::Typing
             ) {
                 keymap::stage(ui, width);
+            } else if page == Page::Layout {
+                files::layout::header(ui, width);
             }
             compost_ui::key(page as usize, || match page {
                 Page::Keymap => keymap::panel(ui, width),
                 _ => panels::show(ui, page, width),
             });
-            spacer().modifier(size(1., 16.));
+            gap(HAIR, CARD_GAP);
         });
 }
 fn workspace(ui: Ui, width: f64) {
-    let margin = (width * 0.015).max(16.);
     #[cfg(all(target_family = "wasm", feature = "loader-test"))]
     loader_guard::set(ui.with(|s| s.files.loader_running()));
-    let wide = width >= 900.;
+    let wide = width >= shell::WIDE;
     // The rail begins at the window frame. Only the editor column
     // reserves vertical space for the device and transfer controls.
-    let editor_width = width - if wide { 96. } else { 0. };
-    let space = editor_width - margin - if wide { 0. } else { margin };
+    let editor_width = width - if wide { shell::RAIL } else { 0. };
+    let (left, right) = if wide {
+        (0., GAP_L)
+    } else {
+        (CARD_PAD, CARD_PAD)
+    };
+    let space = editor_width - left - right;
     row()
         .modifier(Modifier::new().width(Dp(width)).fill_max_height())
         .children(move || {
@@ -169,34 +175,27 @@ fn workspace(ui: Ui, width: f64) {
                 nav(ui, true);
             }
             column()
-                .modifier(Modifier::new().weight(1.).fill_max_height())
+                .modifier(weight(1.).fill_max_height())
                 .children(move || {
                     header(ui, editor_width, wide);
                     row()
-                        .modifier(Modifier::new().weight(1.).fill_max_width())
+                        .modifier(weight(1.).fill_max_width())
                         .children(move || {
-                            if !wide {
-                                spacer().modifier(size(margin, 1.));
-                            }
+                            gap(left, HAIR);
                             let scroll = compost_ui::key(ui.with(|s| s.page as usize), || {
                                 remember(ScrollableController::new)
                             });
                             boxed()
-                                .modifier(
-                                    Modifier::new()
-                                        .weight(1.)
-                                        .fill_max_height()
-                                        .vertical_scroll(scroll),
-                                )
+                                .modifier(weight(1.).fill_max_height().vertical_scroll(scroll))
                                 .children(move || {
-                                    column().item_spacing(Dp(12.)).children(move || {
+                                    column().item_spacing(Dp(GAP_S)).children(move || {
                                         if !wide {
                                             nav(ui, false)
                                         }
                                         body(ui, space)
                                     });
                                 });
-                            spacer().modifier(size(margin, 1.));
+                            gap(right, HAIR);
                         });
                 });
         });
@@ -206,34 +205,12 @@ fn workspace(ui: Ui, width: f64) {
 fn app() {
     #[cfg(all(windows, debug_assertions, not(test)))]
     monitor::check();
-    // The browser renderer has only Roboto and no system fallback for
-    // arrows, Shift, Enter or transparent key legends. Register the bundled
-    // Inter face once per session, before the first text measurement.
-    #[cfg(target_family = "wasm")]
-    let _fallback = remember(|| {
-        compost_components::md3::text::write_font_system()
-            .db_mut()
-            .load_font_data(include_bytes!("../fonts/Inter-Regular.ttf").to_vec());
-    });
+    // Before the first text measurement, and once per session.
+    let _fonts = remember(load_fonts);
     let ui = remember(Editor::default);
     shortcuts::install(ui);
     material_theme()
-        .theme(|| {
-            let mut scheme = MaterialColorScheme::dark();
-            scheme.primary = color(ACCENT);
-            scheme.on_primary = color(DARK);
-            scheme.primary_container = color(ACCENT_BG);
-            scheme.on_primary_container = color(0xe4ddff);
-            scheme.secondary_container = color(0x37364b);
-            scheme.on_secondary_container = color(0xe4ddff);
-            scheme.outline = color(0x76748d);
-            scheme.outline_variant = color(0x363545);
-            scheme.on_surface_variant = color(MUTED);
-            scheme.surface = color(PANEL);
-            scheme.on_surface = color(INK);
-            scheme.tertiary = color(TEAL);
-            MaterialTheme::from_color_scheme(scheme)
-        })
+        .theme(|| MaterialTheme::from_color_scheme(scheme()))
         .child(move || {
             surface()
                 .style(fill(BG))
@@ -244,6 +221,7 @@ fn app() {
                         .modifier(Modifier::new().fill_max_size())
                         .cross_axis_alignment(CrossAxisAlignment::Center)
                         .children(move || {
+                            // Notices float over the page, so nothing moves.
                             host::bar(ui);
                             box_with_constraints(move |c: compost_ui::Constraint| {
                                 let width = c
@@ -251,8 +229,9 @@ fn app() {
                                     .max
                                     .map(|x| Dp::from(x).0)
                                     .unwrap_or(1100.)
-                                    .min(1560.);
+                                    .min(PAGE_MAX);
                                 workspace(ui, width);
+                                shell::notice(ui, width);
                             })
                             .modifier(Modifier::new().weight(1.).fill_max_width())
                             .alignment(Alignment::TopCenter);

@@ -1,17 +1,16 @@
 use super::*;
-use crate::editor::LayerMenu;
+use crate::editor::Lights;
+use board::{FROM_BOARD, PERSONAL};
 use compost_components::modifier::Brush;
 use compost_ui::{DrawModifierContent, DrawModifierContext, DrawModifierNode};
 use std::sync::Arc;
-const PERSONAL: u32 = 0x9d8ff0;
-const BOARD: u32 = 0x5fb3cc;
 pub(super) fn origin(e: &Editor, id: u16) -> Option<u32> {
     if let Some(key) = e.info().custom_key(id) {
-        return Some(if key.board { BOARD } else { PERSONAL });
+        return Some(if key.board { FROM_BOARD } else { PERSONAL });
     }
     match id {
         0x7e07 | 0x7e0a..=0x7e0e | 0x7e10..=0x7e1f | 0x7700..=0x7707 => Some(PERSONAL),
-        0x7820 => Some(BOARD),
+        0x7820 => Some(FROM_BOARD),
         _ => None,
     }
 }
@@ -80,22 +79,71 @@ fn gradient(stops: &[(f32, u32)]) -> Brush {
         stops.iter().map(|(pos, c)| (*pos, color(*c))),
     )
 }
+/// Where the face ends and the foot begins, as a share of the height.
+fn lift(h: f64, foot: f64) -> f32 {
+    (1. - foot / h) as f32
+}
+/// A light on a key. What it leaves dark shows the unlit key under it.
+fn glow(rgb: u32) -> u32 {
+    let floor = board::UNLIT[1];
+    let part = |colour: u32, shift: u32| (colour >> shift) & 255;
+    let lowest = part(floor, 0);
+    let peak = [16, 8, 0].map(|i| part(rgb, i)).into_iter().max().unwrap();
+    let dark = lowest.saturating_sub(peak);
+    [16, 8, 0]
+        .map(|i| (part(rgb, i) + part(floor, i) * dark / lowest) << i)
+        .into_iter()
+        .sum()
+}
+/// The same colour in the shade of the key's foot.
+fn shade(rgb: u32) -> u32 {
+    (rgb & 0xfefefe) >> 1
+}
+#[test]
+fn an_unlit_key_is_grey_and_a_lit_one_keeps_its_colour() {
+    assert_eq!(glow(BLACK), board::UNLIT[1]);
+    for rgb in [0xff0000, 0x0000ff, 0x8a5cff, WHITE] {
+        assert_eq!(glow(rgb), rgb);
+    }
+}
+#[derive(Clone, Copy)]
+enum Spot {
+    /// The whole key.
+    Face(f32),
+    /// Only the line at its foot, while the key waits for paint.
+    Foot(f32),
+    /// A light round the case.
+    Case,
+}
+fn lit(rgb: u32, light: Spot) -> Brush {
+    match light {
+        Spot::Face(lift) if rgb == BLACK => gradient(&[
+            (0., board::UNLIT[0]),
+            (lift, board::UNLIT[1]),
+            (lift, board::UNLIT_FOOT),
+        ]),
+        Spot::Face(lift) => {
+            let rgb = glow(rgb);
+            gradient(&[(0., rgb), (lift, rgb), (lift, shade(rgb))])
+        }
+        Spot::Foot(lift) => gradient(&[
+            (0., board::BLANK[0]),
+            (lift, board::BLANK[1]),
+            (lift, shade(glow(rgb))),
+        ]),
+        Spot::Case => gradient(&[(0., rgb), (1., rgb)]),
+    }
+}
 // Observing time here invalidates only this paint node. Keyboard geometry,
 // hit testing, legends and interaction state do not depend on frame time.
 struct LedPaint {
     frame: State<u32>,
     pixel: Preview,
-    face: Option<f32>,
+    light: Spot,
 }
 impl DrawModifierNode for LedPaint {
     fn draw(&self, ctx: &mut DrawModifierContext<'_, '_>, content: &mut dyn DrawModifierContent) {
-        let rgb = self.pixel.sample(self.frame.get());
-        let brush = if let Some(lift) = self.face {
-            gradient(&[(0., rgb), (lift, rgb), (lift, (rgb & 0xfefefe) >> 1)])
-        } else {
-            gradient(&[(0., rgb), (1., rgb)])
-        };
-        brush.draw(ctx, content);
+        lit(self.pixel.sample(self.frame.get()), self.light).draw(ctx, content);
     }
 }
 pub(super) fn shorten(label: &str, w: f64, sz: f64) -> String {
@@ -121,23 +169,20 @@ pub(super) fn shorten(label: &str, w: f64, sz: f64) -> String {
     }
     chars
 }
-pub(super) fn face(m: Modifier, h: f64, radius: f64, edge: u32, lit: Option<u32>) -> Modifier {
-    let lift = 1. - (3.55 / h).clamp(0.055, 0.085) as f32;
-    let top = (1. / h) as f32;
-    let grad = if let Some(rgb) = lit {
-        gradient(&[(0., rgb), (lift, rgb), (lift, (rgb & 0xfefefe) >> 1)])
-    } else {
-        gradient(&[
-            (0., 0x4d4b60),
-            (top, 0x4d4b60),
-            (top, 0x363545),
-            (lift, 0x292835),
-            (lift, edge),
-        ])
-    };
-    m.clip_shape(rounded(radius)).background(grad)
+pub(super) fn face(m: Modifier, h: f64, radius: f64, foot: f64, edge: u32) -> Modifier {
+    let lift = lift(h, foot);
+    let top = (HAIR / h) as f32;
+    m.clip_shape(rounded(radius)).background(gradient(&[
+        (0., board::KEY_EDGE),
+        (top, board::KEY_EDGE),
+        (top, board::KEY[0]),
+        (lift, board::KEY[1]),
+        (lift, edge),
+    ]))
 }
-struct Stroke(Ui, usize, State<Option<Arc<()>>>);
+/// One stroke of the brush: a single step to undo, and whether it erases.
+type Gesture = Option<(Arc<()>, bool)>;
+struct Stroke(Ui, usize, State<Gesture>);
 impl PointerInputModifierNode for Stroke {
     fn on_pointer_input(&self, input: PointerInput<'_>) {
         let Self(ui, key, gesture) = *self;
@@ -145,11 +190,10 @@ impl PointerInputModifierNode for Stroke {
             let Some(pos) = event.position() else {
                 continue;
             };
-            let erase = matches!(event.content, Event::Pressed(PressKeyEventType::Right));
             let hit = match event.content {
-                Event::Pressed(PressKeyEventType::Left | PressKeyEventType::Right) => {
-                    gesture.set(Some(Arc::new(())));
-                    ui.with(|s| s.set_drag((!erase).then_some((event.pointer_id, pos))));
+                Event::Pressed(button @ (PressKeyEventType::Left | PressKeyEventType::Right)) => {
+                    gesture.set(Some((Arc::new(()), button == PressKeyEventType::Right)));
+                    ui.with(|s| s.set_drag(Some((event.pointer_id, pos))));
                     Some(key)
                 }
                 Event::Moved(_)
@@ -172,7 +216,7 @@ impl PointerInputModifierNode for Stroke {
                 _ => continue,
             };
             if let Some(k) = hit
-                && let Some(id) = gesture.get()
+                && let Some((id, erase)) = gesture.get()
             {
                 ui.with_mut(|s| {
                     let brush = if erase { None } else { s.brush_colour() };
@@ -207,7 +251,7 @@ fn keycap(
     key: &keyboard_core::Key,
     pos: Placement,
     frame: State<u32>,
-    gesture: State<Option<Arc<()>>>,
+    gesture: State<Gesture>,
 ) {
     let Placement { x, y, w, h, scale } = pos;
     let k = key.index;
@@ -233,9 +277,9 @@ fn keycap(
         }
     }
     let mut edge = if inherited {
-        0x1b1a24
+        board::KEY_FOOT
     } else {
-        origin(e, id).unwrap_or(0x1b1a24)
+        origin(e, id).unwrap_or(board::KEY_FOOT)
     };
     let holder = l > 0 && c.map.keys[0][k].code == 0x5220 + l as u16;
     let dim = match e.page {
@@ -288,22 +332,27 @@ fn keycap(
     } else {
         None
     };
-    let moving = pixel.filter(|p| p.animated());
-    let lit = pixel.filter(|_| moving.is_none()).map(|p| p.sample(130));
-    let ink = if dim {
-        0x656474
-    } else if inherited && !holder {
-        0x706f7d
-    } else if pixel.is_some() {
-        0xffffff
+    let foot = (scale * board::FOOT).round().max(3.);
+    let waiting = e.painting() && !(c.paint[k].is_some() && c.light.show_paint);
+    let light = if waiting {
+        Spot::Foot(lift(h, (scale * board::PAINT_FOOT).round().max(3.)))
     } else {
-        INK
+        Spot::Face(lift(h, foot))
     };
-    let selected_outline = selected || holder || (e.page == Page::Lighting && e.key == k);
-    let radius = (scale * if selected_outline { 1.1 } else { 0.6 }).max(3.);
-    if selected_outline {
-        let border = (scale * 0.22).round().max(1.);
-        let outset = border + (scale * 0.12).round();
+    let moving = pixel.filter(|p| p.animated());
+    let still = pixel.filter(|_| moving.is_none()).map(|p| p.sample(130));
+    let (ink, shadow) = match still {
+        _ if waiting => (board::LEGEND, false),
+        Some(BLACK) => (MUTED, false),
+        Some(rgb) if bright(rgb) => (board::GROUND, false),
+        _ if pixel.is_some() => (WHITE, true),
+        _ => (INK, false),
+    };
+    let radius = (scale * board::RADIUS).round().max(4.);
+    let chosen = e.page == Page::Lighting && e.lights == Lights::Indicators && e.key == k;
+    if selected || holder || chosen {
+        let [space, border] = board::RING;
+        let outset = space + border;
         spacer().modifier(
             Modifier::new()
                 .offset(Dp(x - outset), Dp(y - outset))
@@ -312,14 +361,14 @@ fn keycap(
                     color(if e.drop_target == Some(k) {
                         TEAL
                     } else if holder && !selected {
-                        0xffffff
+                        WHITE
                     } else {
                         ACCENT
                     }),
                     rounded(radius + outset),
                 )
                 .padding_all(Dp(border))
-                .background_with_shape(color(0x14131b), rounded(radius + outset - border)),
+                .background_with_shape(color(board::GROUND), rounded(radius + space)),
         );
     }
     let mut m = Modifier::new().offset(Dp(x), Dp(y)).size(Dp(w), Dp(h));
@@ -329,37 +378,46 @@ fn keycap(
         if e.page == Page::Keymap && e.target == Target::Key {
             m = m.push_pointer_preview_input(Drag(ui, Source::Key(k)))
         }
-        if e.page == Page::Lighting && e.painting {
+        if e.painting() {
             m = m.push_pointer_preview_input(Stroke(ui, k, gesture))
         }
     }
-    let sz = (scale * 1.12).clamp(9., 16.);
-    let small = (scale * 0.72).clamp(7.5, 11.);
-    let pad = (scale * 0.5).round();
-    let text = shorten(
-        if w < 39. { compact(&text) } else { text }.as_str(),
-        w - pad * 1.8,
-        sz,
-    );
-    let sub = shorten(&sub, w - pad * 1.4, small);
-    let dot = (scale * 0.6).round().max(3.);
+    let [least, most] = board::LEGEND_SIZE;
+    let sz = (scale * most).clamp(least, most);
+    let small = (scale * board::SUB_SIZE).clamp(least, board::SUB_SIZE);
+    let [left, top] = board::INSET.map(|v| (v * scale).round());
+    let room = w - 2. * left;
+    let text = if w < board::TWO_LEGENDS {
+        compact(&text)
+    } else {
+        text
+    };
+    // A long name first gives up a little size, then its end.
+    let sz = if shorten(&text, room, sz) == text {
+        sz
+    } else {
+        (sz * 0.9).max(least)
+    };
+    let text = shorten(&text, room, sz);
+    let sub = shorten(&sub, room, small);
+    let dot = (scale * board::CHANGED).round().max(3.);
+    let m = if dim || inherited && !holder {
+        m.alpha(board::FADED)
+    } else {
+        m
+    };
     // Keep the hit box within the physical key. Material's clickable surface
     // reserves at least 48 dp, which would overlap adjacent keys at 600 dp.
-    let m = if dim {
-        m.clip_shape(rounded(radius)).background(gradient(&[
-            (0., 0x22212d),
-            (0.92, 0x1e1d28),
-            (0.92, 0x181721),
-        ]))
-    } else if let Some(pixel) = moving {
-        let lift = 1. - (3.55 / h).clamp(0.055, 0.085) as f32;
+    let m = if let Some(pixel) = moving {
         m.clip_shape(rounded(radius)).push_draw(LedPaint {
             frame,
             pixel,
-            face: Some(lift),
+            light,
         })
+    } else if let Some(rgb) = still {
+        m.clip_shape(rounded(radius)).background(lit(rgb, light))
     } else {
-        face(m, h, radius, edge, lit)
+        face(m, h, radius, foot, edge)
     };
     let m = m.clickable(compost_foundation::modifier::ClickableArgs {
         label: Some(format!("{}: {label}", key.id)),
@@ -369,7 +427,7 @@ fn keycap(
                     s.navigate(Page::Keymap);
                     s.layer = 1;
                 }
-                if !s.painting {
+                if !s.painting() {
                     s.select(k);
                     s.hit = s.hit.wrapping_add(1);
                 }
@@ -384,34 +442,28 @@ fn keycap(
         .modifier(m)
         .alignment(Alignment::TopStart)
         .children(move || {
-            weighted_at(
-                Modifier::new().offset(Dp(pad), Dp((0.1 * scale).round())),
+            let legend = drawn(sz, 500);
+            legend_at(
+                Modifier::new().offset(Dp(left), Dp(top)),
                 &text,
-                sz,
+                legend,
                 ink,
-                500,
-                pixel.is_some(),
+                shadow,
             );
-            if !sub.is_empty() && h >= 28. {
-                weighted_at(
-                    Modifier::new().offset(Dp(pad), Dp((h - small * 1.5 - 0.58 * scale).round())),
+            if !sub.is_empty() && h >= board::TWO_LEGENDS {
+                let small = drawn(small, 500);
+                legend_at(
+                    Modifier::new().offset(Dp(left), Dp(h - foot - small.height() - GAP_XS)),
                     &sub,
                     small,
-                    if dim {
-                        0x656474
-                    } else if pixel.is_some() {
-                        ink
-                    } else {
-                        0xbcbacb
-                    },
-                    500,
-                    pixel.is_some(),
+                    if pixel.is_some() { ink } else { board::SUB },
+                    shadow,
                 );
             }
             if changed {
                 spacer().modifier(
                     Modifier::new()
-                        .offset(Dp(w - dot - 0.4 * scale), Dp(0.4 * scale))
+                        .offset(Dp(w - dot - GAP_XS), Dp(GAP_XS))
                         .size(Dp(dot), Dp(dot))
                         .background_with_shape(color(WARN), rounded(dot / 2.)),
                 );
@@ -419,211 +471,145 @@ fn keycap(
         });
 }
 
-pub(super) fn info(s: impl Into<String>, sz: f64, ink: u32) {
-    text(s.into())
-        .size(Dp(sz))
-        .line_height(Dp((sz * 1.45).round()))
-        .color(color(ink));
-}
-fn selector(ui: Ui, menu: LayerMenu, label: &str, value: String) {
-    let open = ui.with(|s| s.layer_menu == Some(menu));
-    surface()
-        .shape(rounded(12.))
-        .style(fill(if open { ACCENT_BG } else { CHIP }))
-        .accessibility_label(format!("{label} · {value}"))
-        .on_click(move || ui.with_mut(|s| s.layer_menu = (!open).then_some(menu)))
-        .child(move || {
-            let value = value.clone();
-            row()
-                .modifier(Modifier::new().padding_symmetric(Dp(12.), Dp(8.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(6.))
-                .children(move || {
-                    weighted(value.clone(), 14., INK, 500);
-                    symbol(
-                        if open {
-                            round::ARROW_DROP_UP_SVG
-                        } else {
-                            round::ARROW_DROP_DOWN_SVG
-                        },
-                        MUTED,
-                        18.,
-                    );
-                });
-        });
+/// Colours so light that a dark legend reads better on them.
+fn bright(rgb: u32) -> bool {
+    let [_, r, g, b] = rgb.to_be_bytes().map(u32::from);
+    r * 54 + g * 183 + b * 19 > 200 * 256
 }
 fn tabs(ui: Ui) {
     let e = ui.get();
-    let l = e.layer;
-    row().item_spacing(Dp(2.)).children(move || {
-        let e = ui.get();
-        for (i, item) in e.config.map.layers.iter().enumerate() {
-            let label = layer(item.name);
-            let count = KEYS
-                .iter()
-                .filter(|k| e.config.map.keys[i][k.index].code != 1)
-                .count();
-            let active = l == i;
-            let interaction = remember(compost_foundation::modifier::InteractionState::new);
-            let last = i + 1 == e.config.map.layers.len();
-            let button = motion::segmented(
-                Modifier::new().height(Dp(40.)),
-                active,
-                interaction,
-                ACCENT,
-                CHIP,
-                i == 0,
-                last,
-            )
-            .clickable(compost_foundation::modifier::ClickableArgs {
-                label: Some(label.into()),
-                interaction_state: Some(interaction),
-                on_click: (move || {
-                    ui.with_mut(|s| {
-                        s.layer = i;
-                        s.layer_menu = None
-                    })
-                })
-                .into(),
-                ..Default::default()
-            });
-            row()
-                .modifier(button.padding_symmetric(Dp(if i == 0 { 20. } else { 16. }), Dp(0.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(6.))
-                .children(move || {
-                    weighted(label, 14., if active { DARK } else { INK }, 600);
-                    if i > 0 {
-                        weighted(
-                            if count == 0 {
-                                "empty".into()
-                            } else {
-                                count.to_string()
-                            },
-                            12.,
-                            if active { 0x53498a } else { MUTED },
-                            500,
-                        )
-                    }
-                });
-        }
-    });
+    for (i, item) in e.config.map.layers.iter().enumerate() {
+        let count = KEYS
+            .iter()
+            .filter(|k| e.config.map.keys[i][k.index].code != 1)
+            .count();
+        let detail = (i > 0).then(|| {
+            if count == 0 {
+                "empty".into()
+            } else {
+                count.to_string()
+            }
+        });
+        tab(layer(item.name), detail, e.layer == i, move || {
+            ui.with_mut(|s| s.layer = i)
+        });
+    }
 }
 fn layer_settings(ui: Ui) {
+    const PARENT: f64 = 96.;
+    const HELD: f64 = 104.;
     let e = ui.get();
     let l = e.layer;
-    if l != 0 {
-        wrap(move || {
-            let e = ui.get();
-            let map = &e.config.map;
-            let holder = KEYS
-                .iter()
-                .filter(|k| map.keys[0][k.index].code == 0x5220 + l as u16)
-                .map(|k| key_position(&e, k.index))
-                .collect::<Vec<_>>()
-                .join(", ");
-            weighted(layer(map.layers[l].name), 14., INK, 600);
-            if !holder.is_empty() {
-                title(format!("·  while {holder} is held"), 14., MUTED)
-            }
-            title("Keys it doesn’t set fall through to", 14., MUTED);
-            let p = map.layers[l].parent;
-            selector(
-                ui,
-                LayerMenu::Parent,
-                "Fall through to",
-                layer(map.layers[p].name).into(),
-            );
-            title("and also hold", 14., MUTED);
-            let mask = map.layers[l].fallback_mods;
-            selector(
-                ui,
-                LayerMenu::Modifiers,
-                "Also hold",
-                if mask == 0 {
-                    "nothing".into()
-                } else {
-                    mod_names(mask)
-                },
-            );
-            let mut at = l;
-            let mut chain = Vec::new();
-            for _ in &map.layers {
-                chain.push(layer(map.layers[at].name));
-                if at == 0 {
-                    break;
-                }
-                at = map.layers[at].parent;
-            }
-            title(format!("Chain   {}", chain.join(" → ")), 13., MUTED)
-        });
-    }
-    if e.layer_menu == Some(LayerMenu::Parent) && l > 0 {
-        wrap(move || {
-            let e = ui.get();
-            for (i, info) in e.config.map.layers.iter().enumerate() {
-                let mut test = e.config.map.clone();
-                if test.set_parent(l, i) {
-                    chip(
-                        layer(info.name),
-                        e.config.map.layers[l].parent == i,
-                        move || {
-                            ui.with_mut(|s| {
-                                s.edit(|c| {
-                                    c.map.set_parent(l, i);
-                                });
-                                s.layer_menu = None;
-                            })
-                        },
-                    );
-                }
-            }
-        });
-    } else if e.layer_menu == Some(LayerMenu::Modifiers) && l > 0 {
-        let mask = e.config.map.layers[l].fallback_mods;
-        wrap(move || {
-            chip("Nothing", mask == 0, move || {
+    wrap(move || {
+        let e = ui.get();
+        let map = &e.config.map;
+        let holder = KEYS
+            .iter()
+            .filter(|k| map.keys[0][k.index].code == 0x5220 + l as u16)
+            .map(|k| key_position(&e, k.index))
+            .collect::<Vec<_>>()
+            .join(", ");
+        line(layer(map.layers[l].name), STRONG, INK);
+        if !holder.is_empty() {
+            line(format!("·  while {holder} is held"), BODY, MUTED)
+        }
+        line("Keys it doesn’t set fall through to", BODY, MUTED);
+        let value = layer(map.layers[map.layers[l].parent].name);
+        let options = map
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(i, info)| {
+                (
+                    layer(info.name).to_string(),
+                    map.layers[l].parent == i,
+                    map.clone().set_parent(l, i),
+                )
+            })
+            .collect();
+        select(
+            PARENT,
+            format!("Fall through to · {value}"),
+            value.into(),
+            options,
+            false,
+            move |i| {
                 ui.with_mut(|s| {
-                    s.edit(|c| c.map.layers[l].fallback_mods = 0);
-                    s.layer_menu = None;
+                    s.edit(|c| {
+                        c.map.set_parent(l, i);
+                    })
                 })
-            });
-            for (i, name) in MODS.into_iter().enumerate() {
-                chip(name, mask & (1 << i) != 0, move || {
-                    ui.with_mut(|s| s.edit(|c| c.map.layers[l].fallback_mods ^= 1 << i))
-                });
+            },
+        );
+        line("and also hold", BODY, MUTED);
+        let mask = map.layers[l].fallback_mods;
+        let value = if mask == 0 {
+            "nothing".into()
+        } else {
+            mod_names(mask)
+        };
+        let options = std::iter::once(("Nothing".to_string(), mask == 0, true))
+            .chain(
+                MODS.into_iter()
+                    .enumerate()
+                    .map(|(i, name)| (name.to_string(), mask & (1 << i) != 0, true)),
+            )
+            .collect();
+        select(
+            HELD,
+            format!("Also hold · {value}"),
+            value,
+            options,
+            true,
+            move |i| {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        let mask = &mut c.map.layers[l].fallback_mods;
+                        if i == 0 {
+                            *mask = 0
+                        } else {
+                            *mask ^= 1 << (i - 1)
+                        }
+                    })
+                })
+            },
+        );
+        let mut at = l;
+        let mut chain = Vec::new();
+        for _ in &map.layers {
+            chain.push(layer(map.layers[at].name));
+            if at == 0 {
+                break;
             }
-        });
-    }
-
-    spacer().modifier(size(1., 6.));
+            at = map.layers[at].parent;
+        }
+        line(format!("Chain   {}", chain.join(" → ")), BODY, MUTED)
+    });
 }
 fn legend(ui: Ui) {
     let e = ui.get();
     match e.page {
         Page::Keymap => {
             flow_row()
-                .item_spacing(Dp(18.))
-                .line_spacing(Dp(6.))
+                .item_spacing(Dp(GAP_XL))
+                .line_spacing(Dp(GAP_XS))
                 .children(move || {
                     for (shade, label) in [
                         (PERSONAL, "From your firmware"),
-                        (BOARD, "From the board"),
+                        (FROM_BOARD, "From the board"),
                         (WARN, "Changed from your firmware’s default"),
                     ] {
-                        row()
-                            .item_spacing(Dp(6.))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(move || {
-                                spacer().modifier(size(12., 12.).background_with_shape(
-                                    color(shade),
-                                    rounded(if shade == WARN { 6. } else { 4. }),
-                                ));
-                                weighted(label, 13., MUTED, 400)
-                            });
+                        line_of(GAP_S, move || {
+                            swatch(shade, CARD_GAP, 3.);
+                            line(label, NOTE, MUTED)
+                        });
                     }
                     if ui.with(|s| s.layer > 0) {
-                        info("Faded legends fall through to the parent layer", 13., MUTED)
+                        line(
+                            "Faded legends fall through to the parent layer",
+                            NOTE,
+                            MUTED,
+                        )
                     }
                 });
         }
@@ -641,38 +627,18 @@ fn legend(ui: Ui) {
                 );
             }
             caption += "Faded keys fall through to the parent layer.";
-            info(caption, 13., MUTED)
+            note(caption, MUTED)
         }
-        Page::Lighting => info(
+        Page::Lighting => note(
             if e.config.light.indicators_over_off {
                 "Preview at your brightness. Indicators show over the zone, even when it’s off."
             } else {
                 "Preview at your brightness. Turning the zone off hides the indicators."
             },
-            13.,
             MUTED,
         ),
         _ => {}
     }
-}
-pub fn stage(ui: Ui, width: f64) {
-    let pad = ((width + 115.) * 0.02).clamp(12., 28.).round();
-    let inner = width - 2. * pad;
-    surface()
-        .modifier(Modifier::new().width(Dp(width)))
-        .style(fill(PANEL))
-        .shape(rounded(32.))
-        .child(move || {
-            column()
-                .modifier(
-                    Modifier::new()
-                        .fill_max_width()
-                        .padding_symmetric(Dp(pad), Dp(16.)),
-                )
-                .children(move || {
-                    stage_content(ui, inner);
-                });
-        });
 }
 // Anchor each tick to the start, so fractional periods don't drift. A late
 // frame skips missed ticks instead of submitting a burst of stale frames.
@@ -701,7 +667,7 @@ fn lighting_deadlines_skip_unneeded_refreshes_without_drift() {
     );
 }
 
-fn stage_content(ui: Ui, inner: f64) {
+pub fn stage(ui: Ui, width: f64) {
     let e = ui.get();
     // Only animated draw modifiers subscribe to time. No task runs while paused.
     let frame = remember(|| 130u32);
@@ -733,97 +699,132 @@ fn stage_content(ui: Ui, inner: f64) {
         },
     );
 
-    // A single, non-wrapping control row gives every page the same board origin.
-    let toolbar_scroll = compost_ui::key(e.page as usize, || remember(ScrollableController::new));
-    row()
-        .modifier(size(inner, 44.).horizontal_scroll(toolbar_scroll))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .item_spacing(Dp(6.))
-        .children(move || match e.page {
-            Page::Keymap => tabs(ui),
-            Page::Game => badge(
-                if e.game_active() {
-                    "Game mode on"
-                } else {
-                    "Game mode off"
-                },
-                CHIP,
-                INK,
-            ),
-            Page::Typing => badge("AltGr", ACCENT_BG, ACCENT),
-            Page::Behaviour | Page::Lighting => panels::toolbar(ui, e.page, inner),
-            _ => {}
-        });
-    spacer().modifier(size(1., 6.));
-    let edge = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max);
-    let board = (inner - 8.).clamp(600., 1180.);
-    let view = inner.max(board + 8.);
-    let origin = ((view - board) / 2.).round();
-    let scale = board / 100.;
-    let unit = board / (edge as f64 + 0.9);
-    let h = unit.clamp(28., 64.);
-    let height = 7.4 * h;
-    let gesture = remember(|| None::<Arc<()>>);
-    let scroll = remember(ScrollableController::new);
-    boxed()
-        .modifier(
-            size(inner, height)
-                .horizontal_scroll(scroll)
-                .width(Dp(view)),
-        )
-        .alignment(Alignment::TopStart)
+    // Everything about the drawing follows from the room there is and never
+    // from the page, so the keyboard stays where it is.
+    let edge = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max) as f64;
+    let case = width.clamp(board::NARROWEST, board::WIDEST);
+    let pitch = (case - 2. * board::PAD) / edge;
+    let scale = pitch / board::PITCH;
+    let rows = KEYS.iter().map(|k| k.y).fold(0., f32::max) as f64;
+    let second = KEYS
+        .iter()
+        .map(|k| k.y)
+        .filter(|&y| y > 0.)
+        .fold(f32::MAX, f32::min) as f64;
+    // The board leaves half a key under the function row; the drawing less.
+    let break_ = second - 1. - board::BREAK / board::PITCH;
+    let height = 2. * board::PAD + (rows + 1. - break_) * pitch;
+    let shown = width.min(case);
+    let e_page = e.page;
+    column()
+        .modifier(Modifier::new().width(Dp(shown)))
         .children(move || {
+            // One row that never wraps gives every page the same keyboard.
+            let scroll = compost_ui::key(e_page as usize, || remember(ScrollableController::new));
+            row().modifier(size(shown, TABS)).children(move || {
+                row()
+                    .modifier(
+                        Modifier::new()
+                            .fill_max_height()
+                            .horizontal_scroll(scroll)
+                            .size_in(Some(Dp(shown)), None, None, None),
+                    )
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .children(move || toolbar(ui, shown));
+            });
+            gap(HAIR, GAP);
+            let scroll = remember(ScrollableController::new);
+            boxed()
+                .modifier(
+                    size(shown, height)
+                        .horizontal_scroll(scroll)
+                        .width(Dp(case)),
+                )
+                .alignment(Alignment::TopStart)
+                .children(move || drawing(ui, [case, height], pitch, scale, break_, frame));
+            gap(HAIR, GAP);
             let e = ui.get();
-            if e.page == Page::Lighting {
-                for led in LEDS.iter().filter(|l| l.key.is_none()) {
-                    let x = origin + board * (0.01 + 0.98 * led.x as f64 / 224.);
-                    let y = height * (0.02 + 0.96 * led.y as f64 / 64.);
-                    let pixel = preview(&e, *led);
-                    let base = Modifier::new()
-                        .offset(Dp(x - scale * 0.6), Dp(y - scale * 0.6))
-                        .size(Dp(scale * 1.2), Dp(scale * 1.2));
-                    spacer().modifier(if pixel.animated() {
-                        base.clip_shape(rounded(scale)).push_draw(LedPaint {
-                            frame,
-                            pixel,
-                            face: None,
-                        })
-                    } else {
-                        base.background_with_shape(color(pixel.sample(130)), rounded(scale))
-                    });
-                }
+            if e.painting() {
+                panels::paint_tools(ui);
+                gap(HAIR, GAP);
             }
-            spacer().modifier(
-                Modifier::new()
-                    .offset(Dp(origin + board * 0.011), Dp(height * 0.016))
-                    .size(Dp(board * 0.978), Dp(height * 0.968))
-                    .clip_shape(rounded(1.4 * scale))
-                    .background(gradient(&[
-                        (0., 0x47455a),
-                        (0.0025, 0x47455a),
-                        (0.0025, 0x2c2b38),
-                        (0.06, 0x17161f),
-                        (1., 0x14131b),
-                    ])),
-            );
-            let gap = (0.18 * scale).round().max(1.);
-            for key in KEYS {
-                let x = origin + (key.x as f64 + 0.45) * unit;
-                let y = (key.y as f64 + 0.45) * h;
-                let pos = Placement {
-                    x: x.round() + gap,
-                    y: y.round() + gap,
-                    w: (x + key.width as f64 * unit).round() - x.round() - 2. * gap,
-                    h: (y + h).round() - y.round() - 2. * gap,
-                    scale,
-                };
-                compost_ui::key(key.index, || keycap(ui, &e, &key, pos, frame, gesture));
+            if e.page == Page::Keymap && e.layer != 0 {
+                layer_settings(ui);
+                gap(HAIR, GAP);
             }
+            legend(ui);
         });
-    spacer().modifier(size(1., 14.));
-    if ui.with(|s| s.page == Page::Keymap && s.layer != 0) {
-        layer_settings(ui);
+}
+const TABS: f64 = 34.;
+fn toolbar(ui: Ui, width: f64) {
+    match ui.with(|s| s.page) {
+        Page::Keymap => tabs(ui),
+        Page::Game => badge(
+            if ui.with(|s| s.game_active()) {
+                "Game mode on"
+            } else {
+                "Game mode off"
+            },
+            ACCENT_BG,
+            ACCENT_TEXT,
+        ),
+        Page::Typing => line("AltGr", CARD_TITLE, ACCENT),
+        page => panels::toolbar(ui, page, width),
     }
-    legend(ui);
-    spacer().modifier(size(1., 4.));
+}
+fn drawing(
+    ui: Ui,
+    [case, height]: [f64; 2],
+    pitch: f64,
+    scale: f64,
+    break_: f64,
+    frame: State<u32>,
+) {
+    let gesture = remember(|| None::<(Arc<()>, bool)>);
+    let e = ui.get();
+    spacer().modifier(
+        shadow(size(case, height), GAP_L, board::CASE_RADIUS)
+            .background_with_shape(color(board::GROUND), rounded(board::CASE_RADIUS)),
+    );
+    if e.page == Page::Lighting && e.lights != Lights::Indicators {
+        let side = (board::LED * scale).round().max(GAP_XS);
+        for led in LEDS.iter().filter(|l| l.key.is_none()) {
+            let pixel = preview(&e, *led);
+            let still = (!pixel.animated()).then(|| pixel.sample(130));
+            if still == Some(BLACK) {
+                continue;
+            }
+            // The centres stand half the keys' gap inside the case.
+            let along = |at: u8, most: f64, room: f64| {
+                board::SPACE + (room - 2. * board::SPACE) * f64::from(at) / most - side / 2.
+            };
+            let base = Modifier::new()
+                .offset(Dp(along(led.x, 224., case)), Dp(along(led.y, 64., height)))
+                .size(Dp(side), Dp(side));
+            spacer().modifier(if let Some(rgb) = still {
+                base.background_with_shape(color(rgb), rounded(side / 2.))
+            } else {
+                base.clip_shape(rounded(side / 2.)).push_draw(LedPaint {
+                    frame,
+                    pixel,
+                    light: Spot::Case,
+                })
+            });
+        }
+    }
+    let space = (board::SPACE * scale).round().max(GAP_XS);
+    for key in KEYS {
+        let x = board::PAD + key.x as f64 * pitch;
+        let row = key.y as f64;
+        let row = if row > 0. { row - break_ } else { row };
+        let y = board::PAD + row * pitch;
+        let pos = Placement {
+            x: x.round(),
+            y: y.round(),
+            w: (x + key.width as f64 * pitch).round() - x.round() - space,
+            h: (y + pitch).round() - y.round() - space,
+            scale,
+        };
+        compost_ui::key(key.index, || keycap(ui, &e, &key, pos, frame, gesture));
+    }
 }

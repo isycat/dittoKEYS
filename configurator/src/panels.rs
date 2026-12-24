@@ -1,5 +1,4 @@
 use super::*;
-use compost_foundation::modifier::{ClickableArgs, PointerEventContext};
 use keymap::name;
 mod behaviour;
 mod lighting;
@@ -7,49 +6,11 @@ mod lighting;
 mod tests;
 use lighting::{colour_selector, set_colour};
 
-fn segments<const N: usize>(
-    labels: [&'static str; N],
-    selected: usize,
-    set: impl Fn(usize) + Send + Sync + 'static,
-) {
-    let set = std::sync::Arc::new(set);
-    surface()
-        .shape(rounded(22.))
-        .style(fill(WELL))
-        .child(move || {
-            let set = set.clone();
-            row()
-                .modifier(Modifier::new().padding_all(Dp(4.)))
-                .item_spacing(Dp(2.))
-                .children(move || {
-                    for (i, label) in labels.into_iter().enumerate() {
-                        let active = i == selected;
-                        let set = set.clone();
-                        let interaction =
-                            remember(compost_foundation::modifier::InteractionState::new);
-                        let button = motion::indicator(
-                            Modifier::new().height(Dp(34.)),
-                            active,
-                            interaction,
-                            ACCENT,
-                            WELL,
-                            17.,
-                        )
-                        .clickable(ClickableArgs {
-                            label: Some(label.into()),
-                            interaction_state: Some(interaction),
-                            on_click: (move || set(i)).into(),
-                            ..Default::default()
-                        });
-                        row()
-                            .modifier(button.padding_symmetric(Dp(12.), Dp(0.)))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(move || title(label, 14., if active { DARK } else { MUTED }));
-                    }
-                });
-        });
-}
+use std::sync::Arc;
 
+fn part(ui: Ui, draw: fn(Ui, f64)) -> Part {
+    Arc::new(move |w| draw(ui, w))
+}
 pub fn toolbar(ui: Ui, page: Page, width: f64) {
     match page {
         Page::Behaviour => behaviour::toolbar(ui),
@@ -57,68 +18,116 @@ pub fn toolbar(ui: Ui, page: Page, width: f64) {
         _ => (),
     }
 }
+pub fn paint_tools(ui: Ui) {
+    lighting::tools(ui)
+}
 
 pub fn show(ui: Ui, page: Page, width: f64) {
-    let pair = move |left: fn(Ui, f64), right: fn(Ui, f64)| {
-        if width >= 986. {
-            let w = ((width - 16.) * 5. / 12.).round();
-            row().item_spacing(Dp(16.)).children(move || {
-                column().item_spacing(Dp(16.)).children(move || left(ui, w));
-                column()
-                    .item_spacing(Dp(16.))
-                    .children(move || right(ui, width - 16. - w));
-            });
-        } else {
-            left(ui, width);
-            right(ui, width);
-        }
+    let pair = |shares: [f64; 2], left: Vec<fn(Ui, f64)>, right: Vec<fn(Ui, f64)>| {
+        let stack = |cards: Vec<fn(Ui, f64)>| -> Part {
+            Arc::new(move |w| {
+                for card in &cards {
+                    card(ui, w)
+                }
+            })
+        };
+        beside(
+            width,
+            TWO_COLUMNS,
+            vec![(shares[0], stack(left)), (shares[1], stack(right))],
+        );
     };
     match page {
         Page::Behaviour => {
             let tab = ui.with(|s| s.behaviour);
             compost_ui::key(tab as usize, || match tab {
-                1 => pair(behaviour::dance, behaviour::try_dance),
-                2 => pair(behaviour::holds, behaviour::timing),
-                _ => pair(behaviour::try_remaps, behaviour::remaps),
+                1 => pair(
+                    [560., 770.],
+                    vec![behaviour::dance],
+                    vec![behaviour::try_dance],
+                ),
+                2 => pair(
+                    [620., 710.],
+                    vec![behaviour::holds],
+                    vec![behaviour::timing],
+                ),
+                _ => pair(
+                    [520., 810.],
+                    vec![behaviour::try_remaps],
+                    vec![behaviour::remaps],
+                ),
             });
         }
-        Page::Typing => pair(texts, typing),
-        Page::Lighting => pair(lighting::effects, lighting::indicators),
-        Page::Game => pair(game, game_light),
+        Page::Typing if width >= THREE_COLUMNS => beside(
+            width,
+            THREE_COLUMNS,
+            vec![
+                (480., part(ui, texts)),
+                (440., part(ui, host_and_trial)),
+                (400., part(ui, typing)),
+            ],
+        ),
+        Page::Typing => pair([1., 1.], vec![texts], vec![host_and_trial, typing]),
+        Page::Lighting => lighting::show(ui, width),
+        Page::Game => pair([1., 1.], vec![game], vec![game_light]),
         Page::Device => device::show(ui, width),
         Page::Update => files::firmware(ui, width),
         Page::Layout => files::layout::show(ui, width),
-        Page::Macros => pair(macro_editor::timeline, macro_editor::actions),
+        Page::Macros => {
+            page_header(
+                "Macros",
+                move || ui.with_mut(|s| s.navigate(Page::Device)),
+                || {},
+            );
+            pair(
+                [770., 560.],
+                vec![macro_editor::timeline],
+                vec![macro_editor::actions],
+            )
+        }
         #[cfg(not(target_family = "wasm"))]
         Page::Ide => files::custom(ui, width, true),
         Page::Keymap => unreachable!(),
     }
 }
 
-fn choose(ui: Ui, t: Target, code: u16) {
-    let label = ui.with(|s| name(&s.config, code));
-    let title = ui.with(|s| s.target_label(t));
-    chip(format!("{title}    {label}"), false, move || {
-        ui.with_mut(|s| s.pick(t))
+/// The field that shows what a target sends and opens the picker for it.
+fn picked(ui: Ui, m: Modifier, target: Target, code: u16) {
+    let (value, title) = ui.with(|s| (name(&s.config, code), s.target_label(target)));
+    let spoken = format!("{title}    {value}");
+    opener(m, value, spoken, false, move || {
+        ui.with_mut(|s| s.pick(target))
     });
 }
+pub fn choose_above(ui: Ui, caption: &'static str, target: Target, code: u16) {
+    above(weight(1.), caption, move || {
+        picked(ui, wide(), target, code)
+    });
+}
+fn choose(ui: Ui, label: impl Into<String>, target: Target, code: u16) {
+    labelled(label, move || picked(ui, wide(), target, code));
+}
 fn texts(ui: Ui, w: f64) {
-    use isycat::typing::Host;
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         let free = e
             .config
             .texts
             .iter()
             .position(|t| t == &isycat::Text::EMPTY);
-        wrap(move || {
-            weighted("Your texts", 17., INK, 600);
+        titled("Your texts", move || {
             source_badge(None);
-            button("+ New text", false, free.is_some(), move || {
-                if let Some(i) = free {
-                    ui.with_mut(|s| s.load_text(i));
-                }
-            });
+            icon_text(
+                Look::Plain,
+                round::ADD_SVG,
+                "New text",
+                free.is_some(),
+                move || {
+                    if let Some(i) = free {
+                        ui.with_mut(|s| s.load_text(i));
+                    }
+                },
+            );
         });
         let capacity = macro_editor::SHARED - e.config.macros.bytes().len();
         // Index bindings in layer and physical-key order once for all slots.
@@ -137,66 +146,16 @@ fn texts(ui: Ui, w: f64) {
                 });
             }
         }
-        for (i, (t, locations)) in e.config.texts.iter().zip(bindings).enumerate() {
-            if *t == isycat::Text::EMPTY {
-                continue;
-            }
-            let at = if locations.is_empty() {
-                "Unassigned".to_owned()
-            } else {
-                locations.join(", ")
-            };
-            let caption = if t.shift().is_empty() || t.shift() == t.plain() {
-                at
-            } else {
-                format!("Shift {} · {at}", t.shift())
-            };
-            let sample = t
-                .plain()
-                .chars()
-                .take(6)
-                .map(|ch| method_label(&e.config, e.config.timing.host.method(ch), ch))
-                .collect::<std::sync::Arc<[_]>>();
-            let plain = keymap::text_label(t, false);
-            let selected = i == e.text_slot;
-            surface()
-                .modifier(Modifier::new().fill_max_width())
-                .shape(rounded(12.))
-                .style(fill(if selected { HIGH } else { WELL }))
-                .accessibility_label(format!("Edit text {plain}"))
-                .on_click(move || ui.with_mut(|s| s.load_text(i)))
-                .child(move || {
-                    let caption = caption.clone();
-                    let sample = sample.clone();
-                    let plain = plain.clone();
-                    row()
-                        .modifier(Modifier::new().fill_max_width().padding_all(Dp(8.)))
-                        .item_spacing(Dp(10.))
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .children(move || {
-                            weighted(plain.chars().take(3).collect::<String>(), 24., INK, 600);
-                            let caption = caption.clone();
-                            let sample = sample.clone();
-                            column()
-                                .modifier(Modifier::new().weight(1.))
-                                .item_spacing(Dp(4.))
-                                .children(move || {
-                                    if let [(label, ink)] = sample.as_ref() {
-                                        badge(label, CHIP, *ink);
-                                    } else {
-                                        let sample = sample.clone();
-                                        wrap(move || {
-                                            for (label, ink) in sample.iter() {
-                                                badge(label, CHIP, *ink);
-                                            }
-                                        });
-                                    }
-                                    note(caption.clone(), MUTED);
-                                });
-                            symbol(round::EDIT_SVG, MUTED, 20.);
-                        });
-                });
-        }
+        let saved = e
+            .config
+            .texts
+            .iter()
+            .zip(bindings)
+            .enumerate()
+            .filter(|(_, (t, _))| **t != isycat::Text::EMPTY)
+            .map(|(i, (t, locations))| saved_text(&e, i, t, &locations))
+            .collect::<Vec<_>>();
+        list(saved, "Edit text", move |i| ui.with_mut(|s| s.load_text(i)));
         note(
             format!(
                 "{} of {capacity} bytes used. Select a text to edit or assign it to any key.",
@@ -204,18 +163,18 @@ fn texts(ui: Ui, w: f64) {
             ),
             MUTED,
         );
-        weighted(
-            format!("Edit text · slot {}", e.text_slot + 1),
-            17.,
-            INK,
-            600,
-        );
+        subtitle(format!("Edit text · slot {}", e.text_slot + 1));
         compost_ui::key(e.epoch, || {
-            text_input("Text", e.draft.clone(), true, move |v| {
-                ui.with_mut(|s| s.draft = v)
+            let (draft, shift) = (e.draft.clone(), e.shift.clone());
+            labelled("Text", move || {
+                text_input("Text", draft.clone(), true, move |v| {
+                    ui.with_mut(|s| s.draft = v)
+                })
             });
-            text_input("With Shift (optional)", e.shift.clone(), true, move |v| {
-                ui.with_mut(|s| s.shift = v)
+            labelled("With Shift", move || {
+                text_input("With Shift (optional)", shift.clone(), true, move |v| {
+                    ui.with_mut(|s| s.shift = v)
+                })
             });
         });
         let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
@@ -244,49 +203,84 @@ fn texts(ui: Ui, w: f64) {
         );
         let layer = keymap::layer(e.config.map.layers[e.layer].name);
         wrap(move || {
-            button("Save text", false, fits && usage != 0, move || {
-                ui.with_mut(|s| s.save_text(false))
-            });
             button(
                 format!("Assign to {k} · {layer}"),
                 true,
                 fits && usage != 0,
                 move || ui.with_mut(|s| s.save_text(true)),
             );
+            button("Save text", false, fits && usage != 0, move || {
+                ui.with_mut(|s| s.save_text(false))
+            });
             let e = ui.get();
             if e.config.texts[e.text_slot] != isycat::Text::EMPTY {
-                chip(
-                    if links == 0 {
-                        "Clear slot"
-                    } else {
-                        "Clear slot and bindings"
-                    },
-                    false,
-                    move || ui.with_mut(|s| s.clear_text()),
-                );
+                let label = if links == 0 {
+                    "Clear slot"
+                } else {
+                    "Clear slot and bindings"
+                };
+                act(Look::Text, None, label, label, true, move || {
+                    ui.with_mut(|s| s.clear_text())
+                });
             }
         });
     });
-    card(w, PANEL, move || {
+}
+/// One saved text: its first characters, how they are typed, and where.
+fn saved_text(e: &Editor, i: usize, t: &isycat::Text, locations: &[String]) -> Entry {
+    let at = if locations.is_empty() {
+        "Unassigned".to_owned()
+    } else {
+        locations.join(", ")
+    };
+    let caption = if t.shift().is_empty() || t.shift() == t.plain() {
+        at
+    } else {
+        format!("Shift {} · {at}", t.shift())
+    };
+    let tags = t
+        .plain()
+        .chars()
+        .take(6)
+        .map(|ch| method_label(&e.config, e.config.timing.host.method(ch), ch))
+        .collect();
+    let name = keymap::text_label(t, false);
+    Entry {
+        id: i,
+        lead: name.chars().take(3).collect(),
+        name,
+        tags,
+        caption,
+        chosen: i == e.text_slot,
+    }
+}
+fn host_and_trial(ui: Ui, w: f64) {
+    host(ui, w);
+    trial(ui, w);
+}
+fn host(ui: Ui, w: f64) {
+    use isycat::typing::Host;
+    card(w, move || {
         let e = ui.get();
         let t = e.config.timing;
         let defaults = &e.info().defaults;
         let timing = defaults.timing;
-        heading("How texts are typed", false);
-        wrap(move || {
-            for (host, label) in [
-                (Host::Windows, "Windows"),
-                (Host::Linux, "Linux"),
-                (Host::Mac, "macOS"),
-            ] {
-                chip(label, t.host == host, move || {
-                    ui.with_mut(|s| s.edit(|c| c.timing.host = host))
-                });
-            }
-        });
+        card_title("How texts are typed");
+        let hosts = [
+            (Host::Windows, "Windows"),
+            (Host::Linux, "Linux"),
+            (Host::Mac, "macOS"),
+        ];
+        group(
+            hosts
+                .iter()
+                .map(|(host, label)| (label.to_string(), t.host == *host, true))
+                .collect(),
+            move |i| ui.with_mut(|s| s.edit(|c| c.timing.host = hosts[i].0)),
+        );
         wrap(move || {
             let e = ui.get();
-            badge("US keys", CHIP, INK);
+            badge("US keys", PIECE, MUTED);
             if t.host != Host::Windows {
                 badge(
                     if t.host == Host::Linux {
@@ -294,8 +288,8 @@ fn texts(ui: Ui, w: f64) {
                     } else {
                         "Option + UTF-16"
                     },
-                    CHIP,
-                    TEAL,
+                    PIECE,
+                    MUTED,
                 );
                 return;
             }
@@ -306,8 +300,8 @@ fn texts(ui: Ui, w: f64) {
                         "alt_x" => "Unicode Alt+X",
                         other => other,
                     },
-                    CHIP,
-                    TEAL,
+                    PIECE,
+                    MUTED,
                 );
             }
         });
@@ -371,11 +365,11 @@ fn method_label(config: &Config, how: isycat::typing::Method, ch: char) -> (Stri
         }
     }
 }
-fn typing(ui: Ui, w: f64) {
+fn trial(ui: Ui, w: f64) {
     use isycat::typing::Method;
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
-        heading("Try any text", false);
+        card_title("Try any text");
         text_input("Preview text", e.trial.clone(), true, move |v| {
             ui.with_mut(|s| s.trial = v)
         });
@@ -391,10 +385,10 @@ fn typing(ui: Ui, w: f64) {
             let e = ui.get();
             for ch in e.trial.chars().take(48) {
                 let (label, ink) = method_label(&e.config, timing.host.method(ch), ch);
-                badge(label, CHIP, ink);
+                badge(label, PIECE, ink);
             }
             if e.trial.chars().count() > 48 {
-                badge("…", CHIP, MUTED)
+                badge("…", PIECE, MUTED)
             }
         });
         note(
@@ -415,8 +409,10 @@ fn typing(ui: Ui, w: f64) {
             ui.with_mut(Editor::save_trial)
         });
     });
-    card(w, PANEL, move || {
-        heading("Character packs", false);
+}
+fn typing(ui: Ui, w: f64) {
+    card(w, move || {
+        card_title("Character packs");
         note(
             "Add missing letters as text actions. Removing a pack clears those letters and their bindings.",
             MUTED,
@@ -438,7 +434,10 @@ fn typing(ui: Ui, w: f64) {
                         s.config.texts.iter().any(|t| t.plain() == needle)
                     })
                 });
-                chip(
+                let letters = a.chars().take(3).map(String::from).collect::<Vec<_>>();
+                chip_with(
+                    label,
+                    letters.join(" "),
                     format!("{} {label}", if added { "−" } else { "+" }),
                     added,
                     move || {
@@ -454,8 +453,8 @@ fn typing(ui: Ui, w: f64) {
             }
         });
     });
-    card(w, PANEL, move || {
-        heading("AltGr", false);
+    card(w, move || {
+        card_title("AltGr");
         let e = ui.get();
         let s = e.config.settings;
         let assigned = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
@@ -467,17 +466,21 @@ fn typing(ui: Ui, w: f64) {
             s.plain_ralt,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.plain_ralt = v)),
         );
-        toggle(
-            format!(
-                "Additional letter keys   {}",
-                s.extra_keys
-                    .iter()
-                    .map(|&code| name(&e.config, code))
-                    .collect::<Vec<_>>()
-                    .join("   ")
-            ),
+        let extra = s
+            .extra_keys
+            .iter()
+            .map(|&code| name(&e.config, code))
+            .collect::<Vec<_>>()
+            .join("   ");
+        toggle_row(
+            "Additional letter keys".into(),
             s.altgr_extra,
+            true,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.altgr_extra = v)),
+            move || {
+                para("Additional letter keys", BODY, INK);
+                line(extra.clone(), CAPTION, MUTED);
+            },
         );
         toggle("Send Right Alt when tapped alone", s.tap_ralt, move |v| {
             ui.with_mut(|s| s.edit(|c| c.settings.tap_ralt = v))
@@ -495,15 +498,16 @@ fn typing(ui: Ui, w: f64) {
             },
         );
         wrap(move || {
-            chip("Edit AltGr layer", false, move || {
+            button("Edit AltGr layer", false, true, move || {
                 ui.with_mut(|s| {
                     s.layer = 1;
                     s.navigate(Page::Keymap)
                 })
             });
-            chip(
+            button(
                 format!("Assign AltGr to {assigned} on Base"),
                 false,
+                true,
                 move || {
                     ui.with_mut(|s| {
                         s.layer = 0;
@@ -517,7 +521,7 @@ fn typing(ui: Ui, w: f64) {
 }
 
 fn game(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         let g = e.config.game;
         let game = &e.info().game;
@@ -528,10 +532,9 @@ fn game(ui: Ui, w: f64) {
             );
             return;
         }
-        wrap(move || {
-            weighted(ui.with(|s| s.info().game.name.clone()), 17., INK, 600);
+        titled(&game.name, || {
             source_badge(None);
-            badge("src/game_mode.rs", CHIP, MUTED);
+            badge("src/game_mode.rs", PIECE, MUTED);
         });
         for field in &game.items {
             let label = &field.label;
@@ -546,15 +549,14 @@ fn game(ui: Ui, w: f64) {
                         e.locks & 1 != 0
                     };
                     if e.connected {
-                        weighted(
+                        line(
                             if active {
                                 "On · Num Lock"
                             } else {
                                 "Off · Num Lock"
                             },
-                            18.,
+                            VALUE,
                             INK,
-                            600,
                         );
                     } else {
                         toggle(if active { "On" } else { "Off" }, active, move |v| {
@@ -593,14 +595,14 @@ fn game(ui: Ui, w: f64) {
     });
 }
 fn game_light(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         let game = &e.info().game;
         if !game.items.iter().any(|f| f.id == "led") {
             return;
         }
         let g = e.config.game;
-        heading("F1 key", false);
+        card_title("F1 key");
         for field in &game.items {
             let label = &field.label;
             if !field.visible(&e.config) {
@@ -612,8 +614,7 @@ fn game_light(ui: Ui, w: f64) {
                     ui.with_mut(|s| s.edit(|c| c.game.swap = v))
                 }),
                 ("f1_target", "keycode") => {
-                    note(label, MUTED);
-                    choose(ui, Target::Game, g.target);
+                    choose(ui, label, Target::Game, g.target);
                 }
                 ("led", "toggle") => toggle(label, e.config.game.led, move |v| {
                     ui.with_mut(|s| s.edit(|c| c.game.led = v))

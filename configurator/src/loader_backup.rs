@@ -120,7 +120,7 @@ mod local {
     fn directory(path: &Path) -> Result<()> {
         let meta = fs::symlink_metadata(path).map_err(error)?;
         if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err("Expected a local recovery folder without links.".into());
+            return Err("Expected a local recovery directory without links.".into());
         }
         Ok(())
     }

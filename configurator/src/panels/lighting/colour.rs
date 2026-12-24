@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::Arc;
 
 // Keep the exact channels while editing. The wire format folds RGB intensity
 // and the LED brightness multiplier into one value.
@@ -59,7 +58,8 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
     } else {
         None
     };
-    let expanded = remember(|| false);
+    // The brush's colour is what the Paint tab is for, so it starts open.
+    let expanded = remember(move || which == 2);
     let open = expanded.get();
     let draft = remember(|| None::<([u8; 3], [u8; 4])>);
     let [r, g, b] = isycat::lighting::rgb([hsv[0], hsv[1], 255]);
@@ -68,45 +68,23 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
         .filter(|(stored, _)| *stored == hsv)
         .map_or([r, g, b, hsv[2]], |(_, raw)| raw);
     let [r, g, b, a] = rgba;
-    surface()
-        .modifier(Modifier::new().height(Dp(44.)))
-        .shape(rounded(22.))
-        .style(fill(if open { ACCENT_BG } else { CHIP }))
-        .accessibility_label(label)
-        .on_click(move || expanded.set(!open))
-        .content_alignment(Alignment::Center)
-        .child(move || {
-            row()
-                .modifier(Modifier::new().padding_all(Dp(8.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(10.))
-                .children(move || {
-                    if rainbow {
-                        title("Rainbow", 14., INK);
-                    } else {
-                        surface()
-                            .modifier(size(28., 28.))
-                            .shape(rounded(14.))
-                            .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))));
-                        weighted(format!("#{r:02X}{g:02X}{b:02X}"), 14., INK, 600);
-                    }
-                    title(format!("A {a}"), 14., ACCENT);
-                    symbol(
-                        if open {
-                            round::ARROW_DROP_UP_SVG
-                        } else {
-                            round::ARROW_DROP_DOWN_SVG
-                        },
-                        ACCENT,
-                        20.,
-                    );
-                });
-        });
+    labelled("Colour", move || {
+        let shown = keymap::rgb(isycat::lighting::rgb(hsv));
+        colour_value(
+            wide(),
+            label,
+            (!rainbow).then_some(([r, g, b], shown)),
+            a,
+            open,
+            move || expanded.set(!open),
+        )
+    });
     if !open {
         return;
     }
     column()
-        .modifier(Modifier::new().fill_max_width())
+        .modifier(wide())
+        .item_spacing(Dp(GAP_S))
         .children(move || {
             for (i, name) in ["red", "green", "blue", "LED brightness"]
                 .into_iter()
@@ -115,9 +93,9 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
                 if rainbow && i != 3 {
                     continue;
                 }
-                let (min, max, step) = bounds
+                let limits = bounds
                     .filter(|_| i == 3)
-                    .map_or((0, 255, 1), |b| (b.min, b.max, b.step));
+                    .map_or([0, 255, 1], |b| [b.min, b.max, b.step]);
                 let endpoint = |value: u32| {
                     let mut rgb = [r, g, b];
                     if i == 3 {
@@ -127,63 +105,25 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
                     }
                     color(keymap::rgb(rgb))
                 };
-                let stops = [(0., endpoint(min)), (1., endpoint(max))];
-                row()
-                    .modifier(Modifier::new().fill_max_width())
-                    .item_spacing(Dp(10.))
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .children(move || {
-                        boxed()
-                            .modifier(Modifier::new().width(Dp(16.)))
-                            .children(move || title(["R", "G", "B", "A"][i], 14., INK));
-                        boxed()
-                            .modifier(Modifier::new().weight(1.))
-                            .alignment(Alignment::Center)
-                            .children(move || {
-                                let gradient =
-                                    Brush::linear_gradient([0., 0.], [f32::INFINITY, 0.], stops);
-                                spacer().modifier(
-                                    Modifier::new()
-                                        .fill_max_width()
-                                        .height(Dp(14.))
-                                        .clip_shape(rounded(7.))
-                                        .background(gradient),
-                                );
-                                let gesture = remember(|| Arc::new(()));
-                                compost_components::md3::slider::slider(
-                                    u32::from(rgba[i]).clamp(min, max) as f32,
-                                )
-                                .modifier(Modifier::new().fill_max_width())
-                                .value_range(min as f32..=max as f32)
-                                .accessibility_label(format!("{label} {name}"))
-                                .active_track_color(Color::TRANSPARENT)
-                                .inactive_track_color(Color::TRANSPARENT)
-                                .thumb_color(color(INK))
-                                .show_stop_indicator(false)
-                                .on_change(move |v: f32| {
-                                    let mut next = rgba;
-                                    next[i] = if v >= max as f32 {
-                                        max
-                                    } else {
-                                        (min + ((v - min as f32) / step as f32).round() as u32
-                                            * step)
-                                            .min(max)
-                                    } as u8;
-                                    if next == rgba {
-                                        return;
-                                    }
-                                    let mut output = encode(next, hsv, i == 3);
-                                    output[2] = u32::from(output[2]).clamp(min, max) as u8;
-                                    draft.set(Some((output, next)));
-                                    set_colour(ui, which, output, gesture.get());
-                                })
-                                .on_change_finished(move || gesture.set(Arc::new(())));
-                            });
-                        boxed()
-                            .modifier(Modifier::new().width(Dp(28.)))
-                            .alignment(Alignment::Center)
-                            .children(move || title(rgba[i].to_string(), 13., ACCENT));
-                    });
+                let [min, max, _] = limits;
+                channel(
+                    ["R", "G", "B", "A"][i],
+                    format!("{label} {name}"),
+                    rgba[i].into(),
+                    limits,
+                    [endpoint(min), endpoint(max)],
+                    move |v, gesture| {
+                        let mut next = rgba;
+                        next[i] = v as u8;
+                        if next == rgba {
+                            return;
+                        }
+                        let mut output = encode(next, hsv, i == 3);
+                        output[2] = u32::from(output[2]).clamp(min, max) as u8;
+                        draft.set(Some((output, next)));
+                        set_colour(ui, which, output, gesture);
+                    },
+                );
             }
             note("A · LED brightness", MUTED);
         });

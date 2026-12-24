@@ -66,6 +66,15 @@ impl Item {
             Self::Text(text) => format!("“{}”", text.escape_debug().take(24).collect::<String>()),
         }
     }
+    fn icon(&self) -> compost_ui::Asset {
+        match self {
+            Self::Tap(_) => round::KEYBOARD_SVG,
+            Self::Down(_) => round::ARROW_DOWNWARD_SVG,
+            Self::Up(_) => round::ARROW_UPWARD_SVG,
+            Self::Wait(_) => round::TIMER_SVG,
+            Self::Text(_) => round::TITLE_SVG,
+        }
+    }
     fn yaml(&self) -> Yaml {
         let (key, value) = match self {
             Self::Tap(k) => ("tap", Yaml::Integer((*k).into())),
@@ -223,21 +232,14 @@ impl Editor {
     }
 }
 pub fn timeline(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
-        heading("Macros", false);
+    card(w, move || {
         let e = ui.get();
         let slot = e.sequence.slot;
+        card_title(format!("Sequence {}", slot + 1));
         let used = e.config.macros.bytes().len();
         let free = CAPACITY
             .min(SHARED - e.config.text_bytes())
             .saturating_sub(used);
-        note(
-            format!(
-                "{} bytes used   ·   {free} free   ·   Shared with text",
-                used - COUNT
-            ),
-            MUTED,
-        );
         wrap(move || {
             for i in 0..COUNT {
                 chip((i + 1).to_string(), slot == i, move || {
@@ -245,6 +247,13 @@ pub fn timeline(ui: Ui, w: f64) {
                 });
             }
         });
+        note(
+            format!(
+                "{} bytes used   ·   {free} free   ·   Shared with text",
+                used - COUNT
+            ),
+            MUTED,
+        );
         let items = sequence(&e.config.macros, slot);
         let selected = e.sequence.index.filter(|&i| i < items.len());
         let len = items.len();
@@ -257,8 +266,10 @@ pub fn timeline(ui: Ui, w: f64) {
             wrap(move || {
                 let e = ui.get();
                 for (i, item) in items.iter().enumerate() {
-                    chip(
-                        format!("{}   {}", i + 1, item.label(&e.config)),
+                    step(
+                        i + 1,
+                        item.icon(),
+                        item.label(&e.config),
                         selected == Some(i),
                         move || ui.with_mut(|s| s.select_step(i)),
                     );
@@ -293,24 +304,36 @@ pub fn timeline(ui: Ui, w: f64) {
                         })
                     })
                 });
-                chip("Duplicate", false, move || {
-                    ui.with_mut(|s| {
-                        s.change_macro(|v, index| {
-                            let i = index?;
-                            v.insert(i + 1, v[i].clone());
-                            Some(i + 1)
+                icon_text(
+                    Look::Plain,
+                    round::CONTENT_COPY_SVG,
+                    "Duplicate",
+                    true,
+                    move || {
+                        ui.with_mut(|s| {
+                            s.change_macro(|v, index| {
+                                let i = index?;
+                                v.insert(i + 1, v[i].clone());
+                                Some(i + 1)
+                            })
                         })
-                    })
-                });
-                chip("Remove", false, move || {
-                    ui.with_mut(|s| {
-                        s.change_macro(|v, index| {
-                            let i = index?;
-                            v.remove(i);
-                            None
+                    },
+                );
+                icon_text(
+                    Look::Plain,
+                    round::DELETE_OUTLINE_SVG,
+                    "Remove",
+                    true,
+                    move || {
+                        ui.with_mut(|s| {
+                            s.change_macro(|v, index| {
+                                let i = index?;
+                                v.remove(i);
+                                None
+                            })
                         })
-                    })
-                });
+                    },
+                );
             });
         }
         let k = keymap::name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
@@ -339,31 +362,38 @@ pub fn timeline(ui: Ui, w: f64) {
     });
 }
 pub fn actions(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
-        heading("Edit sequence", false);
+    card(w, move || {
+        card_title("Edit sequence");
         let e = ui.get();
         let s = &e.sequence;
         let key = s.key;
         let mode = s.mode;
         if s.index.is_some() {
-            wrap(move || {
-                for (m, text) in [
-                    (Mode::Append, "Append"),
-                    (Mode::Before, "Insert before"),
-                    (Mode::Replace, "Replace"),
-                ] {
-                    chip(text, mode == m, move || {
-                        ui.with_mut(|s| s.sequence.mode = m)
-                    });
-                }
-            });
+            let modes = [
+                (Mode::Append, "Append"),
+                (Mode::Before, "Insert before"),
+                (Mode::Replace, "Replace"),
+            ];
+            group(
+                modes
+                    .iter()
+                    .map(|(m, text)| (text.to_string(), mode == *m, true))
+                    .collect(),
+                move |i| ui.with_mut(|s| s.sequence.mode = modes[i].0),
+            );
         }
         let label = keymap::name(&e.config, key);
-        chip(format!("Choose key     {label}"), false, move || {
-            ui.with_mut(|s| s.pick(Target::Macro))
+        labelled("Key", move || {
+            opener(
+                wide(),
+                label.clone(),
+                format!("Choose key     {label}"),
+                false,
+                move || ui.with_mut(|s| s.pick(Target::Macro)),
+            )
         });
         wrap(move || {
-            button("Tap", true, true, move || {
+            button("Tap", false, true, move || {
                 ui.with_mut(|s| s.insert_steps(chord(key)))
             });
             button("Press", false, key <= 255, move || {
@@ -378,43 +408,69 @@ pub fn actions(ui: Ui, w: f64) {
             MUTED,
         );
     });
-    card(w, PANEL, move || {
-        heading("Delay", false);
+    card(w, move || {
+        card_title("Delay");
         let e = ui.get();
-        let value = e.sequence.delay.parse::<u16>().ok().filter(|v| *v <= 9999);
-        compost_ui::key(e.sequence.epoch, || {
-            field(
-                "Milliseconds · 0 to 9999",
-                e.sequence.delay.clone(),
-                move |v| ui.with_mut(|s| s.sequence.delay = v),
-            )
-        });
-        button("Add delay", false, value.is_some(), move || {
-            if let Some(ms) = value {
-                ui.with_mut(|s| s.insert_steps(vec![Item::Wait(ms)]))
-            }
-        });
+        let value = work_out(&e.sequence.delay, "ms")
+            .map(f64::round)
+            .filter(|v| (0. ..=9999.).contains(v))
+            .map(|v| v as u16);
+        let wrong = value.is_none() && !e.sequence.delay.is_empty();
+        with_action(
+            "Wait",
+            move || {
+                let e = ui.get();
+                compost_ui::key(e.sequence.epoch, || {
+                    written(
+                        wide(),
+                        "Milliseconds · 0 to 9999".into(),
+                        e.sequence.delay.clone(),
+                        "ms",
+                        wrong,
+                        move |v| ui.with_mut(|s| s.sequence.delay = v),
+                    )
+                });
+            },
+            move || {
+                button("Add delay", false, value.is_some(), move || {
+                    if let Some(ms) = value {
+                        ui.with_mut(|s| s.insert_steps(vec![Item::Wait(ms)]))
+                    }
+                })
+            },
+        );
+        note("0 to 9999 ms", if wrong { WARN } else { MUTED });
     });
-    card(w, PANEL, move || {
-        heading("Keyboard text", false);
+    card(w, move || {
+        card_title("Keyboard text");
         let e = ui.get();
-        compost_ui::key(e.sequence.epoch, || {
-            text_input(
-                "US keyboard text",
-                e.sequence.text.clone(),
-                true,
-                move |v| ui.with_mut(|s| s.sequence.text = v),
-            )
-        });
         let text = Item::text(&e.sequence.text);
-        if text.is_none() && !e.sequence.text.is_empty() {
+        let wrong = text.is_none() && !e.sequence.text.is_empty();
+        with_action(
+            "US keyboard text",
+            move || {
+                let e = ui.get();
+                compost_ui::key(e.sequence.epoch, || {
+                    text_input(
+                        "US keyboard text",
+                        e.sequence.text.clone(),
+                        true,
+                        move |v| ui.with_mut(|s| s.sequence.text = v),
+                    )
+                });
+            },
+            move || {
+                let text = text.clone();
+                button("Add text", false, text.is_some(), move || {
+                    if let Some(t) = text.clone() {
+                        ui.with_mut(|s| s.insert_steps(vec![t]))
+                    }
+                })
+            },
+        );
+        if wrong {
             note("Use Type text for characters outside the US layout.", WARN);
         }
-        button("Add text", false, text.is_some(), move || {
-            if let Some(t) = text.clone() {
-                ui.with_mut(|s| s.insert_steps(vec![t]))
-            }
-        });
     });
 }
 

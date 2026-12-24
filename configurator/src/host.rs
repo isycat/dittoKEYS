@@ -24,13 +24,12 @@ mod desktop {
     use super::*;
     use compost_components::{
         canvas::{CanvasPaint, DrawScope, canvas},
-        md3::menus::{MenuController, MenuPlacement, menu_anchor, menu_item},
-        shape_def::{RoundedCorner, Shape},
+        md3::menus::{MenuController, MenuPlacement},
     };
     use compost_ui::{PluginContext, winit::window::Icon};
-    const FRAME: u32 = 0x1f2026;
-    const CONTROL: u32 = 0xa3a7b3;
-    const HEIGHT: f64 = 40.;
+    const FRAME: u32 = RAISED;
+    const CONTROL: u32 = MUTED;
+    const HEIGHT: f64 = BAR;
 
     // A plain keyboard silhouette for the desktop task switcher.
     pub(super) fn keyboard_icon() -> Option<Icon> {
@@ -148,13 +147,13 @@ mod desktop {
         let hot =
             enabled && interaction.with(|s| s.is_hovered() || s.is_pressed() || s.is_focused());
         let (bg, ink) = if !enabled {
-            (FRAME, 0x5a5e6a)
+            (FRAME, CONTROL)
         } else if selected {
-            (0x42405a, ACCENT)
+            (ACCENT_BG, ON_ACCENT_BG)
         } else if hot && glyph == Glyph::Close {
-            (0xc42b1c, 0xffffff)
+            (CLOSE_HOT, WHITE)
         } else if hot {
-            (0x2a2c35, 0xe4e6ec)
+            (CHIP, INK)
         } else {
             (FRAME, CONTROL)
         };
@@ -169,22 +168,19 @@ mod desktop {
                 ..Default::default()
             }))
             .style(fill(bg))
-            .shape(rounded(if height == HEIGHT { 0. } else { 4. }))
+            .shape(rounded(if height == HEIGHT { 0. } else { GAP_XS }))
             .content_alignment(Alignment::Center)
             .child(move || {
-                canvas(move |scope: DrawScope| glyph.paint(scope, color(ink)))
-                    .modifier(size(icon, icon));
+                let tint = faint(ink, if enabled { 1. } else { OFF });
+                canvas(move |scope: DrawScope| glyph.paint(scope, tint)).modifier(size(icon, icon));
             });
     }
     fn main_menu(ui: Ui) {
         let controller = remember(MenuController::new);
-        menu_anchor()
-            .controller(controller)
-            .container_color(color(HIGH))
-            .shape(rounded(16.))
-            .max_height(compost_ui::Px::from(Dp(498.)))
-            .placement(MenuPlacement::BelowStart)
-            .anchor_content(move || {
+        menu(
+            controller,
+            MenuPlacement::BelowStart,
+            move || {
                 control(
                     Glyph::Menu,
                     "Main menu",
@@ -192,8 +188,8 @@ mod desktop {
                     controller.with(MenuController::is_open),
                     move || controller.with_mut(MenuController::toggle),
                 );
-            })
-            .menu_content(move |menu| {
+            },
+            move |scope| {
                 let active = ui.with(|s| s.page);
                 for (page, label) in [
                     (Page::Keymap, "Keymap"),
@@ -207,14 +203,12 @@ mod desktop {
                     (Page::Ide, "Firmware IDE"),
                     (Page::Update, "Firmware tools"),
                 ] {
-                    menu_item()
-                        .menu(menu)
-                        .label(label)
-                        .selected(active == page)
-                        .height(Dp(38.))
-                        .on_click(move || ui.with_mut(|s| s.navigate(page)));
+                    menu_row(scope, label, active == page, move || {
+                        ui.with_mut(|s| s.navigate(page))
+                    });
                 }
-            });
+            },
+        );
     }
     fn restore(ui: Ui, undo: bool, count: usize) {
         ui.with_mut(|s| {
@@ -242,12 +236,10 @@ mod desktop {
             false,
             move || restore(ui, undo, 1),
         );
-        menu_anchor()
-            .controller(controller)
-            .container_color(color(HIGH))
-            .shape(rounded(16.))
-            .placement(MenuPlacement::BelowEnd)
-            .anchor_content(move || {
+        menu(
+            controller,
+            MenuPlacement::BelowEnd,
+            move || {
                 control(
                     Glyph::Down,
                     if undo { "Undo history" } else { "Redo history" },
@@ -255,19 +247,16 @@ mod desktop {
                     controller.with(MenuController::is_open),
                     move || controller.with_mut(MenuController::toggle),
                 );
-            })
-            .menu_content(move |menu| {
+            },
+            move |scope| {
                 for n in 1..=count {
-                    menu_item()
-                        .menu(menu)
-                        .label(format!(
-                            "{label} {n} {}",
-                            if n == 1 { "edit" } else { "edits" }
-                        ))
-                        .height(Dp(36.))
-                        .on_click(move || restore(ui, undo, n));
+                    let edits = if n == 1 { "edit" } else { "edits" };
+                    menu_row(scope, format!("{label} {n} {edits}"), false, move || {
+                        restore(ui, undo, n)
+                    });
                 }
-            });
+            },
+        );
     }
     fn window_action(action: fn(&compost_ui::DesktopPlatformContext)) {
         if let Some(context) = PluginContext::current() {
@@ -349,28 +338,13 @@ mod desktop {
     }
 
     pub fn bar(ui: Ui) {
-        let top = RoundedCorner::relative(0., Dp(10.), 2.);
-        let bottom = RoundedCorner::relative(0., Dp(0.), 2.);
         surface()
-            .modifier(Modifier::new().fill_max_width().height(Dp(HEIGHT + 1.)))
-            .shape(Shape::RoundedRectangle {
-                top_left: top,
-                top_right: top,
-                bottom_left: bottom,
-                bottom_right: bottom,
-            })
-            .style(SurfaceStyle::FilledOutlined {
-                fill_color: color(FRAME),
-                border_color: color(0x2a2c35),
-                border_width: Dp(1.),
-            })
+            .modifier(wide().height(Dp(HEIGHT)))
+            .shape(rounded(0.))
+            .style(fill(FRAME))
             .child(move || {
                 row()
-                    .modifier(
-                        Modifier::new()
-                            .fill_max_size()
-                            .padding_symmetric(Dp(1.), Dp(0.)),
-                    )
+                    .modifier(Modifier::new().fill_max_size())
                     .cross_axis_alignment(CrossAxisAlignment::Center)
                     .children(move || {
                         let running = ui.with(|s| s.files.loader_running());
@@ -380,11 +354,15 @@ mod desktop {
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .children(|| {
                                 spacer().modifier(size(
-                                    if cfg!(target_os = "macos") { 72. } else { 4. },
+                                    if cfg!(target_os = "macos") {
+                                        72.
+                                    } else {
+                                        GAP_XS
+                                    },
                                     1.,
                                 ));
-                                symbol(round::KEYBOARD_SVG, ACCENT, 16.);
-                                weighted("dittoKEYS", 11., CONTROL, 400);
+                                symbol(round::KEYBOARD_SVG, ACCENT, ICON_L);
+                                line("dittoKEYS", LABEL_TEXT, INK);
                             });
                         spacer().modifier(caption(ui, size(8., HEIGHT)));
                         main_menu(ui);
@@ -416,7 +394,7 @@ mod tests {
             s
         });
         material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+            .theme(|| MaterialTheme::from_color_scheme(scheme()))
             .child(move || {
                 surface()
                     .modifier(Modifier::new().fill_max_size())
@@ -433,9 +411,9 @@ mod tests {
                                         s.page == Page::Layout,
                                     )
                                 });
-                                title(format!("History {undo} {redo}"), 14., INK);
+                                line(format!("History {undo} {redo}"), BODY, INK);
                                 if layout {
-                                    title("Layout open", 14., INK);
+                                    line("Layout open", BODY, INK);
                                 }
                             });
                     });

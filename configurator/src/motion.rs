@@ -1,7 +1,8 @@
 //! Material Expressive selection and press feedback. Only this modifier reads
 //! the animated values. Hit testing, labels and measured bounds stay fixed.
-use super::{color, editor};
+use super::{controls::*, editor};
 use compost_components::{
+    canvas::{DrawScope, draw_behind},
     modifier::ModifierExt as _,
     shape_def::{RoundedCorner, Shape},
 };
@@ -11,25 +12,25 @@ use compost_ui::{
     modifier::ModifierCapabilityExt as _, with_frame_time,
 };
 
+/// The mark behind a place in the rail.
 pub fn indicator(
     m: Modifier,
     selected: bool,
     interaction: State<InteractionState>,
-    active: u32,
-    idle: u32,
     radius: f64,
 ) -> Modifier {
     m.push_build(Indicator {
         selected,
         interaction,
-        active,
-        idle,
+        active: ACCENT_BG,
+        idle: None,
         radius,
-        ends: None,
         resting_radius: radius,
+        ends: None,
     })
 }
 
+/// One option of a connected group. The chosen one is round all over.
 pub fn segmented(
     m: Modifier,
     selected: bool,
@@ -43,30 +44,30 @@ pub fn segmented(
         selected,
         interaction,
         active,
-        idle,
-        radius: 20.,
+        idle: Some(idle),
+        radius: 16.,
+        resting_radius: 4.,
         ends: Some((first, last)),
-        resting_radius: 8.,
     })
 }
 
-pub fn button(
+/// A pill that squares its corners while it is pressed.
+pub fn squaring(
     m: Modifier,
-    selected: bool,
     interaction: State<InteractionState>,
-    active: u32,
-    idle: u32,
+    ground: u32,
     radii: [f64; 2],
 ) -> Modifier {
-    m.push_build(Indicator {
-        selected,
+    m.push_build(Squaring {
         interaction,
-        active,
-        idle,
-        radius: radii[1],
-        resting_radius: radii[0],
-        ends: Some((false, false)),
+        ground,
+        radii,
     })
+}
+
+/// The track and knob of a switch.
+pub fn knob(m: Modifier, on: bool, interaction: State<InteractionState>) -> Modifier {
+    m.push_build(Knob { on, interaction })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,54 +121,57 @@ impl Pose {
         *self != goal
     }
 }
+/// Follow the target with the shared springs. Only the modifier that reads
+/// the result repaints.
+fn follow(ctx: &mut ModifierBuildContext, target: Pose) -> Pose {
+    let enabled = ctx.state(editor::motion_enabled).get();
+    let goal = ctx.state(|| target);
+    let pose = ctx.state(|| target);
+    goal.set_if_changed(target);
+    if !enabled {
+        return target;
+    }
+    let current = pose.get();
+    if current != target {
+        // The context keeps a single task while attached. It reads the
+        // latest goal each frame and exits as soon as both springs settle.
+        ctx.launch(async move {
+            let mut last = None;
+            loop {
+                let running = with_frame_time(|now| {
+                    let dt = last.replace(now).map_or(1. / 60., |then| {
+                        now.saturating_duration_since(then).as_secs_f32()
+                    });
+                    let end = goal.get();
+                    pose.with_mut(|p| p.advance(end, dt))
+                })
+                .await;
+                if !running {
+                    break;
+                }
+            }
+        });
+    }
+    current
+}
 struct Indicator {
     selected: bool,
     interaction: State<InteractionState>,
     active: u32,
-    idle: u32,
+    idle: Option<u32>,
     radius: f64,
     ends: Option<(bool, bool)>,
     resting_radius: f64,
 }
 impl BuildModifierNode for Indicator {
     fn materialize(&self, ctx: &mut ModifierBuildContext) -> Option<Modifier> {
-        let enabled = ctx.state(editor::motion_enabled).get();
-        let (pressed, hovered) = self.interaction.with(|s| (s.is_pressed(), s.is_hovered()));
-        let target = Pose::at((self.selected, pressed));
-        let goal = ctx.state(|| target);
-        let pose = ctx.state(|| target);
-        goal.set_if_changed(target);
-        let current = if enabled { pose.get() } else { target };
-        if current != target {
-            // The context keeps a single task while attached. It reads the
-            // latest goal each frame and exits as soon as both springs settle.
-            ctx.launch(async move {
-                let mut last = None;
-                loop {
-                    let running = with_frame_time(|now| {
-                        let dt = last.replace(now).map_or(1. / 60., |then| {
-                            now.saturating_duration_since(then).as_secs_f32()
-                        });
-                        let end = goal.get();
-                        pose.with_mut(|p| p.advance(end, dt))
-                    })
-                    .await;
-                    if !running {
-                        break;
-                    }
-                }
-            });
-        }
+        let pressed = self.interaction.with(InteractionState::is_pressed);
+        let current = follow(ctx, Pose::at((self.selected, pressed)));
         let selection = current.selection.value;
         let press = current.press.value.clamp(0., 1.);
         let t = selection.clamp(0., 1.);
-        let mut fill = color(self.idle).lerp(&color(self.active), t);
-        if hovered || pressed || press > 0. {
-            fill = fill.lerp(
-                &color(0xffffff),
-                0.045 * hovered as u8 as f32 + 0.07 * press,
-            );
-        }
+        let rest = state_ground(self.idle, self.interaction);
+        let fill = rest.lerp(&state_ground(Some(self.active), self.interaction), t);
         let (first, last) = self.ends.unwrap_or((true, true));
         let corner = |cap: bool| {
             let end = if cap {
@@ -183,17 +187,51 @@ impl BuildModifierNode for Indicator {
             top_right: corner(last),
             bottom_right: corner(last),
         };
-        let reveal = if self.ends.is_none() {
+        let reveal = if self.ends.is_none() && self.selected {
             0.32 * (1. - t)
         } else {
             0.
         };
-        let scale = if enabled {
-            [1. - reveal - 0.085 * press, 1. - 0.095 * press]
-        } else {
-            [1.; 2]
-        };
-        Some(Modifier::new().background_with_scaled_shape(fill, shape, scale))
+        Some(Modifier::new().background_with_scaled_shape(fill, shape, [1. - reveal, 1.]))
+    }
+}
+struct Squaring {
+    interaction: State<InteractionState>,
+    ground: u32,
+    radii: [f64; 2],
+}
+impl BuildModifierNode for Squaring {
+    fn materialize(&self, ctx: &mut ModifierBuildContext) -> Option<Modifier> {
+        let pressed = self.interaction.with(InteractionState::is_pressed);
+        let press = follow(ctx, Pose::at((false, pressed))).press.value;
+        let [rest, end] = self.radii;
+        let radius = (rest + (end - rest) * f64::from(press)).max(0.);
+        Some(Modifier::new().background_with_shape(
+            state_ground(Some(self.ground), self.interaction),
+            rounded(radius),
+        ))
+    }
+}
+struct Knob {
+    on: bool,
+    interaction: State<InteractionState>,
+}
+impl BuildModifierNode for Knob {
+    fn materialize(&self, ctx: &mut ModifierBuildContext) -> Option<Modifier> {
+        let t = follow(ctx, Pose::at((self.on, false)))
+            .selection
+            .value
+            .clamp(0., 1.);
+        let track = state_ground(Some(ACCENT_BG), self.interaction)
+            .lerp(&state_ground(Some(ACCENT), self.interaction), t);
+        let knob = color(INK).lerp(&color(HIGH), t);
+        Some(draw_behind(Modifier::new(), move |scope: DrawScope| {
+            let (w, h) = (scope.width, scope.height);
+            // The knob keeps a twelfth of the height round it on every side.
+            let inset = h / 12.;
+            scope.draw_round_rect([0., 0.], [w, h], h / 2., track);
+            scope.draw_circle([h / 2. + (w - h) * t, h / 2.], h / 2. - inset, knob);
+        }))
     }
 }
 #[cfg(test)]

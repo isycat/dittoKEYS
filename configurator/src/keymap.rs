@@ -160,6 +160,14 @@ fn preview(e: &Editor, led: Led) -> Preview {
     let c = &*e.config;
     let mut light = c.light;
     light.show_paint |= c.paint_mode;
+    if e.page == Page::Lighting
+        && e.lights == crate::editor::Lights::Indicators
+        && (light.zone != 3 || light.indicators_over_off)
+    {
+        // Their own tab shows them without the effect around them.
+        light.zone = 3;
+        light.indicators_over_off = true;
+    }
     let d = &e.info().defaults;
     let game = e.game_active();
     let indicator = match led.key {
@@ -433,7 +441,7 @@ fn picker_finds_full_shift_text_and_aliases() {
     assert!(matches_query(&c, 80, "Navigation", "←", "left"));
     assert!(name(&c, 0x7e15).starts_with('⇧'));
 }
-use stage::{info, legends, origin, shorten};
+use stage::{legends, origin, shorten};
 fn physical(e: &Editor) -> String {
     key_position(e, e.key)
 }
@@ -448,49 +456,20 @@ fn key_position(e: &Editor, k: usize) -> String {
     }
     name(&e.config, code)
 }
-fn section(width: f64, content: impl Fn() + Send + Sync + 'static) {
-    let content = std::sync::Arc::new(content);
-    surface()
-        .modifier(Modifier::new().width(Dp(width)))
-        .style(fill(WELL))
-        .shape(rounded(28.))
-        .child(move || {
-            let content = content.clone();
-            column()
-                .modifier(Modifier::new().fill_max_width().padding_all(Dp(20.)))
-                .item_spacing(Dp(12.))
-                .children(move || content());
-        });
+/// What the picker's target sends now.
+fn current(e: &Editor) -> u16 {
+    let c = &*e.config;
+    match e.target {
+        Target::Key => c.map.keys[e.layer][e.key].code,
+        Target::Tap(i) => c.settings.tap_hold[i].0,
+        Target::Hold(i) => c.settings.tap_hold[i].1,
+        Target::Dance(i) => c.settings.dance[i],
+        Target::Game => c.game.target,
+        Target::Mask => c.settings.mask.into(),
+        Target::Macro => e.sequence.key,
+    }
 }
-fn choice(label: &'static str, selected: bool, click: impl Fn() + Send + Sync + 'static) {
-    surface()
-        .shape(rounded(if selected { 18. } else { 8. }))
-        .modifier(Modifier::new().height(Dp(36.)))
-        .style(if selected {
-            fill(0x37364b)
-        } else {
-            SurfaceStyle::Outlined {
-                color: color(0x363545),
-                width: Dp(1.),
-            }
-        })
-        .content_alignment(Alignment::Center)
-        .accessibility_label(label)
-        .on_click(click)
-        .child(move || {
-            row()
-                .modifier(Modifier::new().padding_symmetric(Dp(14.), Dp(0.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(4.))
-                .children(move || {
-                    if selected {
-                        symbol(round::CHECK_SVG, 0xe4ddff, 16.)
-                    }
-                    weighted(label, 14., if selected { 0xe4ddff } else { INK }, 500)
-                });
-        });
-}
-fn tile(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
+fn assignable(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
     let code = if (1..=255).contains(&id) && e.mods & 15 != 0 {
         id | (e.mods << 8)
     } else {
@@ -498,11 +477,11 @@ fn tile(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
     };
     let enabled = e.target.accepts(code);
     let bg = match origin(e, id) {
-        Some(0x5fb3cc) => 0x1e4652,
+        Some(board::FROM_BOARD) => TEAL_BG,
         Some(_) => ACCENT_BG,
-        _ => HIGH,
+        _ => PIECE,
     };
-    let m = size(width, 58.);
+    let m = Modifier::new().width(Dp(width));
     let m = if enabled && e.target == Target::Key {
         m.push_pointer_preview_input(Drag(ui, Source::Picker(code)))
     } else {
@@ -521,102 +500,87 @@ fn tile(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
         _ if code != id => name(&e.config, code),
         _ => label.clone(),
     };
-    let text = shorten(&text, width - 18., 15.);
-    let caption = shorten(&caption, width - 18., 11.5);
-    let m = m.background_with_shape(color(bg), rounded(16.)).clickable(
-        compost_foundation::modifier::ClickableArgs {
-            enabled,
-            label: Some(format!("Assign {label}")),
-            on_click: (move || ui.with_mut(|s| s.assign(code))).into(),
-            ..Default::default()
-        },
+    let room = width - 2. * CARD_GAP;
+    let [title, small] = [CARD_TITLE, CAPTION].map(Type::size);
+    tile(
+        m,
+        bg,
+        [shorten(&text, room, title), shorten(&caption, room, small)],
+        format!("Assign {label}"),
+        current(e) == code,
+        enabled,
+        move || ui.with_mut(|s| s.assign(code)),
     );
-    column()
-        .modifier(m.padding_symmetric(Dp(10.), Dp(8.)))
-        .item_spacing(Dp(8.))
-        .children(move || {
-            weighted(&text, 15., if enabled { INK } else { MUTED }, 700);
-            weighted(&caption, 11.5, MUTED, 400)
-        });
 }
 fn picker(ui: Ui, width: f64) {
-    section(width, move || {
+    // Three rows of tiles hold their place; a longer group grows the card
+    // before it scrolls.
+    const ROWS: [f64; 2] = [3., 6.];
+    card(width, move || {
         let e = ui.get();
-        row()
-            .modifier(Modifier::new().fill_max_width())
-            .item_spacing(Dp(8.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                let e = ui.get();
-                let target = if e.target == Target::Key {
-                    physical(&e)
-                } else {
-                    e.target_label(e.target)
-                };
-                weighted(format!("Assign to {target}"), 18., INK, 600);
-                if width > 470. && e.target == Target::Key {
-                    spacer().modifier(Modifier::new().weight(1.));
-                    weighted("click or drag onto any key", 13., MUTED, 400)
-                }
-            });
-        compost_ui::key(e.epoch, || {
-            compost_components::md3::text_field::text_field()
-                .modifier(Modifier::new().fill_max_width().height(Dp(52.)))
-                .min_width(Dp(0.))
-                .min_height(Dp(52.))
-                .padding(Dp(10.))
-                .horizontal_padding(Dp(20.))
-                .font_size(Dp(16.))
-                .initial_text(e.query.clone())
-                .accessibility_label("Search keys, actions, characters…")
-                .placeholder("Search keys, actions, characters…")
-                .show_scrollbar(false)
-                .show_indicator(false)
-                .background_color(color(CHIP))
-                .text_color(color(INK))
-                .shape(rounded(26.))
-                .on_change(move |s: String| {
-                    ui.with_mut(|e| e.query = s.clone());
-                    s
-                });
+        let target = if e.target == Target::Key {
+            physical(&e)
+        } else {
+            e.target_label(e.target)
+        };
+        let drag = e.target == Target::Key;
+        titled(format!("Assign to {target}"), move || {
+            if drag {
+                line("click or drag onto any key", CAPTION, MUTED)
+            }
         });
-        flow_row()
-            .item_spacing(Dp(8.))
-            .line_spacing(Dp(8.))
-            .children(move || {
-                let e = ui.get();
-                for (i, (cat, _)) in GROUPS.iter().enumerate() {
-                    choice(cat, e.category == i && e.query.is_empty(), move || {
-                        ui.with_mut(|s| {
-                            s.category = i;
-                            s.query.clear();
-                            s.epoch += 1;
-                        })
-                    });
-                }
-            });
+        compost_ui::key(e.epoch, || {
+            search(
+                "Search keys, actions, characters…",
+                e.query.clone(),
+                move |s| ui.with_mut(|e| e.query = s),
+                move || {
+                    ui.with_mut(|s| {
+                        s.query.clear();
+                        s.epoch += 1;
+                    })
+                },
+            )
+        });
+        wrap(move || {
+            let e = ui.get();
+            for (i, (cat, _)) in GROUPS.iter().enumerate() {
+                chip(*cat, e.category == i && e.query.is_empty(), move || {
+                    ui.with_mut(|s| {
+                        s.category = i;
+                        s.query.clear();
+                        s.epoch += 1;
+                    })
+                });
+            }
+        });
         if e.target == Target::Key
             && GROUPS[e.category].0 == "Type text"
             && e.query.trim().is_empty()
         {
-            info(
+            note(
                 "Select a text to assign it. ⇧ shows what the key types with Shift.",
-                13.,
                 MUTED,
             );
         }
-        let cols = ((width - 32.) / 104.).floor().max(1.);
-        let tile_width = ((width - 32.) / cols).floor() - 8.;
+        let room = inside(width);
+        let cols = ((room + GAP_S) / (TILE[0] + GAP_S)).floor().max(1.);
+        // Widen the tiles only where a phone-sized window leaves a ragged edge.
+        let tile_width = if room < TWO_COLUMNS / 2. {
+            ((room + GAP_S) / cols).floor() - GAP_S
+        } else {
+            TILE[0]
+        };
         let scroll = remember(ScrollableController::new);
+        let [least, most] = ROWS.map(|n| Dp(n * (TILE[1] + GAP_S) - GAP_S));
         flow_row()
             .modifier(
-                Modifier::new()
-                    .fill_max_width()
-                    .height(Dp(340.))
+                wide()
+                    .size_in(None, None, Some(least), Some(most))
                     .vertical_scroll(scroll),
             )
-            .item_spacing(Dp(8.))
-            .line_spacing(Dp(8.))
+            .item_spacing(Dp(GAP_S))
+            .line_spacing(Dp(GAP_S))
             .children(move || {
                 let e = ui.get();
                 let mut count = 0;
@@ -663,7 +627,7 @@ fn picker(ui: Ui, width: f64) {
                                 continue;
                             }
 
-                            tile(ui, &e, id, label, tile_width);
+                            assignable(ui, &e, id, label, tile_width);
                             count += 1;
                         }
                     }
@@ -674,12 +638,12 @@ fn picker(ui: Ui, width: f64) {
             });
         if e.target != Target::Mask {
             wrap(move || {
-                title("Add modifiers", 13., MUTED);
+                line("Add modifiers", BODY, MUTED);
                 for (i, m) in ["Ctrl", "Shift", "Alt", "Win", "Right side"]
                     .into_iter()
                     .enumerate()
                 {
-                    choice(m, e.mods & (1 << i) != 0, move || {
+                    chip(m, e.mods & (1 << i) != 0, move || {
                         ui.with_mut(|s| s.mods ^= 1 << i)
                     })
                 }
@@ -726,22 +690,24 @@ fn description(e: &Editor, code: u16) -> String {
     }
 }
 fn detail(ui: Ui, width: f64) {
-    section(width, move || {
+    card(width, move || {
         let e = ui.get();
         let (k, l) = (e.key, e.layer);
         let c = &*e.config;
         let key = physical(&e);
         if e.target != Target::Key {
-            title(e.target_label(e.target), 18., INK);
+            card_title(e.target_label(e.target));
             note("Choose a key or chord for this action.", MUTED);
-            chip("Cancel", false, move || {
-                ui.with_mut(|s| {
-                    s.navigate(if s.target == Target::Macro {
-                        Page::Macros
-                    } else if s.target == Target::Game {
-                        Page::Game
-                    } else {
-                        Page::Behaviour
+            wrap(move || {
+                button("Cancel", false, true, move || {
+                    ui.with_mut(|s| {
+                        s.navigate(if s.target == Target::Macro {
+                            Page::Macros
+                        } else if s.target == Target::Game {
+                            Page::Game
+                        } else {
+                            Page::Behaviour
+                        })
                     })
                 })
             });
@@ -768,117 +734,64 @@ fn detail(ui: Ui, width: f64) {
         } else {
             stock
         };
-        let (main, sub) = legends(&e, r.binding.code);
-        let big = shorten(&main, 60., 20.);
-        let subtitle = shorten(&sub, 60., 11.);
         let (label, help) = full_name(&e, code);
-        let physical = format!("{} layer · key “{}”", layer(c.map.layers[l].name), key);
+        card_title(label.clone());
+        let position = format!("{} layer · key “{}”", layer(c.map.layers[l].name), key);
+        let legend = legends(&e, r.binding.code);
         row()
-            .modifier(Modifier::new().fill_max_width())
-            .item_spacing(Dp(16.))
+            .modifier(wide())
+            .item_spacing(Dp(CARD_ICON_GAP))
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(move || {
-                let big = big.clone();
-                let subtitle = subtitle.clone();
+                cap(&legend);
+                let (label, help, position) = (label.clone(), help.clone(), position.clone());
                 column()
-                    .modifier(
-                        stage::face(size(84., 84.), 84., 22., 0x1b1a24, None)
-                            .padding_symmetric(Dp(12.), Dp(10.)),
-                    )
+                    .modifier(weight(1.))
+                    .item_spacing(Dp(2.))
                     .children(move || {
-                        weighted(big.clone(), 20., INK, 600);
-                        spacer().modifier(Modifier::new().weight(1.));
-                        weighted(subtitle.clone(), 11., MUTED, 500);
-                    });
-                let label = label.clone();
-                let help = help.clone();
-                let physical = physical.clone();
-                column()
-                    .modifier(Modifier::new().weight(1.))
-                    .item_spacing(Dp(4.))
-                    .children(move || {
-                        let e = ui.get();
-                        weighted(physical.clone(), 13., MUTED, 400);
-                        if label.chars().count() as f64 * 12. < width - 140. {
-                            weighted(label.clone(), 24., INK, 600)
-                        } else {
-                            info(&label, 21., INK)
-                        }
+                        para(position.clone(), BODY, MUTED);
+                        para(label.clone(), VALUE, INK);
                         if !help.is_empty() {
-                            info(&help, 13., MUTED)
-                        }
-                        if let Some(source) = origin(&e, code) {
-                            let board = source == 0x5fb3cc;
-                            let ink = if board { 0xc7ecf9 } else { 0xe3ddff };
-                            surface()
-                                .style(fill(if board { 0x1e4652 } else { ACCENT_BG }))
-                                .shape(rounded(8.))
-                                .child(move || {
-                                    row()
-                                        .modifier(
-                                            Modifier::new().padding_symmetric(Dp(10.), Dp(4.)),
-                                        )
-                                        .item_spacing(Dp(4.))
-                                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                                        .children(move || {
-                                            symbol(
-                                                if board {
-                                                    round::MEMORY_SVG
-                                                } else {
-                                                    round::PERSON_SVG
-                                                },
-                                                ink,
-                                                15.,
-                                            );
-                                            weighted(
-                                                if board {
-                                                    format!(
-                                                        "Board · {}",
-                                                        ui.with(|s| s.info().id.clone())
-                                                    )
-                                                } else {
-                                                    "Yours · isycat".to_string()
-                                                },
-                                                12.,
-                                                ink,
-                                                600,
-                                            )
-                                        });
-                                });
+                            para(help.clone(), CAPTION, MUTED)
                         }
                     });
             });
-        column()
-            .item_spacing(Dp(6.))
-            .modifier(Modifier::new().fill_max_width())
-            .children(move || {
-                for (label, id) in [("Your default", defaults), ("Board stock", stock)] {
-                    row()
-                        .item_spacing(Dp(14.))
-                        .modifier(Modifier::new().fill_max_width())
-                        .children(move || {
-                            column()
-                                .modifier(Modifier::new().width(Dp(78.)))
-                                .children(move || weighted(label, 14., MUTED, 400));
-                            column()
-                                .modifier(Modifier::new().weight(1.))
-                                .children(move || info(ui.with(|s| description(s, id)), 14., INK));
+        if let Some(source) = origin(&e, code) {
+            let id = e.info().id.clone();
+            source_badge((source == board::FROM_BOARD).then_some(id.as_str()));
+        }
+        match r.binding.code {
+            0x7e0a..=0x7e0d => {
+                let i = usize::from(r.binding.code - 0x7e0a);
+                let (tap, hold) = c.settings.tap_hold[i];
+                row()
+                    .modifier(wide())
+                    .item_spacing(Dp(GAP))
+                    .children(move || {
+                        panels::choose_above(ui, "Tap", Target::Tap(i), tap);
+                        panels::choose_above(ui, "Hold", Target::Hold(i), hold);
+                    });
+                let used = format!("Slot TH{}. Every key that uses it changes too.", i + 1);
+                row()
+                    .modifier(wide())
+                    .item_spacing(Dp(GAP))
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .children(move || {
+                        para_at(weight(1.), used.clone(), NOTE, MUTED);
+                        open(ui, Look::Text, "Edit tap/hold", |s| {
+                            s.behaviour = 2;
+                            s.navigate(Page::Behaviour)
                         });
-                }
-            });
-        wrap(move || {
-            if code != defaults {
-                choice("Reset", false, move || ui.with_mut(|s| s.assign(defaults)))
+                    });
             }
-            if l > 0 {
-                choice("Make transparent", code == 1, move || {
-                    ui.with_mut(|s| s.assign(1))
-                })
+            0x5221..=0x5224 => note("Active while held", TEAL),
+            0x7e00 | 0x7e01 if custom.is_none_or(|k| k.help.is_empty()) => {
+                note("Hold Ctrl and Shift to use this action.", TEAL)
             }
-            choice("Disable key", code == 0, move || {
-                ui.with_mut(|s| s.assign(0))
-            });
-        });
+            0x7c00 => note("Enters the bootloader immediately.", WARN),
+            0x7e06 => note("Hold for 500 ms and release to enter the bootloader.", WARN),
+            _ => {}
+        }
         if r.source != l {
             note(
                 format!(
@@ -893,76 +806,104 @@ fn detail(ui: Ui, width: f64) {
                 TEAL,
             );
         }
-        match r.binding.code {
-            0x7700..=0x7707 => chip("Edit macro", false, move || {
-                ui.with_mut(|s| s.open_macro(usize::from(r.binding.code - 0x7700)))
-            }),
-            0x5221..=0x5224 => note("Active while held", TEAL),
-            0x7e00 | 0x7e01 if custom.is_none_or(|k| k.help.is_empty()) => {
-                note("Hold Ctrl and Shift to use this action.", TEAL)
+        property("Your default", description(&e, defaults));
+        property("Board stock", description(&e, stock));
+        let bound = r.binding.code;
+        wrap(move || {
+            if code != defaults {
+                button("Reset", false, true, move || {
+                    ui.with_mut(|s| s.assign(defaults))
+                })
             }
-
-            0x7e07 => choice("Edit tap dance", false, move || {
-                ui.with_mut(|s| {
+            if l > 0 {
+                button("Make transparent", false, code != 1, move || {
+                    ui.with_mut(|s| s.assign(1))
+                })
+            }
+            button("Disable key", false, code != 0, move || {
+                ui.with_mut(|s| s.assign(0))
+            });
+            match bound {
+                0x7700..=0x7707 => button("Edit macro", false, true, move || {
+                    ui.with_mut(|s| s.open_macro(usize::from(bound - 0x7700)))
+                }),
+                0x7e07 => open(ui, Look::Plain, "Edit tap dance", |s| {
                     s.behaviour = 1;
                     s.navigate(Page::Behaviour)
-                })
-            }),
-            0x7e0a..=0x7e0d => choice("Edit tap/hold", false, move || {
-                ui.with_mut(|s| {
-                    s.behaviour = 2;
-                    s.navigate(Page::Behaviour)
-                })
-            }),
-            0x7c00 => info("Enters the bootloader immediately.", 13., WARN),
-            0x7e06 => info(
-                "Hold for 500 ms and release to enter the bootloader.",
-                13.,
-                WARN,
-            ),
-            0x7e0e => choice("Game mode settings", false, move || {
-                ui.with_mut(|s| s.navigate(Page::Game))
-            }),
-            _ => {}
-        }
-        chip("Type text", false, move || {
-            ui.with_mut(|s| {
-                s.navigate(Page::Typing);
-                if (0x7e10..=0x7e1f).contains(&code) {
-                    s.load_text(usize::from(code - 0x7e10))
-                } else if let Some(i) = s
-                    .config
-                    .texts
-                    .iter()
-                    .position(|t| t == &isycat::Text::EMPTY)
-                {
-                    s.load_text(i)
-                }
-            })
+                }),
+                0x7e0e => open(ui, Look::Plain, "Game mode settings", |s| {
+                    s.navigate(Page::Game)
+                }),
+                _ => {}
+            }
         });
-
-        info(
-            format!(
-                "0x{code:04X}   ·   Matrix {}, {}",
-                k / isycat::COLS,
-                k % isycat::COLS
-            ),
-            13.,
-            MUTED,
-        );
+        row()
+            .modifier(wide())
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(move || {
+                icon_text(Look::Text, round::TITLE_SVG, "Type text", true, move || {
+                    ui.with_mut(|s| {
+                        s.navigate(Page::Typing);
+                        if (0x7e10..=0x7e1f).contains(&code) {
+                            s.load_text(usize::from(code - 0x7e10))
+                        } else if let Some(i) = s
+                            .config
+                            .texts
+                            .iter()
+                            .position(|t| t == &isycat::Text::EMPTY)
+                        {
+                            s.load_text(i)
+                        }
+                    })
+                });
+                stretch();
+                line(
+                    format!(
+                        "0x{code:04X}   ·   Matrix {}, {}",
+                        k / isycat::COLS,
+                        k % isycat::COLS
+                    ),
+                    CAPTION,
+                    MUTED,
+                );
+            });
     });
 }
-pub fn panel(ui: Ui, width: f64) {
-    if width < 986. {
-        detail(ui, width);
-        picker(ui, width);
-    } else {
-        let left = ((width - 16.) * 5. / 12.).round();
-        row().item_spacing(Dp(16.)).children(move || {
-            detail(ui, left);
-            picker(ui, width - 16. - left);
+fn open(ui: Ui, kind: Look, label: &'static str, go: fn(&mut Editor)) {
+    act(kind, None, label, label, true, move || ui.with_mut(go))
+}
+/// The key drawn large, with both of its legends.
+fn cap((main, sub): &(String, String)) {
+    let (side, title, small) = (board::CAP, board::CAP_LEGEND, board::LEGEND_SIZE[0]);
+    let room = side - 2. * CARD_GAP;
+    let main = shorten(main, room, title);
+    let sub = shorten(sub, room, small);
+    column()
+        .modifier(
+            stage::face(
+                size(side, side),
+                side,
+                board::CAP_RADIUS,
+                board::FOOT,
+                board::KEY_FOOT,
+            )
+            .padding_symmetric(Dp(CARD_GAP), Dp(GAP)),
+        )
+        .children(move || {
+            line(main.clone(), drawn(title, 700), INK);
+            stretch();
+            line(sub.clone(), drawn(small, 500), board::SUB);
         });
-    }
+}
+pub fn panel(ui: Ui, width: f64) {
+    beside(
+        width,
+        TWO_COLUMNS,
+        vec![
+            (1., std::sync::Arc::new(move |w| detail(ui, w))),
+            (2., std::sync::Arc::new(move |w| picker(ui, w))),
+        ],
+    );
 }
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
@@ -1025,12 +966,12 @@ mod tests {
             let mut e = Editor::default();
             e.navigate(Page::Lighting);
             e.animate = false;
-            e.painting = true;
+            e.lights = crate::editor::Lights::Paint;
             e.slot = Some(0);
             e
         });
         material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+            .theme(|| MaterialTheme::from_color_scheme(scheme()))
             .child(move || {
                 column().children(move || {
                     stage(ui, 498.);
@@ -1041,7 +982,7 @@ mod tests {
                             })
                             .count()
                     });
-                    title(format!("Painted {count}"), 13., INK);
+                    line(format!("Painted {count}"), BODY, INK);
                     chip("Undo stroke", false, move || {
                         ui.with_mut(|s| s.history(true))
                     });
@@ -1078,6 +1019,9 @@ mod tests {
             (undo, undo, PressKeyEventType::Left, "Painted 0"),
             (a, a, PressKeyEventType::Left, "Painted 1"),
             (a, a, PressKeyEventType::Right, "Painted 0"),
+            (a, s, PressKeyEventType::Left, "Painted 2"),
+            // A drag with the right button erases every key it crosses.
+            (a, s, PressKeyEventType::Right, "Painted 0"),
         ] {
             renderer.pointer_move(pointer, from);
             renderer.pointer_press(pointer, from, button);

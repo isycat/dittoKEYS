@@ -210,48 +210,6 @@ impl Check {
     }
 }
 
-use compost_components::md3::list_item::{
-    ListItemDefaults, ListItemPosition, ListItemVerticalAlignment, list_item,
-};
-
-fn item(
-    position: ListItemPosition,
-    asset: Asset,
-    label: &'static str,
-    detail: String,
-    action: impl Fn() + Send + Sync + 'static,
-) {
-    let mut colors = ListItemDefaults::colors(&MaterialColorScheme::dark());
-    colors.container_color = color(PANEL);
-    list_item()
-        .modifier(Modifier::new().fill_max_width())
-        .position(position)
-        .colors(colors)
-        .min_height(Dp(80.))
-        .vertical_alignment(ListItemVerticalAlignment::Center)
-        .leading(move || {
-            surface()
-                .style(fill(CHIP))
-                .shape(rounded(20.))
-                .modifier(size(40., 40.))
-                .content_alignment(Alignment::Center)
-                .child(move || symbol(asset, ACCENT, 22.));
-        })
-        .content(move || weighted(label, 16., INK, 500))
-        .supporting_content(move || {
-            text(detail.clone())
-                .style(compost_components::md3::theme::TextStyle {
-                    font_size: Dp(14.),
-                    line_height: Some(Dp(20.)),
-                    font_weight: 400,
-                    font_family: Some("Roboto"),
-                    letter_spacing: Dp(0.),
-                })
-                .color(color(MUTED));
-        })
-        .trailing(action);
-}
-
 fn action(
     label: &'static str,
     name: &'static str,
@@ -259,43 +217,26 @@ fn action(
     enabled: bool,
     click: impl Fn() + Send + Sync + 'static,
 ) {
-    use compost_components::md3::button::{ButtonSize, ButtonVariant, button};
-    button()
-        .modifier(Modifier::new().width(Dp(152.)))
-        .content_padding(compost_foundation::modifier::Padding::symmetric(
-            Dp(10.),
-            Dp(8.),
-        ))
-        .size(ButtonSize::Small)
-        .variant(if primary {
-            ButtonVariant::Filled
-        } else {
-            ButtonVariant::Tonal
-        })
-        .color(color(if primary { ACCENT } else { 0x343243 }))
-        .content_color(color(if primary { DARK } else { INK }))
-        .animate_pressed_shape(remember(editor::motion_enabled).get())
-        .enabled(enabled)
-        .accessibility_label(name)
-        .on_click(click)
-        .child(move || {
-            text(label).single_line(true);
-        });
+    // While it can't be pressed it isn't the main thing on the page.
+    let look = if primary && enabled {
+        Look::Main
+    } else {
+        Look::Plain
+    };
+    act(look, None, label, name, enabled, click);
 }
 
 fn file(ui: Ui, kind: Kind) {
     let new = kind == Kind::Firmware;
-    let (position, asset, title, name) = if new {
+    let (asset, title, name) = if new {
         (
-            ListItemPosition::First,
             round::MEMORY_SVG,
             "New firmware",
             "Choose new firmware .bin",
         )
     } else {
         (
-            ListItemPosition::Middle,
-            round::KEYBOARD_SVG,
+            round::SETTINGS_BACKUP_RESTORE_SVG,
             "Fallback",
             "Choose fallback .bin",
         )
@@ -325,44 +266,40 @@ fn file(ui: Ui, kind: Kind) {
     } else {
         "Choose fallback"
     };
-    item(position, asset, title, detail, move || {
+    action_row([new, false], asset, MUTED, title, detail, move || {
         row()
             .cross_axis_alignment(CrossAxisAlignment::Center)
-            .item_spacing(Dp(4.))
+            .item_spacing(Dp(GAP_S))
             .children(move || {
                 if selected {
-                    use compost_components::md3::button::{ButtonVariant, button};
-                    button()
-                        .variant(ButtonVariant::Text)
-                        .accessibility_label(if new {
+                    icon_button(
+                        if new {
+                            round::UNDO_SVG
+                        } else {
+                            round::CLOSE_SVG
+                        },
+                        if new {
                             "Return to included firmware"
                         } else {
                             "Remove fallback"
-                        })
-                        .enabled(enabled)
-                        .modifier(Modifier::new().width(Dp(44.)))
-                        .content_padding(compost_foundation::modifier::Padding::symmetric(
-                            Dp(4.),
-                            Dp(4.),
-                        ))
-                        .on_click(move || reset_file(ui, kind))
-                        .child(move || {
-                            symbol(
-                                if new {
-                                    round::UNDO_SVG
-                                } else {
-                                    round::CLOSE_SVG
-                                },
-                                MUTED,
-                                20.,
-                            )
-                        });
+                        },
+                        enabled,
+                        move || reset_file(ui, kind),
+                    );
                 }
-                action(label, name, false, enabled, move || {
+                let click = move || {
                     if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
                         run_file_action(move || platform::open(ui, kind))
                     }
-                });
+                };
+                act(
+                    Look::Plain,
+                    Some(round::FOLDER_OPEN_SVG),
+                    label,
+                    name,
+                    enabled,
+                    click,
+                );
             });
     });
 }
@@ -376,29 +313,6 @@ fn reset_file(ui: Ui, kind: Kind) {
         s.files.simulation.clear(kind);
         s.files.loader.invalidate();
     });
-}
-
-fn progress(percent: Option<u8>) {
-    use compost_components::md3::progress::linear_progress_indicator;
-    column()
-        .modifier(Modifier::new().width(Dp(152.)))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .item_spacing(Dp(6.))
-        .children(move || {
-            if let Some(value) = percent {
-                weighted(format!("{value}%"), 14., ACCENT, 600);
-                linear_progress_indicator()
-                    .accessibility_label("Firmware progress")
-                    .modifier(size(152., 4.))
-                    .progress(f32::from(value) / 100.);
-            } else if editor::motion_enabled() {
-                linear_progress_indicator()
-                    .accessibility_label("Firmware progress")
-                    .modifier(size(152., 4.));
-            } else {
-                weighted("Please wait", 14., MUTED, 500);
-            }
-        });
 }
 
 pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
@@ -520,99 +434,99 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
     let dismissible = error || (!verified && result.is_some());
     let generation = state.generation;
     let reviewing = state.reviewing();
-    column()
-        .modifier(Modifier::new().fill_max_width())
-        .item_spacing(ListItemDefaults::SEGMENTED_GAP)
-        .children(move || {
-            file(ui, Kind::Firmware);
-            file(ui, Kind::Recovery);
-            let port = port.clone();
-            item(
-                ListItemPosition::Last,
-                if error {
-                    round::ERROR_OUTLINE_SVG
-                } else if verified {
-                    round::CHECK_CIRCLE_SVG
-                } else {
-                    round::USB_SVG
-                },
-                status,
-                detail.clone(),
-                move || {
-                    if running {
-                        progress(percent);
-                        return;
-                    }
-                    if reviewing {
-                        return;
-                    }
-                    let port = port.clone();
-                    row()
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .item_spacing(Dp(4.))
-                        .children(move || {
-                            if dismissible {
-                                icon_button(
-                                    round::CLOSE_SVG,
-                                    "Dismiss firmware message",
-                                    true,
-                                    move || {
-                                        if discovery_error {
-                                            #[cfg(windows)]
-                                            dismissed.set(
-                                                ui.with(|s| s.files.loader.port_error.clone()),
-                                            );
-                                        } else {
-                                            ui.with_mut(|s| {
-                                                let current = &mut s.files.loader;
-                                                if current.generation == generation
-                                                    && !current.running
-                                                {
-                                                    current.status = None;
-                                                }
-                                            });
-                                        }
-                                    },
-                                );
-                            }
-                            if verified && !detected {
-                                return;
-                            }
-                            let name = port.clone();
-                            action(label, label, true, single && idle && ready, move || {
-                                #[cfg(feature = "loader-test")]
-                                job::review(ui, name.clone(), false);
-                                #[cfg(not(feature = "loader-test"))]
-                                check(ui, name.clone());
-                            });
+    joined(move || {
+        file(ui, Kind::Firmware);
+        file(ui, Kind::Recovery);
+        let port = port.clone();
+        let (asset, ink) = if error {
+            (round::ERROR_OUTLINE_SVG, ERROR)
+        } else if verified {
+            (round::CHECK_CIRCLE_SVG, GOOD)
+        } else {
+            (round::USB_SVG, MUTED)
+        };
+        action_row(
+            [false, true],
+            asset,
+            ink,
+            status,
+            detail.clone(),
+            move || {
+                if running {
+                    progress_line("Firmware progress", percent);
+                    return;
+                }
+                if reviewing {
+                    return;
+                }
+                let port = port.clone();
+                row()
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .item_spacing(Dp(GAP_S))
+                    .children(move || {
+                        if dismissible {
+                            icon_button(
+                                round::CLOSE_SVG,
+                                "Dismiss firmware message",
+                                true,
+                                move || {
+                                    if discovery_error {
+                                        #[cfg(windows)]
+                                        dismissed
+                                            .set(ui.with(|s| s.files.loader.port_error.clone()));
+                                    } else {
+                                        ui.with_mut(|s| {
+                                            let current = &mut s.files.loader;
+                                            if current.generation == generation && !current.running
+                                            {
+                                                current.status = None;
+                                            }
+                                        });
+                                    }
+                                },
+                            );
+                        }
+                        if verified && !detected {
+                            return;
+                        }
+                        let name = port.clone();
+                        action(label, label, true, single && idle && ready, move || {
+                            #[cfg(feature = "loader-test")]
+                            job::review(ui, name.clone(), false);
+                            #[cfg(not(feature = "loader-test"))]
+                            check(ui, name.clone());
                         });
-                },
-            );
-        });
+                    });
+            },
+        );
+    });
     #[cfg(feature = "loader-test")]
     if state.reviewing() && !running {
         let review = state.clone();
-        card(width, PANEL, move || job::controls(ui, &review));
+        card(width, move || job::controls(ui, &review));
     }
     if ports.len() > 1 {
-        for port in &ports {
-            let name = port.clone();
-            button(
-                format!("{label} · {port}"),
-                true,
-                idle && ready,
-                move || {
-                    #[cfg(feature = "loader-test")]
-                    job::review(ui, name.clone(), false);
-                    #[cfg(not(feature = "loader-test"))]
-                    check(ui, name.clone());
-                },
-            );
-        }
+        let ports = ports.clone();
+        wrap(move || {
+            for port in &ports {
+                let name = port.clone();
+                button(
+                    format!("{label} · {port}"),
+                    true,
+                    idle && ready,
+                    move || {
+                        #[cfg(feature = "loader-test")]
+                        job::review(ui, name.clone(), false);
+                        #[cfg(not(feature = "loader-test"))]
+                        check(ui, name.clone());
+                    },
+                );
+            }
+        });
     }
     #[cfg(feature = "loader-test")]
     if advanced {
-        weighted("Recovery", 18., INK, 500);
+        section_title("Recovery");
         let port = ports.first().cloned().unwrap_or_default();
         let enabled = single && idle;
         let hint = if !detected {
@@ -622,61 +536,61 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
         } else {
             "Save the installed firmware as a .bin file"
         };
-        column()
-            .modifier(Modifier::new().fill_max_width())
-            .item_spacing(ListItemDefaults::SEGMENTED_GAP)
-            .children(move || {
-                let name = port.clone();
-                item(
-                    ListItemPosition::First,
-                    round::SAVE_SVG,
-                    "Back up firmware",
-                    hint.into(),
-                    move || {
-                        let name = name.clone();
-                        action("Save backup", "Save backup", false, enabled, move || {
-                            job::export(ui, name.clone())
-                        });
-                    },
-                );
-                let name = port.clone();
-                let detail = ui
-                    .with(|s| s.files.selected_name(Kind::Recovery))
-                    .unwrap_or_else(|| "Choose a fallback file above".into());
-                item(
-                    ListItemPosition::Middle,
-                    round::KEYBOARD_SVG,
-                    "Install fallback",
-                    detail,
-                    move || {
-                        let name = name.clone();
-                        action(
-                            "Review fallback",
-                            "Review fallback",
-                            false,
-                            enabled && fallback,
-                            move || job::fallback(ui, name.clone()),
-                        );
-                    },
-                );
-                let name = port.clone();
-                item(
-                    ListItemPosition::Last,
-                    round::UNDO_SVG,
-                    "Restore last backup",
-                    "Use the copy saved automatically before flashing".into(),
-                    move || {
-                        let name = name.clone();
-                        action(
-                            "Review restore",
-                            "Review restore",
-                            false,
-                            enabled,
-                            move || job::review(ui, name.clone(), true),
-                        );
-                    },
-                );
-            });
+        joined(move || {
+            let name = port.clone();
+            action_row(
+                [true, false],
+                round::SAVE_SVG,
+                MUTED,
+                "Back up firmware",
+                hint.into(),
+                move || {
+                    let name = name.clone();
+                    action("Save backup", "Save backup", false, enabled, move || {
+                        job::export(ui, name.clone())
+                    });
+                },
+            );
+            let name = port.clone();
+            let detail = ui
+                .with(|s| s.files.selected_name(Kind::Recovery))
+                .unwrap_or_else(|| "Choose a fallback file above".into());
+            action_row(
+                [false, false],
+                round::KEYBOARD_SVG,
+                MUTED,
+                "Install fallback",
+                detail,
+                move || {
+                    let name = name.clone();
+                    action(
+                        "Review fallback",
+                        "Review fallback",
+                        false,
+                        enabled && fallback,
+                        move || job::fallback(ui, name.clone()),
+                    );
+                },
+            );
+            let name = port.clone();
+            action_row(
+                [false, true],
+                round::UNDO_SVG,
+                MUTED,
+                "Restore last backup",
+                "Use the copy saved automatically before flashing".into(),
+                move || {
+                    let name = name.clone();
+                    action(
+                        "Review restore",
+                        "Review restore",
+                        false,
+                        enabled,
+                        move || job::review(ui, name.clone(), true),
+                    );
+                },
+            );
+        });
     }
 }
 #[cfg(all(test, bundled, windows))]
@@ -695,7 +609,7 @@ mod tests {
             editor
         });
         material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+            .theme(|| MaterialTheme::from_color_scheme(scheme()))
             .child(move || crate::workspace(ui, 1120.));
     }
 
@@ -842,7 +756,7 @@ mod tests {
             editor
         });
         material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+            .theme(|| MaterialTheme::from_color_scheme(scheme()))
             .child(move || {
                 surface()
                     .style(fill(BG))

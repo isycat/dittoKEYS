@@ -89,10 +89,12 @@ pub enum Page {
     #[cfg(not(target_family = "wasm"))]
     Ide,
 }
+/// The tabs of the Lighting page.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LayerMenu {
-    Parent,
-    Modifiers,
+pub enum Lights {
+    Effect,
+    Paint,
+    Indicators,
 }
 type PointerStart = Option<(compost_ui::PointerId, compost_ui::PxPosition)>;
 
@@ -131,14 +133,13 @@ pub struct Editor {
     pub draft: String,
     pub shift: String,
     pub trial: String,
-    pub painting: bool,
+    pub lights: Lights,
     pub paint_until: Option<compost_ui::time::Instant>,
     pub animate: bool,
     pub hit: u32,
     pub brush: Option<[u8; 3]>,
     pub slot: Option<usize>,
 
-    pub layer_menu: Option<LayerMenu>,
     pub request_read: bool,
     pub epoch: u32,
 }
@@ -188,14 +189,13 @@ impl Default for Editor {
             draft: String::new(),
             shift: String::new(),
             trial,
-            painting: false,
+            lights: Lights::Effect,
             paint_until: None,
             animate: motion_enabled(),
             hit: 0,
             brush: Some(isycat::PALETTE[initial]),
             slot: Some(initial),
 
-            layer_menu: None,
             request_read: false,
             epoch: 0,
         }
@@ -305,9 +305,19 @@ impl Editor {
         self.request_read = false;
         self.load_text(self.text_slot);
     }
+    /// Whether a key takes the brush's colour rather than being selected.
+    pub fn painting(&self) -> bool {
+        self.page == Page::Lighting && self.lights == Lights::Paint
+    }
+    pub fn show_lights(&mut self, tab: Lights) {
+        self.lights = tab;
+        if tab != Lights::Paint {
+            self.paint_until = None
+        }
+    }
     pub fn select(&mut self, key: usize) {
         self.key = key;
-        if self.page == Page::Lighting && self.painting {
+        if self.painting() {
             self.paint(Some(key))
         }
     }
@@ -365,14 +375,13 @@ impl Editor {
         self.set_drag(None);
         self.drop_target = None;
         self.page = page;
-        self.layer_menu = None;
         self.target = Target::Key;
         if page == Page::Typing {
             self.load_text(self.text_slot)
         }
         if page != Page::Lighting {
             self.paint_until = None;
-            self.painting = false
+            self.lights = Lights::Effect
         }
         self.status.clear();
     }

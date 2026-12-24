@@ -1,4 +1,5 @@
 use super::*;
+use compost_foundation::modifier::PointerEventContext;
 use keyboard_core::{Keymap, engine::Engine};
 
 #[test]
@@ -59,62 +60,34 @@ fn preview(e: &Editor, mods: u8, key: u16) -> Option<(u8, u16, bool)> {
 fn chord(value: &str, output: bool, sent: Option<&str>) {
     for (i, key) in value.split('+').enumerate() {
         if i != 0 {
-            title("+", 12., MUTED);
+            line("+", NOTE, MUTED);
         }
-        if matches!(key, "Ctrl" | "Alt" | "Shift" | "Gui")
-            && sent.is_some_and(|s| !s.split('+').any(|p| p == key))
-        {
-            let key = key.to_owned();
-            boxed().alignment(Alignment::Center).children(move || {
-                badge(&key, CHIP, MUTED);
-                surface()
-                    .modifier(size(10. + key.len() as f64 * 6., 1.))
-                    .style(fill(INK));
-            });
-            continue;
-        }
-        badge(
-            key,
-            if output { ACCENT_BG } else { CHIP },
-            if output { ACCENT } else { INK },
-        );
+        let released = matches!(key, "Ctrl" | "Alt" | "Shift" | "Gui")
+            && sent.is_some_and(|s| !s.split('+').any(|p| p == key));
+        keycap(key, output, released);
     }
 }
 fn result(e: &Editor, caption: &'static str, mods: u8, key: u16, output: bool) {
     let label = name(&e.config, key | ((mods as u16) << 8));
-    surface()
-        .modifier(Modifier::new().fill_max_width())
-        .style(fill(if output { HIGH } else { BG }))
-        .shape(rounded(14.))
-        .child(move || {
-            let label = label.clone();
-            flow_row()
-                .modifier(Modifier::new().padding_all(Dp(12.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(6.))
-                .line_spacing(Dp(6.))
-                .children(move || {
-                    text(caption)
-                        .size(Dp(13.))
-                        .color(color(MUTED))
-                        .modifier(Modifier::new().width(Dp(92.)));
-                    chord(&label, output, None);
-                });
-        });
+    readout(caption, output, move || chord(&label, output, None));
 }
 pub(super) fn toolbar(ui: Ui) {
-    segments(
-        ["Navigation remaps", "Pause tap dance", "Tap/Hold keys"],
-        ui.with(|s| s.behaviour as usize),
-        move |i| ui.with_mut(|s| s.behaviour = i as u8),
-    );
+    for (i, label) in ["Navigation remaps", "Pause tap dance", "Tap/Hold keys"]
+        .into_iter()
+        .enumerate()
+    {
+        let chosen = ui.with(|s| usize::from(s.behaviour) == i);
+        tab(label, None, chosen, move || {
+            ui.with_mut(|s| s.behaviour = i as u8)
+        });
+    }
 }
 
 pub(super) fn remaps(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         let s = e.config.settings;
-        heading("Navigation remaps", false);
+        card_title("Navigation remaps");
         let defaults = &e.info().behaviour;
         for (id, label) in e.info().remaps.iter().enumerate() {
             let bit = 1 << id;
@@ -129,26 +102,36 @@ pub(super) fn remaps(ui: Ui, w: f64) {
                     })
                 })
             });
-            for line in defaults.rules[id].lines() {
-                if s.groups & bit == 0 {
-                    note(line, MUTED);
-                    continue;
-                }
-                let Some((from, to)) = line.split_once(" → ") else {
-                    note(line, INK);
-                    continue;
-                };
-                let (to, except) = to.split_once("   ·   ").unwrap_or((to, ""));
-                let (from, to, except) = (from.to_owned(), to.to_owned(), except.to_owned());
-                wrap(move || {
-                    chord(&from, false, Some(&to));
-                    title("→", 15., MUTED);
-                    chord(&to, true, None);
-                    if !except.is_empty() {
-                        title(&except, 12., MUTED);
+            let on = s.groups & bit != 0;
+            let rules = defaults.rules[id]
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            // The pairs of a rule share a row where they fit.
+            flow_row()
+                .modifier(wide())
+                .item_spacing(Dp(2. * GAP_L))
+                .line_spacing(Dp(GAP_S))
+                .children(move || {
+                    for rule in &rules {
+                        let pair = rule.split_once(" → ").filter(|_| on);
+                        let Some((from, to)) = pair else {
+                            note(rule, if on { INK } else { MUTED });
+                            continue;
+                        };
+                        let (to, except) = to.split_once("   ·   ").unwrap_or((to, ""));
+                        let (from, to, except) =
+                            (from.to_owned(), to.to_owned(), except.to_owned());
+                        line_of(GAP_S, move || {
+                            chord(&from, false, Some(&to));
+                            line("→", BODY, MUTED);
+                            chord(&to, true, None);
+                            if !except.is_empty() {
+                                line(&except, CAPTION, MUTED);
+                            }
+                        });
                     }
                 });
-            }
         }
         let groups = defaults.groups;
         note(
@@ -161,13 +144,12 @@ pub(super) fn remaps(ui: Ui, w: f64) {
     });
 }
 pub(super) fn try_remaps(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         let mods = remember(|| 1u8);
         let key = remember(|| 75u16);
-        wrap(|| {
-            weighted("Try it", 17., INK, 600);
-            note("Select modifiers, then a key.", MUTED);
+        titled("Try it", || {
+            line("Select modifiers, then a key.", CAPTION, MUTED)
         });
         wrap(move || {
             for (i, label) in ["Ctrl", "Shift", "Alt", "Win"].into_iter().enumerate() {
@@ -209,10 +191,10 @@ pub(super) fn try_remaps(ui: Ui, w: f64) {
             );
         }
     });
-    card(w, PANEL, move || {
-        heading("How modifiers are handled", false);
+    card(w, move || {
+        card_title("How modifiers are handled");
         let s = ui.with(|e| e.config.settings);
-        choose(ui, Target::Mask, s.mask as u16);
+        choose(ui, "Alt mask key", Target::Mask, s.mask as u16);
         note(
             "Tap the mask key before hiding Alt to keep the Windows menu closed.",
             MUTED,
@@ -254,11 +236,14 @@ fn pad(ui: Ui, slot: Option<usize>) {
     } else {
         "Tap once or twice"
     };
-    let modifier = Modifier::new()
-        .fill_max_width()
-        .height(Dp(72.))
-        .clickable(ClickableArgs {
-            label: Some(label.into()),
+    press_pad(
+        label,
+        if slot.is_some() {
+            "Press and hold the pad"
+        } else {
+            "Tap here like the Pause key"
+        },
+        PadEvents {
             on_press: Some(
                 (move |p: PointerEventContext| {
                     let previous = start.get();
@@ -307,25 +292,8 @@ fn pad(ui: Ui, slot: Option<usize>) {
                 })
                 .into(),
             ),
-            ..Default::default()
-        });
-    surface()
-        .style(fill(ACCENT))
-        .modifier(modifier)
-        .shape(rounded(24.))
-        .content_alignment(Alignment::Center)
-        .child(move || {
-            weighted(
-                if slot.is_some() {
-                    "Press and hold the pad"
-                } else {
-                    "Tap here like the Pause key"
-                },
-                17.,
-                DARK,
-                600,
-            )
-        });
+        },
+    );
     let threshold = ui.with(|s| {
         if slot.is_some() {
             s.config.settings.hold_ms
@@ -335,35 +303,26 @@ fn pad(ui: Ui, slot: Option<usize>) {
     });
     let end = 1200.max(threshold + 250);
     let point = measured.get();
-    row()
-        .modifier(Modifier::new().fill_max_width())
-        .item_spacing(Dp(2.))
-        .children(move || {
-            for i in 0..32 {
-                let marker = point
-                    .is_some_and(|t| t.min(end - 1) * 32 / end == i || (slot.is_none() && i == 0));
-                let colour = if marker {
+    const CELLS: u32 = 32;
+    ruler(
+        (0..CELLS)
+            .map(|i| {
+                let marker = point.is_some_and(|t| {
+                    t.min(end - 1) * CELLS / end == i || (slot.is_none() && i == 0)
+                });
+                if marker {
                     TEAL
-                } else if i * end < threshold * 32 {
+                } else if i * end < threshold * CELLS {
                     ACCENT_BG
                 } else {
-                    CHIP
-                };
-                surface()
-                    .modifier(Modifier::new().weight(1.).height(Dp(18.)))
-                    .shape(rounded(3.))
-                    .style(fill(colour));
-            }
-        });
-    row()
-        .modifier(Modifier::new().fill_max_width())
-        .children(move || {
-            title("0", 12., MUTED);
-            spacer().modifier(Modifier::new().weight(threshold as f32));
-            weighted(format!("{threshold} ms"), 13., ACCENT, 600);
-            spacer().modifier(Modifier::new().weight((end - threshold) as f32));
-            title(format!("{:.2} s", end as f64 / 1000.), 12., MUTED);
-        });
+                    PIECE
+                }
+            })
+            .collect(),
+        threshold as f32 / end as f32,
+        format!("{threshold} ms"),
+        format!("{:.2} s", end as f64 / 1000.),
+    );
     let log = result.get();
     if log.is_empty() {
         note("Local preview only. No keystrokes are sent.", MUTED);
@@ -392,40 +351,12 @@ fn assignments(config: &Config, code: u16) -> String {
     }
 }
 
-fn key_button(ui: Ui, target: Target, caption: &'static str, code: u16) {
-    let text = ui.with(|s| name(&s.config, code));
-    let label = ui.with(|s| s.target_label(target));
-    surface()
-        .modifier(Modifier::new().weight(1.).height(Dp(56.)))
-        .shape(rounded(12.))
-        .style(fill(HIGH))
-        .accessibility_label(format!("{label}    {text}"))
-        .on_click(move || ui.with_mut(|s| s.pick(target)))
-        .content_alignment(Alignment::Center)
-        .child(move || {
-            let text = text.clone();
-            column()
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(3.))
-                .children(move || {
-                    title(caption, 12., MUTED);
-                    weighted(&text, 15., ACCENT, 600);
-                });
-        });
-}
 pub(super) fn dance(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
-        heading("Pause tap dance", false);
+    card(w, move || {
+        card_title("Pause tap dance");
         let s = ui.with(|s| s.config.settings);
         for (i, code) in s.dance.into_iter().enumerate() {
-            row()
-                .modifier(Modifier::new().fill_max_width())
-                .item_spacing(Dp(12.))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children(move || {
-                    title(Target::Dance(i).label(), 14., MUTED);
-                    key_button(ui, Target::Dance(i), "Sends", code);
-                });
+            choose(ui, ["Tap once", "Tap twice"][i], Target::Dance(i), code);
         }
         let e = ui.get();
         note(assignments(&e.config, 0x7e07), MUTED);
@@ -450,35 +381,33 @@ pub(super) fn dance(ui: Ui, w: f64) {
     });
 }
 pub(super) fn try_dance(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
-        weighted("Try it", 17., INK, 600);
+    card(w, move || {
+        card_title("Try it");
         pad(ui, None);
     });
 }
 pub(super) fn holds(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
-        heading("Tap/Hold keys", false);
+    card(w, move || {
+        card_title("Tap/Hold keys");
         let s = ui.with(|s| s.config.settings);
         for (i, (tap, hold)) in s.tap_hold.into_iter().enumerate() {
-            row()
-                .modifier(Modifier::new().fill_max_width())
-                .item_spacing(Dp(8.))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children(move || {
-                    weighted(format!("TH{}", i + 1), 14., INK, 600);
-                    key_button(ui, Target::Tap(i), "Tap", tap);
-                    key_button(ui, Target::Hold(i), "Hold", hold)
-                });
-            note(
-                ui.with(|s| assignments(&s.config, 0x7e0a + i as u16)),
-                MUTED,
-            );
+            let used = ui.with(|s| assignments(&s.config, 0x7e0a + i as u16));
+            numbered(format!("TH{}", i + 1), move || {
+                row()
+                    .modifier(wide())
+                    .item_spacing(Dp(GAP))
+                    .children(move || {
+                        choose_above(ui, "Tap", Target::Tap(i), tap);
+                        choose_above(ui, "Hold", Target::Hold(i), hold)
+                    });
+                para(used.clone(), CAPTION, MUTED);
+            });
         }
     });
 }
 pub(super) fn timing(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
-        heading("Timing", false);
+    card(w, move || {
+        card_title("Timing");
         let s = ui.with(|s| s.config.settings);
         let e = ui.get();
         let hold = &e.info().behaviour.hold;
@@ -512,11 +441,15 @@ pub(super) fn timing(ui: Ui, w: f64) {
             },
         );
     });
-    card(w, PANEL, move || {
-        weighted("Try it", 17., INK, 600);
+    card(w, move || {
         let slot = remember(|| 0usize);
-        segments(["TH1", "TH2", "TH3", "TH4"], slot.get(), move |i| {
-            slot.set(i)
+        titled("Try it", move || {
+            track(
+                (0..4)
+                    .map(|i| (format!("TH{}", i + 1), slot.get() == i, true))
+                    .collect(),
+                move |i| slot.set(i),
+            )
         });
         compost_ui::key(slot.get(), || pad(ui, Some(slot.get())));
     });

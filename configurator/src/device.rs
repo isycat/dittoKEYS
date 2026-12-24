@@ -1,74 +1,51 @@
 use super::*;
 
-const GAP: f64 = 16.;
-
 pub fn show(ui: Ui, width: f64) {
-    if width >= 3. * 280. + 2. * GAP {
-        let w = (width - 2. * GAP) / 3.;
-        row().item_spacing(Dp(GAP)).children(move || {
-            keyboard(ui, w);
-            usb(ui, w);
-            firmware(ui, w);
-        });
+    let stack = |cards: Vec<fn(Ui, f64)>| -> Part {
+        std::sync::Arc::new(move |w| {
+            for card in &cards {
+                card(ui, w)
+            }
+        })
+    };
+    if width >= THREE_COLUMNS {
+        beside(
+            width,
+            THREE_COLUMNS,
+            vec![
+                (1., stack(vec![keyboard, firmware])),
+                (1., stack(vec![usb, calibration])),
+                (1., stack(vec![files::profile, custom])),
+            ],
+        );
     } else {
-        keyboard(ui, width);
-        usb(ui, width);
-        firmware(ui, width);
+        beside(
+            width,
+            TWO_COLUMNS,
+            vec![
+                (1., stack(vec![keyboard, firmware, files::profile])),
+                (1., stack(vec![usb, calibration, custom])),
+            ],
+        );
     }
     capabilities(ui, width);
-    if width >= 840. {
-        let w = (width - GAP) / 2.;
-        row().item_spacing(Dp(GAP)).children(move || {
-            column()
-                .item_spacing(Dp(GAP))
-                .children(move || files::profile(ui, w));
-            column()
-                .item_spacing(Dp(GAP))
-                .children(move || calibration(ui, w));
-        });
-    } else {
-        files::profile(ui, width);
-        calibration(ui, width);
-    }
 }
-
-fn property(label: &'static str, value: impl Into<String>) {
-    let value = value.into();
-    if value.is_empty() {
-        return;
-    }
-    row()
-        .modifier(Modifier::new().fill_max_width())
-        .item_spacing(Dp(8.))
-        .children(move || {
-            text(label)
-                .modifier(Modifier::new().width(Dp(84.)))
-                .size(Dp(14.))
-                .color(color(MUTED));
-            text(value.clone())
-                .modifier(Modifier::new().weight(1.))
-                .size(Dp(14.))
-                .color(color(INK));
-        });
+fn custom(ui: Ui, w: f64) {
+    files::custom(ui, w, false)
 }
 
 fn keyboard(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         let live = e.connected;
-        row()
-            .modifier(Modifier::new().fill_max_width())
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                weighted("This keyboard", 17., INK, 600);
-                spacer().modifier(Modifier::new().weight(1.));
-                badge(
-                    if live { "Connected" } else { "Offline" },
-                    CHIP,
-                    if live { TEAL } else { MUTED },
-                );
-            });
-        column().item_spacing(Dp(6.)).children(move || {
+        titled("This keyboard", move || {
+            badge(
+                if live { "Connected" } else { "Offline" },
+                if live { ACCENT_BG } else { PIECE },
+                if live { ON_ACCENT_BG } else { MUTED },
+            )
+        });
+        column().item_spacing(Dp(GAP_S)).children(move || {
             let e = ui.get();
             let d = e.info();
             property("Board", format!("{} ({})", d.name, d.id));
@@ -104,42 +81,53 @@ fn keyboard(ui: Ui, w: f64) {
         }
         wrap(move || {
             let e = ui.get();
-            button(
+            icon_text(
+                Look::Plain,
+                round::DOWNLOAD_SVG,
                 if e.connected {
                     "Read keyboard"
                 } else {
                     "Connect keyboard"
                 },
-                true,
                 !e.busy && !e.request_read,
                 move || transfer(ui, false, false),
             );
-            button(
+            icon_text(
+                Look::Plain,
+                round::UPLOAD_SVG,
                 "Apply",
-                false,
                 e.connected && e.changed() && !e.busy && !e.request_read && !e.telemetry.read_only,
                 move || transfer(ui, true, false),
             );
         });
         wrap(move || {
-            for (page, label) in [(Page::Layout, "Hardware layout"), (Page::Macros, "Macros")] {
-                chip(label, false, move || ui.with_mut(|s| s.navigate(page)));
+            for (page, icon, label) in [
+                (Page::Layout, round::GRID_VIEW_SVG, "Hardware layout"),
+                (Page::Macros, round::KEYBOARD_COMMAND_KEY_SVG, "Macros"),
+            ] {
+                icon_text(Look::Plain, icon, label, true, move || {
+                    ui.with_mut(|s| s.navigate(page))
+                });
             }
         });
     });
 }
 
 fn firmware(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
-        weighted("Firmware", 17., INK, 600);
-        files::protocol_picker(ui, w);
+    card(w, move || {
+        card_title("Firmware");
+        files::protocol_picker(ui);
         note(
             "Connect with native HID to read and apply settings here. VIA-only builds use VIA.",
             MUTED,
         );
-        button("Open firmware tools", true, true, move || {
-            ui.with_mut(|s| s.navigate(Page::Update))
-        });
+        icon_text(
+            Look::Plain,
+            round::MEMORY_SVG,
+            "Open firmware tools",
+            true,
+            move || ui.with_mut(|s| s.navigate(Page::Update)),
+        );
     });
 }
 
@@ -182,7 +170,7 @@ fn v12_port_keys_follow_remaps() {
 }
 
 fn usb(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         let d = e.info();
         group_title(
@@ -200,53 +188,68 @@ fn usb(ui: Ui, w: f64) {
             match (field.id.as_str(), field.kind.as_str()) {
                 ("power_limit", "toggle") => {
                     let label = field.label.clone();
-                    let enabled = e.config.power_limit;
-                    row()
-                        .modifier(Modifier::new().fill_max_width())
-                        .item_spacing(Dp(8.))
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .children(move || {
-                            let label = label.clone();
-                            column()
-                                .modifier(Modifier::new().weight(1.))
-                                .children(move || {
-                                    note(&label, INK);
-                                    note(ui.with(|s| usb_shortcuts(&s.config, 0x7e01)), MUTED);
-                                });
-                            compost_components::md3::switch::switch(enabled)
-                                .on_toggle(move |v| ui.with_mut(|s| s.edit(|c| c.power_limit = v)));
-                        });
+                    toggle_row(
+                        label.clone(),
+                        e.config.power_limit,
+                        true,
+                        move |v| ui.with_mut(|s| s.edit(|c| c.power_limit = v)),
+                        move || {
+                            para(&label, BODY, INK);
+                            para(
+                                ui.with(|s| usb_shortcuts(&s.config, 0x7e01)),
+                                CAPTION,
+                                MUTED,
+                            );
+                        },
+                    );
                 }
                 ("extra_port", "choice") => {
                     let label = field.label.clone();
-                    column().children(move || {
-                        note(&label, INK);
-                        note(ui.with(|s| usb_shortcuts(&s.config, 0x7e00)), MUTED);
-                    });
-                    let options = field.options.clone();
+                    let options = field
+                        .options
+                        .iter()
+                        .filter_map(|item| match item.as_str() {
+                            "auto" => Some(("Auto", false)),
+                            "always_on" => Some(("Always on", true)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
                     let selected = e.config.extra_port;
-                    wrap(move || {
-                        for item in &options {
-                            let (name, value) = match item.as_str() {
-                                "auto" => ("Auto", false),
-                                "always_on" => ("Always on", true),
-                                _ => continue,
-                            };
-                            chip(name, selected == value, move || {
-                                ui.with_mut(|s| s.edit(|c| c.extra_port = value))
+                    row()
+                        .modifier(wide())
+                        .item_spacing(Dp(GAP))
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .children(move || {
+                            let label = label.clone();
+                            column().modifier(weight(1.)).children(move || {
+                                para(&label, BODY, INK);
+                                para(
+                                    ui.with(|s| usb_shortcuts(&s.config, 0x7e00)),
+                                    CAPTION,
+                                    MUTED,
+                                );
                             });
-                        }
-                    });
+                            let picks = options.clone();
+                            track(
+                                options
+                                    .iter()
+                                    .map(|(name, value)| {
+                                        (name.to_string(), selected == *value, true)
+                                    })
+                                    .collect(),
+                                move |i| ui.with_mut(|s| s.edit(|c| c.extra_port = picks[i].1)),
+                            );
+                        });
                 }
                 _ => {}
             }
         }
 
-        weighted("Port power now", 15., INK, 600);
+        subtitle("Port power now");
         if e.connected {
             let t = e.telemetry;
             if e.voltage > 0 {
-                title(format!("VBUS   {} mV", e.voltage), 16., INK)
+                line(format!("VBUS   {} mV", e.voltage), STRONG, INK)
             }
             if t.adc > 0 {
                 note(format!("VBUS sensor   {} ADC counts", t.adc), TEAL)
@@ -260,15 +263,15 @@ fn usb(ui: Ui, w: f64) {
                     } else {
                         "Extra port off"
                     },
-                    CHIP,
-                    INK,
+                    PIECE,
+                    MUTED,
                 );
-                badge(if t.debug { "Debug on" } else { "Debug off" }, CHIP, MUTED);
+                badge(if t.debug { "Debug on" } else { "Debug off" }, PIECE, MUTED);
                 if t.limited {
-                    badge("Current reduced", CHIP, WARN);
+                    badge("Current reduced", PIECE, WARN);
                 }
                 if t.recovering {
-                    badge("LEDs paused for power recovery", CHIP, WARN);
+                    badge("LEDs paused for power recovery", PIECE, WARN);
                 }
             });
         } else {
@@ -290,7 +293,7 @@ fn usb(ui: Ui, w: f64) {
 }
 
 fn calibration(ui: Ui, w: f64) {
-    card(w, PANEL, move || {
+    card(w, move || {
         let e = ui.get();
         group_title("VBUS calibration", Some(&e.info().id));
         let reference = e.config.vbus_at_5v;
@@ -309,24 +312,28 @@ fn calibration(ui: Ui, w: f64) {
             "Use the ADC count observed on this keyboard at a measured 5.000 V. Leave this blank without a measured reference. Profiles retain this value.",
             MUTED,
         );
-        field(
-            "Reference count (2200–4095)",
-            e.calibration.clone(),
-            move |v| ui.with_mut(|s| s.calibration = v),
-        );
-        let value = e
-            .calibration
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|n| (2200..=4095).contains(n));
-        if value.is_none() && !e.calibration.trim().is_empty() {
+        let value = work_out(&e.calibration, "")
+            .map(f64::round)
+            .filter(|n| (2200. ..=4095.).contains(n))
+            .map(|n| n as u16);
+        let wrong = value.is_none() && !e.calibration.trim().is_empty();
+        labelled("Reference count", move || {
+            written(
+                wide(),
+                "Reference count (2200–4095)".into(),
+                ui.with(|s| s.calibration.clone()),
+                "2200 to 4095",
+                wrong,
+                move |v| ui.with_mut(|s| s.calibration = v),
+            )
+        });
+        if wrong {
             note("Enter a whole number from 2200 to 4095.", WARN);
         }
         wrap(move || {
             button(
                 "Set reference",
-                true,
+                false,
                 value.is_some_and(|v| v != reference) && !e.busy,
                 move || {
                     if let Some(v) = value {
@@ -342,33 +349,10 @@ fn calibration(ui: Ui, w: f64) {
             );
         });
     });
-    files::custom(ui, w, false);
 }
 
 fn feature(label: impl Into<String>, detail: String, source: Option<&str>, w: f64) {
-    let label = label.into();
-    let source = source.map(str::to_owned);
-    column()
-        .modifier(Modifier::new().width(Dp(w)))
-        .item_spacing(Dp(4.))
-        .children(move || {
-            if w >= 375. {
-                let label = label.clone();
-                let source = source.clone();
-                row()
-                    .modifier(Modifier::new().fill_max_width())
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .children(move || {
-                        weighted(&label, 15., INK, 600);
-                        spacer().modifier(Modifier::new().weight(1.));
-                        source_badge(source.as_deref());
-                    });
-            } else {
-                weighted(&label, 15., INK, 600);
-                source_badge(source.as_deref());
-            }
-            text(detail.clone()).size(Dp(13.)).color(color(MUTED));
-        });
+    fact(w, label.into(), detail, source.map(str::to_owned));
 }
 
 fn board_features(ui: Ui, w: f64) {
@@ -490,7 +474,7 @@ fn personal_features(ui: Ui, w: f64) {
     );
 }
 fn capabilities(ui: Ui, width: f64) {
-    card(width, PANEL, move || {
+    card(width, move || {
         let e = ui.get();
         let (heading, description) = match (e.connected, e.device.is_some()) {
             (true, true) => ("Reported by the keyboard", "Read on connect"),
@@ -500,24 +484,17 @@ fn capabilities(ui: Ui, width: f64) {
                 "Offline preview of built-in settings",
             ),
         };
-        wrap(move || {
-            weighted(heading, 17., INK, 600);
-            note(description, MUTED);
-        });
-        let inner = width - 40.;
-        if inner >= 774. {
-            let w = (inner - 24.) / 2.;
-            row().item_spacing(Dp(24.)).children(move || {
-                column()
-                    .item_spacing(Dp(16.))
-                    .children(move || board_features(ui, w));
-                column()
-                    .item_spacing(Dp(16.))
-                    .children(move || personal_features(ui, w));
+        titled(heading, move || line(description, CAPTION, MUTED));
+        const TRAY: f64 = 260.;
+        let room = inside(width);
+        let count = ((room + GAP) / (TRAY + GAP)).floor().clamp(1., 3.);
+        let w = ((room + GAP) / count).floor() - GAP;
+        flow_row()
+            .item_spacing(Dp(GAP))
+            .line_spacing(Dp(GAP))
+            .children(move || {
+                board_features(ui, w);
+                personal_features(ui, w);
             });
-        } else {
-            board_features(ui, inner);
-            personal_features(ui, inner);
-        }
     });
 }

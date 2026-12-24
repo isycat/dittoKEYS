@@ -482,12 +482,7 @@ fn review_details(
     restoring: bool,
     confirm: impl Fn() + Send + Sync + 'static,
 ) {
-    weighted(
-        format!("Review update · Drop CTRL · {suffix:08X}"),
-        18.,
-        INK,
-        500,
-    );
+    card_title(format!("Review update · Drop CTRL · {suffix:08X}"));
     note(
         if restoring {
             label
@@ -509,7 +504,7 @@ fn review_details(
         INK,
     );
     let confirm = Arc::new(confirm);
-    wrap(move || {
+    answers(move || {
         let confirm = confirm.clone();
         button("Cancel", false, true, move || {
             ui.with_mut(|s| {

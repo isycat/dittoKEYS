@@ -150,62 +150,27 @@ fn running(phase: Phase) -> bool {
         Phase::Erase | Phase::Program | Phase::Verify | Phase::Activate
     )
 }
-pub(super) fn choices<T: Copy + Eq + Send + Sync + 'static>(
-    selected: T,
-    compact_labels: Option<[&'static str; 3]>,
-    options: [(T, &'static str, bool); 3],
-    on_select: impl Fn(T) + Copy + Send + Sync + 'static,
-) {
-    use compost_components::md3::segmented_buttons::{
-        SegmentedButtonDefaults, segmented_button, single_choice_segmented_button_row,
-    };
-    single_choice_segmented_button_row()
-        .modifier(Modifier::new().width(Dp(540.)))
-        .equal_width(true)
-        .content(move |mode| {
-            for (i, (value, label, enabled)) in options.into_iter().enumerate() {
-                segmented_button(value == selected)
-                    .selection_mode(mode)
-                    .enabled(enabled)
-                    .label(compact_labels.map_or(label, |labels| labels[i]))
-                    .content_padding(compost_foundation::modifier::Padding::symmetric(
-                        Dp(if compact_labels.is_some() { 4. } else { 6. }),
-                        Dp(8.),
-                    ))
-                    .accessibility_label(label)
-                    .shape(SegmentedButtonDefaults::item_shape(
-                        i,
-                        options.len(),
-                        SegmentedButtonDefaults::shape(),
-                    ))
-                    .on_click(move || on_select(value));
-            }
-        });
-}
-
 fn firmware_source(ui: Ui, busy: bool) {
     let files = ui.with(|s| s.files.clone());
     let selected = files.simulation.source;
     let protocol = files.protocol;
     let custom = files.build.outcome.as_ref().is_some_and(|b| b.is_ok());
-    weighted("Firmware source", 17., INK, 600);
-    choices(
-        selected,
-        None,
-        [
-            (
-                Source::Bundle,
-                "Bundled",
-                !busy && protocol.image().is_some(),
-            ),
-            (
-                Source::Imported,
-                "Imported",
-                !busy && files.simulation.imported.is_some(),
-            ),
-            (Source::Custom, "Custom build", !busy && custom),
-        ],
-        move |source| {
+    subtitle("Firmware source");
+    let sources = [
+        (Source::Bundle, "Bundled", protocol.image().is_some()),
+        (
+            Source::Imported,
+            "Imported",
+            files.simulation.imported.is_some(),
+        ),
+        (Source::Custom, "Custom build", custom),
+    ];
+    group(
+        sources
+            .map(|(source, label, there)| (label.to_string(), source == selected, !busy && there))
+            .into(),
+        move |i| {
+            let source = sources[i].0;
             ui.with_mut(|s| {
                 let sim = &mut s.files.simulation;
                 if sim.source != source {
@@ -216,7 +181,7 @@ fn firmware_source(ui: Ui, busy: bool) {
         },
     );
     if selected == Source::Bundle && protocol.image().is_some() && !busy {
-        select_protocol(ui, protocol, false);
+        protocol_picker(ui);
         defaults_switch(ui);
     }
     if let Some(bytes) = files.candidate() {
@@ -244,7 +209,7 @@ fn firmware_source(ui: Ui, busy: bool) {
 }
 
 fn recovery_file(ui: Ui, busy: bool) {
-    weighted("Recovery image", 17., INK, 600);
+    subtitle("Recovery image");
     note(
         "Choose a separate .bin that works on your board, such as your original QMK v12. Keep a copy outside the app.",
         MUTED,
@@ -254,12 +219,6 @@ fn recovery_file(ui: Ui, busy: bool) {
     } else if let Some(Ok(info)) = ui.with(|s| s.files.result[Kind::Recovery as usize].clone()) {
         note(info, TEAL);
     }
-}
-
-fn divider() {
-    surface()
-        .modifier(Modifier::new().fill_max_width().height(Dp(1.)))
-        .style(fill(CHIP));
 }
 
 fn render_progress(p: Progress, protected: bool, v12: bool) {
@@ -273,15 +232,14 @@ fn render_progress(p: Progress, protected: bool, v12: bool) {
         Phase::Interrupted => "Interrupted",
         Phase::Failed => "Failed",
     };
-    weighted(format!("{action} · {phase}"), 17., INK, 600);
-    if running(p.phase) {
-        let fraction = p.done.min(p.total) as f32 / p.total.max(1) as f32;
-        compost_components::md3::progress::linear_progress_indicator()
-            .progress(fraction)
-            .modifier(Modifier::new().fill_max_width().height(Dp(8.)))
-            .color(color(ACCENT))
-            .track_color(color(CHIP))
-            .accessibility_label("Simulation progress");
+    let running = running(p.phase);
+    let percent = (p.done.min(p.total) * 100 / p.total.max(1)) as u8;
+    titled_by(format!("{action} · {phase}"), move || {
+        if running {
+            progress_line("Simulation progress", Some(percent));
+        }
+    });
+    if running {
         note(
             format!(
                 "{} / {} · {} blocks · {} pages",
@@ -326,7 +284,7 @@ fn render_progress(p: Progress, protected: bool, v12: bool) {
 }
 
 pub(super) fn panel(ui: Ui, width: f64) {
-    card(width, PANEL, move || {
+    card(width, move || {
         sync_bundle(ui);
         group_title("Offline update simulation", Some("drop-ctrl-v1"));
         note(
@@ -356,18 +314,18 @@ pub(super) fn panel(ui: Ui, width: f64) {
             }
         });
 
-        if width >= 940. {
+        if width >= COLUMN {
             row()
-                .modifier(Modifier::new().fill_max_width())
-                .item_spacing(Dp(28.))
+                .modifier(wide())
+                .item_spacing(Dp(2. * GAP_L))
                 .children(move || {
                     column()
-                        .modifier(Modifier::new().weight(1.))
-                        .item_spacing(Dp(12.))
+                        .modifier(weight(1.))
+                        .item_spacing(Dp(CARD_GAP))
                         .children(move || firmware_source(ui, busy || locked));
                     column()
-                        .modifier(Modifier::new().weight(1.))
-                        .item_spacing(Dp(12.))
+                        .modifier(weight(1.))
+                        .item_spacing(Dp(CARD_GAP))
                         .children(move || recovery_file(ui, busy || locked));
                 });
         } else {
@@ -437,7 +395,9 @@ mod tests {
                 Some(Ok(format!("both-isycat.bin\n{summary}")));
             editor
         });
-        material_theme().child(move || panel(ui, 530.));
+        material_theme()
+            .theme(|| MaterialTheme::from_color_scheme(scheme()))
+            .child(move || panel(ui, 530.));
     }
 
     #[cfg(all(bundled, not(target_family = "wasm")))]
