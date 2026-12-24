@@ -83,7 +83,7 @@ fn keyboard(ui: Ui, w: f64) {
             let e = ui.get();
             icon_text(
                 Look::Plain,
-                round::DOWNLOAD_SVG,
+                outlined::DOWNLOAD_SVG,
                 if e.connected {
                     "Read keyboard"
                 } else {
@@ -94,7 +94,7 @@ fn keyboard(ui: Ui, w: f64) {
             );
             icon_text(
                 Look::Plain,
-                round::UPLOAD_SVG,
+                outlined::UPLOAD_SVG,
                 "Apply",
                 e.connected && e.changed() && !e.busy && !e.request_read && !e.telemetry.read_only,
                 move || transfer(ui, true, false),
@@ -102,8 +102,8 @@ fn keyboard(ui: Ui, w: f64) {
         });
         wrap(move || {
             for (page, icon, label) in [
-                (Page::Layout, round::GRID_VIEW_SVG, "Hardware layout"),
-                (Page::Macros, round::KEYBOARD_COMMAND_KEY_SVG, "Macros"),
+                (Page::Layout, outlined::GRID_VIEW_SVG, "Hardware layout"),
+                (Page::Macros, outlined::KEYBOARD_COMMAND_KEY_SVG, "Macros"),
             ] {
                 icon_text(Look::Plain, icon, label, true, move || {
                     ui.with_mut(|s| s.navigate(page))
@@ -123,7 +123,7 @@ fn firmware(ui: Ui, w: f64) {
         );
         icon_text(
             Look::Plain,
-            round::MEMORY_SVG,
+            outlined::MEMORY_SVG,
             "Open firmware tools",
             true,
             move || ui.with_mut(|s| s.navigate(Page::Update)),
@@ -318,9 +318,8 @@ fn calibration(ui: Ui, w: f64) {
             .map(|n| n as u16);
         let wrong = value.is_none() && !e.calibration.trim().is_empty();
         labelled("Reference count", move || {
-            written(
-                wide(),
-                "Reference count (2200–4095)".into(),
+            hinted(
+                "Reference count (2200–4095)",
                 ui.with(|s| s.calibration.clone()),
                 "2200 to 4095",
                 wrong,
@@ -476,15 +475,15 @@ fn personal_features(ui: Ui, w: f64) {
 fn capabilities(ui: Ui, width: f64) {
     card(width, move || {
         let e = ui.get();
-        let (heading, description) = match (e.connected, e.device.is_some()) {
+        let (origin, state) = match (e.connected, e.device.is_some()) {
             (true, true) => ("Reported by the keyboard", "Read on connect"),
             (_, true) => ("Last keyboard read", "Offline"),
-            _ => (
-                "Keyboard capabilities",
-                "Offline preview of built-in settings",
-            ),
+            _ => ("", "Offline preview of built-in settings"),
         };
-        titled(heading, move || line(description, CAPTION, MUTED));
+        titled("Keyboard capabilities", move || {
+            line(origin, CAPTION, MUTED);
+            badge(state, PIECE, MUTED);
+        });
         const TRAY: f64 = 260.;
         let room = inside(width);
         let count = ((room + GAP) / (TRAY + GAP)).floor().clamp(1., 3.);

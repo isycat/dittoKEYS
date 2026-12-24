@@ -5,7 +5,7 @@
 use super::*;
 use compost_components::{
     md3::{
-        menus::{MenuController, MenuPlacement, MenuScope, menu_anchor, menu_item},
+        menus::{MenuController, MenuPlacement, menu_anchor},
         modifier::ShadowArgs,
         theme::TextStyle,
     },
@@ -57,6 +57,8 @@ const HOVER: f32 = 0.11;
 const PRESSED: f32 = 0.18;
 /// The opacity of anything switched off.
 pub const OFF: f32 = 0.38;
+/// The ground of anything that floats lets a little through.
+const GLASS: f32 = 0.9;
 
 /// The title bar's close button follows Windows, not the palette.
 #[cfg(not(target_family = "wasm"))]
@@ -84,7 +86,7 @@ pub mod board {
     pub const FROM_BOARD: u32 = 0x5fb3cc;
 
     // The drawing at its full size, in dp. It scales with the pitch.
-    pub const WIDEST: f64 = 1123.;
+    pub const WIDEST: f64 = 1138.;
     pub const NARROWEST: f64 = 600.;
     pub const PITCH: f64 = 60.;
     pub const PAD: f64 = 14.;
@@ -237,7 +239,6 @@ pub struct Type(f64, f64, u16);
 pub const BODY: Type = Type(13., 18., 400);
 pub const LABEL_TEXT: Type = Type(13., 18., 500);
 pub const STRONG: Type = Type(13., 18., 600);
-const LIT: Type = Type(13., 18., 700);
 pub const NOTE: Type = Type(12., 17., 400);
 pub const SMALL: Type = Type(12., 16., 500);
 pub const SMALL_STRONG: Type = Type(12., 16., 600);
@@ -550,6 +551,12 @@ pub fn act(
 ) {
     let (s, name) = (s.into(), name.into());
     let interaction = remember(InteractionState::new);
+    // What can't be pressed yet isn't the main thing on the page.
+    let kind = if enabled || kind != Look::Main {
+        kind
+    } else {
+        Look::Plain
+    };
     let main = kind == Look::Main;
     let ground = match kind {
         Look::Main => Some(ACCENT),
@@ -617,13 +624,13 @@ fn tag(asset: Option<Asset>, label: impl Into<String>, bg: u32, ink: u32) {
 pub fn source_badge(source: Option<&str>) {
     match source {
         Some(id) => tag(
-            Some(round::MEMORY_SVG),
+            Some(outlined::MEMORY_SVG),
             format!("Board · {id}"),
             TEAL_BG,
             ON_TEAL_BG,
         ),
         None => tag(
-            Some(round::PERSON_SVG),
+            Some(outlined::PERSON_SVG),
             "Yours · isycat",
             ACCENT_BG,
             ON_ACCENT_BG,
@@ -694,7 +701,7 @@ fn chip_of(
                 line(number.to_string(), CAPTION, MUTED);
                 symbol(asset, ink, ICON_S);
             } else if selected {
-                symbol(round::CHECK_SVG, ON_ACCENT_BG, ICON_S);
+                symbol(outlined::CHECK_SVG, ON_ACCENT_BG, ICON_S);
             }
             line(s.clone(), LABEL_TEXT, ink);
             if !detail.is_empty() {
@@ -786,7 +793,7 @@ pub fn list(entries: Vec<Entry>, verb: &'static str, open: impl Fn(usize) + Send
                                 });
                                 para(caption.clone(), CAPTION, MUTED);
                             });
-                        symbol(round::EDIT_SVG, MUTED, ICON);
+                        symbol(outlined::EDIT_SVG, MUTED, ICON);
                     });
             }
         });
@@ -938,27 +945,26 @@ pub fn tab(
                 .item_spacing(Dp(GAP_S))
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .children(move || {
-                    line(label.clone(), if chosen { LIT } else { LABEL_TEXT }, ink);
+                    line(label.clone(), LABEL_TEXT, ink);
                     if let Some(detail) = detail.clone() {
                         line(detail, SMALL, MUTED);
                     }
                 });
-            if chosen {
-                boxed()
-                    .modifier(
-                        Modifier::new()
-                            .match_parent_size()
-                            .padding_symmetric(Dp(GAP_L), Dp(0.)),
-                    )
-                    .alignment(Alignment::BottomCenter)
-                    .children(|| {
-                        spacer().modifier(
-                            wide()
-                                .height(Dp(3.))
-                                .background_with_shape(color(ACCENT), top_corners(3.)),
-                        );
-                    });
-            }
+            boxed()
+                .modifier(
+                    Modifier::new()
+                        .match_parent_size()
+                        .padding_symmetric(Dp(GAP_L), Dp(0.)),
+                )
+                .alignment(Alignment::BottomCenter)
+                .children(move || {
+                    spacer().modifier(motion::underline(
+                        wide().height(Dp(3.)),
+                        chosen,
+                        interaction,
+                        top_corners(3.),
+                    ));
+                });
         });
 }
 
@@ -1264,7 +1270,7 @@ pub fn page_header(
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .children(move || {
             let back = back.clone();
-            icon_button(round::ARROW_BACK_SVG, "Back", true, move || back());
+            icon_button(outlined::ARROW_BACK_SVG, "Back", true, move || back());
             line(name, VALUE, INK);
             end();
         });
@@ -1337,7 +1343,6 @@ pub fn text_input(
     changed: impl Fn(String) + Send + Sync + 'static,
 ) {
     use compost_components::md3::text_field::TextFieldLineLimit;
-    const AREA: f64 = 66.;
     field_frame()
         .modifier(if multiline {
             wide()
@@ -1349,12 +1354,12 @@ pub fn text_input(
         } else {
             TextFieldLineLimit::SingleLine
         })
-        .min_height(Dp(if multiline { AREA } else { FIELD }))
+        .min_height(Dp(FIELD))
         .padding(Dp(5.))
         .horizontal_padding(Dp(GAP))
         .initial_text(value)
         .accessibility_label(label)
-        .placeholder(label)
+        .placeholder_content(move || line(label, BODY, MUTED))
         .on_change(move |s: String| {
             changed(s.clone());
             s
@@ -1370,6 +1375,29 @@ pub fn written(
     wrong: bool,
     changed: impl Fn(String) + Send + Sync + 'static,
 ) {
+    let frame = checked(m, name, value, wrong, changed);
+    if !unit.is_empty() {
+        frame.suffix(move || line(unit, NOTE, MUTED));
+    }
+}
+/// The same, saying what fits while it is empty.
+pub fn hinted(
+    name: &'static str,
+    value: String,
+    hint: &'static str,
+    wrong: bool,
+    changed: impl Fn(String) + Send + Sync + 'static,
+) {
+    checked(wide(), name.into(), value, wrong, changed)
+        .placeholder_content(move || line(hint, BODY, MUTED));
+}
+fn checked(
+    m: Modifier,
+    name: String,
+    value: String,
+    wrong: bool,
+    changed: impl Fn(String) + Send + Sync + 'static,
+) -> compost_components::md3::text_field::TextFieldBuilder {
     let frame = field_frame()
         .modifier(m.height(Dp(FIELD)))
         .min_height(Dp(FIELD))
@@ -1381,16 +1409,13 @@ pub fn written(
             changed(s.clone());
             s
         });
-    let frame = if wrong {
+    if wrong {
         frame
             .border_width(Dp(2.))
             .border_color(color(ERROR))
             .focus_border_color(color(ERROR))
     } else {
         frame
-    };
-    if !unit.is_empty() {
-        frame.suffix(move || line(unit, NOTE, MUTED));
     }
 }
 /// A field that narrows what is under it.
@@ -1400,37 +1425,52 @@ pub fn search(
     changed: impl Fn(String) + Send + Sync + 'static,
     clear: impl Fn() + Send + Sync + 'static,
 ) {
-    let clear = Arc::new(clear);
+    let (changed, clear) = (Arc::new(changed), Arc::new(clear));
     let filled = !value.is_empty();
-    let frame = field_frame()
-        .modifier(wide().height(Dp(FIELD)))
-        .min_height(Dp(FIELD))
-        .padding(Dp(5.))
-        .horizontal_padding(Dp(CARD_GAP))
-        .initial_text(value)
-        .accessibility_label(label)
-        .placeholder(label)
-        .leading_icon(|| symbol(round::SEARCH_SVG, MUTED, ICON_S))
-        .on_change(move |s: String| {
-            changed(s.clone());
-            s
+    // The library's own icon slots are 48 dp wide, so the icons lie over
+    // the field's padding instead.
+    boxed()
+        .modifier(wide())
+        .alignment(Alignment::CenterStart)
+        .children(move || {
+            let changed = changed.clone();
+            field_frame()
+                .modifier(wide().height(Dp(FIELD)))
+                .min_height(Dp(FIELD))
+                .padding(Dp(5.))
+                .horizontal_padding(Dp(FIELD + 2.))
+                .initial_text(value.clone())
+                .accessibility_label(label)
+                .placeholder_content(move || line(label, BODY, MUTED))
+                .on_change(move |s: String| {
+                    changed(s.clone());
+                    s
+                });
+            row()
+                .modifier(wide().padding_symmetric(Dp(CARD_GAP), Dp(0.)))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children({
+                    let clear = clear.clone();
+                    move || {
+                        symbol(outlined::SEARCH_SVG, MUTED, ICON_S);
+                        stretch();
+                        if filled {
+                            let clear = clear.clone();
+                            let interaction = remember(InteractionState::new);
+                            boxed()
+                                .modifier(press(
+                                    size(20., 20.),
+                                    "Clear search",
+                                    true,
+                                    interaction,
+                                    move || clear(),
+                                ))
+                                .alignment(Alignment::Center)
+                                .children(|| symbol(outlined::CLOSE_SVG, MUTED, ICON_S));
+                        }
+                    }
+                });
         });
-    if filled {
-        frame.trailing_icon(move || {
-            let clear = clear.clone();
-            let interaction = remember(InteractionState::new);
-            boxed()
-                .modifier(press(
-                    size(20., 20.),
-                    "Clear search",
-                    true,
-                    interaction,
-                    move || clear(),
-                ))
-                .alignment(Alignment::Center)
-                .children(|| symbol(round::CLOSE_SVG, MUTED, ICON_S));
-        });
-    }
 }
 /// A label in front of its control, or over it where there is no room.
 pub fn labelled(label: impl Into<String>, control: impl Fn() + Send + Sync + 'static) {
@@ -1514,9 +1554,9 @@ pub fn opener(
 pub fn chevron(open: bool) {
     symbol(
         if open {
-            round::KEYBOARD_ARROW_UP_SVG
+            outlined::KEYBOARD_ARROW_UP_SVG
         } else {
-            round::KEYBOARD_ARROW_DOWN_SVG
+            outlined::KEYBOARD_ARROW_DOWN_SVG
         },
         MUTED,
         ICON_S,
@@ -1527,47 +1567,66 @@ pub fn menu(
     controller: State<MenuController>,
     placement: MenuPlacement,
     anchor: impl Fn() + Send + Sync + 'static,
-    rows: impl Fn(MenuScope) + Send + Sync + 'static,
+    rows: impl Fn() + Send + Sync + 'static,
 ) {
+    let rows = Arc::new(rows);
     menu_anchor()
         .controller(controller)
         .placement(placement)
         .offset([Dp(0.), Dp(GAP_XS)])
-        .container_color(faint(POPUP, 0.96))
+        .container_color(faint(POPUP, GLASS))
         .shape(rounded(CARD_RADIUS))
         // The ten pages, and twelve rows of anything longer, before it scrolls.
         .max_height(compost_ui::Px::from(Dp(12. * BUTTON + 2. * GAP)))
         .anchor_content(anchor)
-        .menu_content(rows);
+        .menu_content(move |_| {
+            let rows = rows.clone();
+            row().children(move || {
+                gap(GAP_XS, HAIR);
+                let rows = rows.clone();
+                column().children(move || rows());
+                gap(GAP_XS, HAIR);
+            });
+        });
 }
+/// The library's own row is never lower than 48 dp, and the design's is 32.
+/// Arrows, Tab and Escape still come from the menu around it.
 pub fn menu_row(
-    menu: MenuScope,
+    menu: State<MenuController>,
     label: impl Into<String>,
     selected: bool,
     click: impl Fn() + Send + Sync + 'static,
 ) {
+    // The library's menu is 280 dp wide.
+    const WIDTH: f64 = 272.;
     let label = label.into();
-    let shown = label.clone();
-    menu_item()
-        .menu(menu)
-        .label(label)
-        .text_content(move || {
-            line(
-                shown.clone(),
+    let interaction = remember(InteractionState::new);
+    let m = size(WIDTH, BUTTON).background_with_shape(
+        state_ground(selected.then_some(ACCENT_BG), interaction),
+        rounded(GAP_L),
+    );
+    let m = m.clickable(ClickableArgs {
+        role: Some(compost_ui::accesskit::Role::MenuItem),
+        label: Some(label.clone()),
+        interaction_state: Some(interaction),
+        on_click: (move || {
+            menu.with_mut(MenuController::close);
+            click();
+        })
+        .into(),
+        ..Default::default()
+    });
+    boxed()
+        .modifier(m)
+        .alignment(Alignment::CenterStart)
+        .children(move || {
+            line_at(
+                Modifier::new().padding_symmetric(Dp(GAP_L), Dp(0.)),
+                label.clone(),
                 BODY,
                 if selected { ON_ACCENT_BG } else { INK },
             )
-        })
-        .modifier(Modifier::new().width(Dp(200.)))
-        .selected(selected)
-        .shape(rounded(GAP_L))
-        .container_color(if selected {
-            color(ACCENT_BG)
-        } else {
-            Color::TRANSPARENT
-        })
-        .height(Dp(BUTTON))
-        .on_click(click);
+        });
 }
 /// One choice from a list.
 pub fn select(
@@ -1592,13 +1651,13 @@ pub fn select(
                 move || controller.with_mut(MenuController::toggle),
             )
         },
-        move |scope| {
+        move || {
             for (i, (label, chosen, enabled)) in options.iter().enumerate() {
                 if !enabled {
                     continue;
                 }
                 let pick = pick.clone();
-                menu_row(scope, label.clone(), *chosen, move || {
+                menu_row(controller, label.clone(), *chosen, move || {
                     pick(i);
                     if keep_open {
                         controller.with_mut(MenuController::open);
@@ -1743,7 +1802,7 @@ pub fn shadow(m: Modifier, elevation: f64, radius: f64) -> Modifier {
 /// A floating surface: a notice or an opened part.
 pub fn floating(m: Modifier) -> Modifier {
     shadow(m, GAP_S, GAP_L)
-        .background_with_shape(faint(POPUP, 0.96), rounded(GAP_L))
+        .background_with_shape(faint(POPUP, GLASS), rounded(GAP_L))
         .border_with_shape(Dp(HAIR), color(LINE), rounded(GAP_L))
 }
 pub fn scheme() -> MaterialColorScheme {

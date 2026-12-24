@@ -20,17 +20,15 @@ pub(super) fn legends(e: &Editor, code: u16) -> (String, String) {
     match code {
         0 => ("∅".into(), String::new()),
         0x7e07 => (
-            e.info()
-                .custom_key(code)
-                .map_or(plain, |entry| entry.title.clone()),
-            "tap dance".into(),
+            name(c, c.settings.dance[0]),
+            format!("2× {}", name(c, c.settings.dance[1])),
         ),
         0x7e0a..=0x7e0d => {
             let i = (code - 0x7e0a) as usize;
             let (tap, hold) = c.settings.tap_hold[i];
             (
                 name(c, hold),
-                format!("TH{} · tap {}", i + 1, name(c, tap & 255)),
+                format!("TH{} · {}", i + 1, name(c, tap & 255)),
             )
         }
         0x7e10..=0x7e1f => {
@@ -50,7 +48,7 @@ pub(super) fn legends(e: &Editor, code: u16) -> (String, String) {
             plain.trim_start_matches("Switch to ").into(),
             "switch".into(),
         ),
-        0x7e06 => ("Boot".into(), "hold 0.5 s".into()),
+        0x7e06 => ("Boot".into(), "0.5 s".into()),
         0x100..=0x1fff => (
             name(c, code & 255),
             plain
@@ -62,6 +60,12 @@ pub(super) fn legends(e: &Editor, code: u16) -> (String, String) {
         0xe4 | 0xe5 | 0xe7 => (name(c, code - 4), String::new()),
         _ => {
             if let Some(custom) = e.info().custom_key(code) {
+                // Two words take the two lines of a key.
+                if let Some((first, rest)) = custom.title.split_once(' ')
+                    && custom.board
+                {
+                    return (first.into(), rest.to_lowercase());
+                }
                 (
                     custom.title.clone(),
                     if custom.board { "board" } else { "yours" }.into(),
@@ -169,16 +173,27 @@ pub(super) fn shorten(label: &str, w: f64, sz: f64) -> String {
     }
     chars
 }
-pub(super) fn face(m: Modifier, h: f64, radius: f64, foot: f64, edge: u32) -> Modifier {
+pub(super) fn face(m: Modifier, h: f64, foot: f64, edge: u32) -> Modifier {
     let lift = lift(h, foot);
     let top = (HAIR / h) as f32;
-    m.clip_shape(rounded(radius)).background(gradient(&[
+    m.background(gradient(&[
         (0., board::KEY_EDGE),
         (top, board::KEY_EDGE),
         (top, board::KEY[0]),
         (lift, board::KEY[1]),
         (lift, edge),
     ]))
+}
+/// Rounds off a key: a frame in the colour of the ground around it. Unlike a
+/// clip it has smooth edges, and it costs a single shape.
+pub(super) fn round_off([w, h]: [f64; 2], radius: f64, ground: u32) {
+    // Enough to reach the corner from an arc inside it.
+    let frame = (radius * 0.42).ceil();
+    spacer().modifier(
+        Modifier::new()
+            .required_size(Dp(w + 2. * frame), Dp(h + 2. * frame))
+            .border_with_shape(Dp(frame), color(ground), rounded(radius + frame)),
+    );
 }
 /// One stroke of the brush: a single step to undo, and whether it erases.
 type Gesture = Option<(Arc<()>, bool)>;
@@ -269,14 +284,14 @@ fn keycap(
         label.insert(0, '+');
     }
     let (mut text, mut sub) = legends(e, id);
-    if inherited {
-        sub = if r.mods != 0 {
-            format!("+{}", mod_names(r.mods))
-        } else {
-            String::new()
-        }
+    // A see-through key may add modifiers of its own.
+    let own = c.map.keys[l][k].code;
+    let adds = inherited && own > 0xff;
+    if adds {
+        text = "▽".into();
+        sub = mod_names(r.mods);
     }
-    let mut edge = if inherited {
+    let mut edge = if adds {
         board::KEY_FOOT
     } else {
         origin(e, id).unwrap_or(board::KEY_FOOT)
@@ -301,7 +316,7 @@ fn keycap(
                 sub = if e.game_active() {
                     "game".into()
                 } else if c.game.swap {
-                    format!("→ {}", name(c, c.game.target))
+                    format!("→ {}", name(c, c.game.target & 0xff))
                 } else {
                     "".into()
                 };
@@ -349,7 +364,10 @@ fn keycap(
         _ => (INK, false),
     };
     let radius = (scale * board::RADIUS).round().max(4.);
-    let chosen = e.page == Page::Lighting && e.lights == Lights::Indicators && e.key == k;
+    let chosen = e.page == Page::Lighting
+        && e.lights == Lights::Indicators
+        && e.key == k
+        && e.info().defaults.locks.iter().any(|l| l.key == Some(k));
     if selected || holder || chosen {
         let [space, border] = board::RING;
         let outset = space + border;
@@ -386,12 +404,9 @@ fn keycap(
     let sz = (scale * most).clamp(least, most);
     let small = (scale * board::SUB_SIZE).clamp(least, board::SUB_SIZE);
     let [left, top] = board::INSET.map(|v| (v * scale).round());
-    let room = w - 2. * left;
-    let text = if w < board::TWO_LEGENDS {
-        compact(&text)
-    } else {
-        text
-    };
+    let narrow = w < board::TWO_LEGENDS;
+    let room = w - if narrow { left } else { 2. * left };
+    let text = if narrow { compact(&text) } else { text };
     // A long name first gives up a little size, then its end.
     let sz = if shorten(&text, room, sz) == text {
         sz
@@ -401,7 +416,7 @@ fn keycap(
     let text = shorten(&text, room, sz);
     let sub = shorten(&sub, room, small);
     let dot = (scale * board::CHANGED).round().max(3.);
-    let m = if dim || inherited && !holder {
+    let m = if dim || inherited && !holder && !adds {
         m.alpha(board::FADED)
     } else {
         m
@@ -409,15 +424,15 @@ fn keycap(
     // Keep the hit box within the physical key. Material's clickable surface
     // reserves at least 48 dp, which would overlap adjacent keys at 600 dp.
     let m = if let Some(pixel) = moving {
-        m.clip_shape(rounded(radius)).push_draw(LedPaint {
+        m.push_draw(LedPaint {
             frame,
             pixel,
             light,
         })
     } else if let Some(rgb) = still {
-        m.clip_shape(rounded(radius)).background(lit(rgb, light))
+        m.background(lit(rgb, light))
     } else {
-        face(m, h, radius, foot, edge)
+        face(m, h, foot, edge)
     };
     let m = m.clickable(compost_foundation::modifier::ClickableArgs {
         label: Some(format!("{}: {label}", key.id)),
@@ -442,6 +457,7 @@ fn keycap(
         .modifier(m)
         .alignment(Alignment::TopStart)
         .children(move || {
+            round_off([w, h], radius, board::GROUND);
             let legend = drawn(sz, 500);
             legend_at(
                 Modifier::new().offset(Dp(left), Dp(top)),
@@ -715,44 +731,55 @@ pub fn stage(ui: Ui, width: f64) {
     let break_ = second - 1. - board::BREAK / board::PITCH;
     let height = 2. * board::PAD + (rows + 1. - break_) * pitch;
     let shown = width.min(case);
-    let e_page = e.page;
-    column()
-        .modifier(Modifier::new().width(Dp(shown)))
+    let page = e.page;
+    boxed()
+        .modifier(wide())
+        .alignment(Alignment::TopCenter)
         .children(move || {
-            // One row that never wraps gives every page the same keyboard.
-            let scroll = compost_ui::key(e_page as usize, || remember(ScrollableController::new));
-            row().modifier(size(shown, TABS)).children(move || {
-                row()
-                    .modifier(
-                        Modifier::new()
-                            .fill_max_height()
-                            .horizontal_scroll(scroll)
-                            .size_in(Some(Dp(shown)), None, None, None),
-                    )
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .children(move || toolbar(ui, shown));
-            });
-            gap(HAIR, GAP);
-            let scroll = remember(ScrollableController::new);
-            boxed()
-                .modifier(
-                    size(shown, height)
-                        .horizontal_scroll(scroll)
-                        .width(Dp(case)),
-                )
-                .alignment(Alignment::TopStart)
-                .children(move || drawing(ui, [case, height], pitch, scale, break_, frame));
-            gap(HAIR, GAP);
-            let e = ui.get();
-            if e.painting() {
-                panels::paint_tools(ui);
-                gap(HAIR, GAP);
-            }
-            if e.page == Page::Keymap && e.layer != 0 {
-                layer_settings(ui);
-                gap(HAIR, GAP);
-            }
-            legend(ui);
+            column()
+                .modifier(Modifier::new().width(Dp(shown)))
+                .children(move || {
+                    // One row that never wraps gives every page the same keyboard.
+                    let scroll =
+                        compost_ui::key(page as usize, || remember(ScrollableController::new));
+                    row().modifier(size(shown, TABS)).children(move || {
+                        row()
+                            .modifier(
+                                Modifier::new()
+                                    .fill_max_height()
+                                    .horizontal_scroll(scroll)
+                                    .size_in(Some(Dp(shown)), None, None, None),
+                            )
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children(move || toolbar(ui, shown));
+                    });
+                    gap(HAIR, GAP);
+                    let scroll = remember(ScrollableController::new);
+                    boxed()
+                        .modifier(
+                            size(shown, height)
+                                .horizontal_scroll(scroll)
+                                .width(Dp(case)),
+                        )
+                        .alignment(Alignment::TopStart)
+                        .children(move || drawing(ui, [case, height], pitch, scale, break_, frame));
+                    let e = ui.get();
+                    if matches!(e.page, Page::Behaviour | Page::Game) {
+                        gap(HAIR, GAP_XS);
+                        return;
+                    }
+                    gap(HAIR, CARD_GAP);
+                    if e.painting() {
+                        panels::paint_tools(ui);
+                        gap(HAIR, GAP);
+                    }
+                    if e.page == Page::Keymap && e.layer != 0 {
+                        layer_settings(ui);
+                        gap(HAIR, GAP);
+                    }
+                    legend(ui);
+                    gap(HAIR, GAP_XS);
+                });
         });
 }
 const TABS: f64 = 34.;

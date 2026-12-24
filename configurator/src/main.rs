@@ -33,7 +33,7 @@ use compost_components::{
     flow_row::flow_row,
     md3::{
         icon::icon,
-        material_icons::{Asset, round},
+        material_icons::{Asset, outlined},
         modifier::ModifierExt as _,
         scrollable::ScrollableController,
         surface::{SurfaceStyle, surface},
@@ -315,12 +315,17 @@ mod transfer_tests {
                 e
             });
             material_theme()
-                .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+                .theme(|| MaterialTheme::from_color_scheme(scheme()))
                 .child(move || {
                     surface()
                         .style(fill(BG))
                         .modifier(Modifier::new().fill_max_size())
-                        .child(move || workspace(ui, 1120.));
+                        .child(move || {
+                            boxed().children(move || {
+                                workspace(ui, 1120.);
+                                shell::notice(ui, 1120.);
+                            });
+                        });
                 });
         }
         #[compost]
@@ -367,8 +372,8 @@ mod transfer_tests {
                 };
                 let before = bounds(&r, "a: A");
                 let [x, y, w, h] = bounds(&r, dismiss);
-                let [_, dy, _, dh] = bounds(&r, "Device settings");
-                assert!((y + h / 2. - dy - dh / 2.).abs() <= 2.);
+                // Both stand in the top section, over the page's own tabs.
+                assert!(y + h <= bounds(&r, "AltGr")[1]);
                 let p = PxPosition::from_f32_xy(x + w / 2., y + h / 2.);
                 r.pointer_move(MOUSE_POINTER_ID, p);
                 r.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
@@ -480,7 +485,15 @@ fn preview_snapshot() {
         ("device", "Device", "Load YAML"),
         ("macros", "Macros", "Add delay"),
         ("ide", "Firmware IDE", "Custom Rust"),
-        ("update", "Firmware tools", "New firmware"),
+        (
+            "update",
+            "Firmware tools",
+            if cfg!(windows) {
+                "New firmware"
+            } else {
+                "Export firmware"
+            },
+        ),
         ("layout", "Device|Hardware layout", "Open hardware layout"),
         ("narrow", "Keymap", "a: FX −"),
         ("narrow-behaviour", "Behaviours", "Navigation remaps"),
@@ -499,7 +512,8 @@ fn preview_snapshot() {
             renderer.resize(530, 840);
             renderer.render_frames(3);
         }
-        if page == "update" {
+        // Other desktops have no USB loader, only the files.
+        if page == "update" && cfg!(windows) {
             let snapshot = renderer.inspect_components();
             assert!(snapshot.matching_label("Advanced options").next().is_some());
             assert!(snapshot.matching_label("Simulate update").next().is_none());
@@ -514,7 +528,9 @@ fn preview_snapshot() {
         if matches!(page, "altgr" | "behaviour" | "typing" | "layout") {
             let cases: &[(&str, usize, u32, &str)] = if page == "altgr" {
                 &[
-                    ("Fall through to · Base", 1, 1, "Chain"),
+                    ("Fall through to · Base", 1, 1, "Layer 3"),
+                    // A press beside an open menu only closes it.
+                    ("Also hold · AltGr", 1, 1, "Chain"),
                     ("Also hold · AltGr", 1, 1, "Nothing"),
                     ("Also hold · AltGr", 1, 1, "Chain"),
                 ]

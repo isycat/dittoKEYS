@@ -189,7 +189,7 @@ mod desktop {
                     move || controller.with_mut(MenuController::toggle),
                 );
             },
-            move |scope| {
+            move || {
                 let active = ui.with(|s| s.page);
                 for (page, label) in [
                     (Page::Keymap, "Keymap"),
@@ -203,7 +203,7 @@ mod desktop {
                     (Page::Ide, "Firmware IDE"),
                     (Page::Update, "Firmware tools"),
                 ] {
-                    menu_row(scope, label, active == page, move || {
+                    menu_row(controller, label, active == page, move || {
                         ui.with_mut(|s| s.navigate(page))
                     });
                 }
@@ -248,12 +248,15 @@ mod desktop {
                     move || controller.with_mut(MenuController::toggle),
                 );
             },
-            move |scope| {
+            move || {
                 for n in 1..=count {
                     let edits = if n == 1 { "edit" } else { "edits" };
-                    menu_row(scope, format!("{label} {n} {edits}"), false, move || {
-                        restore(ui, undo, n)
-                    });
+                    menu_row(
+                        controller,
+                        format!("{label} {n} {edits}"),
+                        false,
+                        move || restore(ui, undo, n),
+                    );
                 }
             },
         );
@@ -361,7 +364,7 @@ mod desktop {
                                     },
                                     1.,
                                 ));
-                                symbol(round::KEYBOARD_SVG, ACCENT, ICON_L);
+                                symbol(outlined::KEYBOARD_SVG, ACCENT, ICON_L);
                                 line("dittoKEYS", LABEL_TEXT, INK);
                             });
                         spacer().modifier(caption(ui, size(8., HEIGHT)));

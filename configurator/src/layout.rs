@@ -226,8 +226,8 @@ pub fn header(ui: Ui, width: f64) {
             badge("Offline", PIECE, MUTED);
             stretch();
             for (undo, enabled, icon, label) in [
-                (true, back, round::UNDO_SVG, "Undo layout"),
-                (false, forward, round::REDO_SVG, "Redo layout"),
+                (true, back, outlined::UNDO_SVG, "Undo layout"),
+                (false, forward, outlined::REDO_SVG, "Redo layout"),
             ] {
                 icon_button(icon, label, enabled && !dirty, move || {
                     edit(ui, |s| s.history(undo))
@@ -245,14 +245,14 @@ pub fn header(ui: Ui, width: f64) {
 fn actions(ui: Ui, dirty: bool) {
     icon_text(
         Look::Plain,
-        round::CODE_SVG,
+        outlined::CODE_SVG,
         "Edit source files",
         !dirty,
         move || source::open(ui),
     );
     icon_text(
         Look::Main,
-        round::SAVE_SVG,
+        outlined::SAVE_SVG,
         "Export layout YAML",
         !dirty,
         move || export(ui),
@@ -302,7 +302,7 @@ fn preview(ui: Ui, width: f64) {
         wrap(move || {
             icon_text(
                 Look::Plain,
-                round::ADD_SVG,
+                outlined::ADD_SVG,
                 "Add key",
                 !dirty && !swapping,
                 move || edit(ui, Workspace::add),
@@ -310,9 +310,9 @@ fn preview(ui: Ui, width: f64) {
             icon_text(
                 Look::Plain,
                 if swapping {
-                    round::CLOSE_SVG
+                    outlined::CLOSE_SVG
                 } else {
-                    round::SWAP_HORIZ_SVG
+                    outlined::SWAP_HORIZ_SVG
                 },
                 if swapping {
                     "Cancel swap"
@@ -324,7 +324,7 @@ fn preview(ui: Ui, width: f64) {
             );
             icon_text(
                 Look::Plain,
-                round::DELETE_SVG,
+                outlined::DELETE_SVG,
                 "Remove key",
                 removable,
                 move || {
@@ -470,7 +470,8 @@ fn inputs(ui: Ui, indices: &'static [usize]) {
         .children(move || {
             for &i in indices {
                 let w = workspace.clone();
-                let label = w.plan.label(i);
+                // The unit stands in the field itself.
+                let label = w.plan.label(i).trim_end_matches(" (u)");
                 above(weight(1.), label, move || {
                     let text = w.fields[i].clone();
                     // Only numbers do maths. A name or an unlit key's empty

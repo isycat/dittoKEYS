@@ -217,12 +217,7 @@ fn action(
     enabled: bool,
     click: impl Fn() + Send + Sync + 'static,
 ) {
-    // While it can't be pressed it isn't the main thing on the page.
-    let look = if primary && enabled {
-        Look::Main
-    } else {
-        Look::Plain
-    };
+    let look = if primary { Look::Main } else { Look::Plain };
     act(look, None, label, name, enabled, click);
 }
 
@@ -230,13 +225,13 @@ fn file(ui: Ui, kind: Kind) {
     let new = kind == Kind::Firmware;
     let (asset, title, name) = if new {
         (
-            round::MEMORY_SVG,
+            outlined::MEMORY_SVG,
             "New firmware",
             "Choose new firmware .bin",
         )
     } else {
         (
-            round::SETTINGS_BACKUP_RESTORE_SVG,
+            outlined::SETTINGS_BACKUP_RESTORE_SVG,
             "Fallback",
             "Choose fallback .bin",
         )
@@ -274,9 +269,9 @@ fn file(ui: Ui, kind: Kind) {
                 if selected {
                     icon_button(
                         if new {
-                            round::UNDO_SVG
+                            outlined::UNDO_SVG
                         } else {
-                            round::CLOSE_SVG
+                            outlined::CLOSE_SVG
                         },
                         if new {
                             "Return to included firmware"
@@ -294,7 +289,7 @@ fn file(ui: Ui, kind: Kind) {
                 };
                 act(
                     Look::Plain,
-                    Some(round::FOLDER_OPEN_SVG),
+                    Some(outlined::FOLDER_OPEN_SVG),
                     label,
                     name,
                     enabled,
@@ -439,11 +434,11 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
         file(ui, Kind::Recovery);
         let port = port.clone();
         let (asset, ink) = if error {
-            (round::ERROR_OUTLINE_SVG, ERROR)
+            (outlined::ERROR_OUTLINE_SVG, ERROR)
         } else if verified {
-            (round::CHECK_CIRCLE_SVG, GOOD)
+            (outlined::CHECK_CIRCLE_SVG, GOOD)
         } else {
-            (round::USB_SVG, MUTED)
+            (outlined::USB_SVG, MUTED)
         };
         action_row(
             [false, true],
@@ -466,7 +461,7 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
                     .children(move || {
                         if dismissible {
                             icon_button(
-                                round::CLOSE_SVG,
+                                outlined::CLOSE_SVG,
                                 "Dismiss firmware message",
                                 true,
                                 move || {
@@ -540,7 +535,7 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
             let name = port.clone();
             action_row(
                 [true, false],
-                round::SAVE_SVG,
+                outlined::SAVE_SVG,
                 MUTED,
                 "Back up firmware",
                 hint.into(),
@@ -557,7 +552,7 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
                 .unwrap_or_else(|| "Choose a fallback file above".into());
             action_row(
                 [false, false],
-                round::KEYBOARD_SVG,
+                outlined::KEYBOARD_SVG,
                 MUTED,
                 "Install fallback",
                 detail,
@@ -575,7 +570,7 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
             let name = port.clone();
             action_row(
                 [false, true],
-                round::UNDO_SVG,
+                outlined::UNDO_SVG,
                 MUTED,
                 "Restore last backup",
                 "Use the copy saved automatically before flashing".into(),

@@ -69,14 +69,25 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
         .map_or([r, g, b, hsv[2]], |(_, raw)| raw);
     let [r, g, b, a] = rgba;
     labelled("Colour", move || {
-        let shown = keymap::rgb(isycat::lighting::rgb(hsv));
+        // The colour itself. A says how bright the LED shows it.
+        let shown = keymap::rgb([r, g, b]);
         colour_value(
             wide(),
             label,
             (!rainbow).then_some(([r, g, b], shown)),
             a,
             open,
-            move || expanded.set(!open),
+            move || {
+                expanded.set(!open);
+                if let 3 | 4 = which {
+                    // Point at the key this light belongs to.
+                    ui.with_mut(|s| {
+                        if let Some(key) = s.info().defaults.locks[which - 3].key {
+                            s.key = key
+                        }
+                    })
+                }
+            },
         )
     });
     if !open {

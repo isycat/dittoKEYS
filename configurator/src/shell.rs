@@ -7,7 +7,9 @@ use compost_foundation::modifier::InteractionState;
 /// From this width the pages stand in a rail beside the editor.
 pub const WIDE: f64 = 900.;
 pub const RAIL: f64 = 88.;
-const TOP: f64 = 52.;
+/// The top section's own height, and what it keeps clear under it.
+const TOP: f64 = 42.;
+const UNDER: f64 = 10.;
 const PLACE: f64 = 56.;
 const MARK: [f64; 2] = [52., 28.];
 const TOOLS: f64 = 36.;
@@ -19,12 +21,12 @@ fn locks(ui: Ui, enabled: bool) {
     row().item_spacing(Dp(GAP_XS)).children(move || {
         let e = ui.get();
         for (index, label, asset) in [
-            (0, "Num", round::DIALPAD_SVG),
-            (1, "Caps", round::KEYBOARD_CAPSLOCK_SVG),
+            (0, "Num", outlined::DIALPAD_SVG),
+            (1, "Caps", outlined::KEYBOARD_CAPSLOCK_SVG),
             if e.locks & 4 != 0 {
-                (2, "Mic muted", round::MIC_OFF_SVG)
+                (2, "Mic muted", outlined::MIC_OFF_SVG)
             } else {
-                (2, "Scroll", round::LOCK_SVG)
+                (2, "Scroll", outlined::LOCK_SVG)
             },
         ] {
             let on = e.locks & (1 << index) != 0;
@@ -75,13 +77,15 @@ fn device(ui: Ui, enabled: bool) {
         "Offline · firmware “isycat”"
     };
     line_of(GAP, move || {
-        icon_button(round::KEYBOARD_SVG, "Device settings", enabled, move || {
-            ui.with_mut(|s| s.navigate(Page::Device))
-        });
+        icon_button(
+            outlined::KEYBOARD_SVG,
+            "Device settings",
+            enabled,
+            move || ui.with_mut(|s| s.navigate(Page::Device)),
+        );
         let name = name.clone();
         column()
             .modifier(Modifier::new().width(Dp(NAME)))
-            .item_spacing(Dp(HAIR))
             .children(move || {
                 line(name.clone(), STRONG, INK);
                 line(detail, CAPTION, MUTED);
@@ -99,7 +103,7 @@ fn dismiss(ui: Ui) {
 /// and asks nothing twice.
 fn read_choice(ui: Ui) {
     line_of(GAP, move || {
-        symbol(round::KEYBOARD_SVG, ACCENT, ICON_L);
+        symbol(outlined::KEYBOARD_SVG, ACCENT, ICON_L);
         line("Unsent edits", STRONG, INK);
     });
     let message = ui.with(|s| s.status.clone());
@@ -126,7 +130,7 @@ fn read_choice(ui: Ui) {
             true,
             move || transfer(ui, false, false),
         );
-        icon_button(round::CLOSE_SVG, "Cancel", true, move || dismiss(ui));
+        icon_button(outlined::CLOSE_SVG, "Cancel", true, move || dismiss(ui));
     });
 }
 
@@ -158,9 +162,9 @@ pub(super) fn notice(ui: Ui, width: f64) {
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .children(move || {
                     if busy {
-                        symbol(round::KEYBOARD_SVG, MUTED, ICON);
+                        symbol(outlined::KEYBOARD_SVG, MUTED, ICON);
                     } else {
-                        symbol(round::ERROR_OUTLINE_SVG, ERROR, ICON);
+                        symbol(outlined::ERROR_OUTLINE_SVG, ERROR, ICON);
                     }
                     para_at(
                         Modifier::new().size_in(None, Some(Dp(words)), None, None),
@@ -169,7 +173,7 @@ pub(super) fn notice(ui: Ui, width: f64) {
                         INK,
                     );
                     if !busy {
-                        icon_button(round::CLOSE_SVG, "Dismiss", true, move || dismiss(ui));
+                        icon_button(outlined::CLOSE_SVG, "Dismiss", true, move || dismiss(ui));
                     }
                 });
         });
@@ -189,13 +193,13 @@ fn state(ui: Ui) {
     } else if e.connected && e.telemetry.pending {
         ("Saving…", None, false)
     } else if e.changed() && e.connected {
-        ("Apply edits", Some(round::UPLOAD_SVG), true)
+        ("Apply edits", Some(outlined::UPLOAD_SVG), true)
     } else if e.changed() {
-        ("Unsent edits", Some(round::UPLOAD_SVG), true)
+        ("Unsent edits", Some(outlined::UPLOAD_SVG), true)
     } else if e.connected {
         ("Saved on keyboard", None, false)
     } else {
-        ("Connect keyboard", Some(round::USB_SVG), true)
+        ("Connect keyboard", Some(outlined::USB_SVG), true)
     };
     let click = move || {
         if ui.with(|s| s.connected && (!s.changed() || s.telemetry.read_only)) {
@@ -234,59 +238,94 @@ pub(super) fn header(ui: Ui, width: f64, wide: bool) {
     let running = ui.with(|s| s.files.loader_running());
     let choosing = ui.with(|s| s.request_read && !s.busy) && !running;
     let ready = ui.with(|s| !s.busy && !s.request_read) && !running;
-    let margin = if wide { GAP_XS } else { CARD_PAD };
+    let margin = if wide { GAP_XS / 2. } else { CARD_PAD };
     // Room for the names, the state and the locks on one line.
     let one_line = width >= 760.;
-    let content = move || {
-        if choosing {
-            read_choice(ui);
-            return;
-        }
-        #[cfg(target_family = "wasm")]
-        line_of(GAP, || {
-            symbol(round::KEYBOARD_SVG, ACCENT, ICON_L);
-            line("dittoKEYS", CARD_TITLE, INK);
-        });
-        device(ui, ready);
-        line_of(GAP, move || state(ui));
-        #[cfg(target_family = "wasm")]
-        line_of(GAP_XS, move || {
-            for undo in [true, false] {
-                icon_button(
-                    if undo {
-                        round::UNDO_SVG
-                    } else {
-                        round::REDO_SVG
-                    },
-                    if undo { "Undo" } else { "Redo" },
-                    ui.with(|s| s.has(undo) && !s.busy && !s.files.loader_running()),
-                    move || ui.with_mut(|s| s.history(undo)),
-                );
-            }
-        });
+    if choosing {
+        band(margin, one_line, move || read_choice(ui));
+        return;
+    }
+    let tools = move || {
         if !wide {
             icon_text(
                 Look::Ground,
-                round::MEMORY_SVG,
+                outlined::MEMORY_SVG,
                 "Firmware tools",
                 !running,
                 move || ui.with_mut(|s| s.navigate(Page::Update)),
             );
         }
-        if one_line {
-            stretch();
-        }
-        locks(ui, ready);
     };
     if one_line {
+        band(margin, true, move || {
+            #[cfg(target_family = "wasm")]
+            brand();
+            device(ui, ready);
+            state(ui);
+            #[cfg(target_family = "wasm")]
+            history(ui);
+            tools();
+            stretch();
+            locks(ui, ready);
+            if wide {
+                // They end where the page's cards do.
+                gap(0., HAIR);
+            }
+        });
+        return;
+    }
+    // Two rows: what the keyboard is and does, then its locks.
+    band(margin, true, move || {
+        device(ui, ready);
+        stretch();
+        state(ui);
+        tools();
+    });
+    band(margin, false, move || {
+        locks(ui, ready);
+        #[cfg(target_family = "wasm")]
+        history(ui);
+    });
+}
+/// The name the title bar shows, where the browser has none.
+#[cfg(target_family = "wasm")]
+fn brand() {
+    line_of(GAP, || {
+        symbol(outlined::KEYBOARD_SVG, ACCENT, ICON_L);
+        line("dittoKEYS", CARD_TITLE, INK);
+    });
+}
+#[cfg(target_family = "wasm")]
+fn history(ui: Ui) {
+    line_of(GAP_XS, move || {
+        for undo in [true, false] {
+            icon_button(
+                if undo {
+                    outlined::UNDO_SVG
+                } else {
+                    outlined::REDO_SVG
+                },
+                if undo { "Undo" } else { "Redo" },
+                ui.with(|s| s.has(undo) && !s.busy && !s.files.loader_running()),
+                move || ui.with_mut(|s| s.history(undo)),
+            );
+        }
+    });
+}
+/// One row of the top section, or as many as its parts need.
+fn band(margin: f64, single: bool, content: impl Fn() + Send + Sync + 'static) {
+    if single {
         row()
             .modifier(inset(margin).height(Dp(TOP)))
             .item_spacing(Dp(GAP_L))
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(content);
+        if margin < CARD_PAD {
+            gap(HAIR, UNDER);
+        }
     } else {
         flow_row()
-            .modifier(inset(margin).padding_symmetric(Dp(0.), Dp(GAP_S)))
+            .modifier(inset(margin).padding_symmetric(Dp(0.), Dp(GAP_XS / 2.)))
             .item_spacing(Dp(GAP))
             .line_spacing(Dp(GAP_S))
             .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -315,7 +354,7 @@ fn tools(ui: Ui, enabled: bool) {
         .alignment(Alignment::Center)
         .children(move || {
             symbol(
-                round::MEMORY_SVG,
+                outlined::MEMORY_SVG,
                 if active { DARK } else { ON_ACCENT_BG },
                 ICON_RAIL,
             )
@@ -329,20 +368,19 @@ pub(super) fn nav(ui: Ui, wide: bool) {
         page => page,
     };
     let pages = [
-        (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
-        (Page::Behaviour, "Behaviours", round::BOLT_SVG),
-        (Page::Typing, "Typing", round::TITLE_SVG),
-        (Page::Lighting, "Lighting", round::PALETTE_SVG),
-        (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
-        (Page::Device, "Device", round::USB_SVG),
+        (Page::Keymap, "Keymap", outlined::KEYBOARD_SVG),
+        (Page::Behaviour, "Behaviours", outlined::BOLT_SVG),
+        (Page::Typing, "Typing", outlined::TITLE_SVG),
+        (Page::Lighting, "Lighting", outlined::PALETTE_SVG),
+        (Page::Game, "Game mode", outlined::SPORTS_ESPORTS_SVG),
+        (Page::Device, "Device", outlined::USB_SVG),
         #[cfg(not(target_family = "wasm"))]
-        (Page::Ide, "Firmware IDE", round::CODE_SVG),
+        (Page::Ide, "Firmware IDE", outlined::CODE_SVG),
     ];
     let place_width = if wide { RAIL } else { 84. };
     let items = move || {
         if wide {
             tools(ui, enabled);
-            gap(HAIR, GAP_XS / 2.);
         }
         for (page, name, asset) in pages {
             let selected = active == page;
@@ -397,7 +435,7 @@ pub(super) fn nav(ui: Ui, wide: bool) {
                     .width(Dp(RAIL))
                     .fill_max_height()
                     .vertical_scroll(scroll)
-                    .padding_symmetric(Dp(0.), Dp(2.)),
+                    .padding_symmetric(Dp(0.), Dp(3.)),
             )
             .item_spacing(Dp(GAP_XS))
             .cross_axis_alignment(CrossAxisAlignment::Center)

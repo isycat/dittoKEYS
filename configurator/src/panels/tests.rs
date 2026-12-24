@@ -13,7 +13,7 @@ fn preview() {
         e
     });
     material_theme()
-        .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+        .theme(|| MaterialTheme::from_color_scheme(scheme()))
         .child(move || {
             surface()
                 .modifier(Modifier::new().fill_max_size())
@@ -34,7 +34,10 @@ fn preview() {
                                 }
                             });
                             compost_ui::key(page as usize, || {
-                                toolbar(ui, page, 1080.);
+                                row().children(move || toolbar(ui, page, 1080.));
+                                if ui.with(|s| s.painting()) {
+                                    paint_tools(ui);
+                                }
                                 show(ui, page, 1080.);
                             });
                         });
@@ -66,16 +69,23 @@ fn interactions() {
         (
             "brightness",
             "Effect colour LED brightness",
-            "Preview with Scroll Lock on",
+            "Breathing",
             1,
             1,
         ),
         ("closed", "Effect colour", "A 128", 1, 1),
         ("reactive", "Reactive", "Click the keyboard", 1, 1),
-        ("paint", "Paint keys", "Colour 1", 1, 1),
-        ("brush", "Colour 3", "Colour 3  ·", 1, 1),
+        ("paint", "Paint keys", "Paint colour red", 1, 1),
+        ("brush", "Colour 3", "Clear all paint", 1, 1),
         ("erase", "Erase", "Clear all paint", 1, 1),
         ("end", "Done", "Breathing", 1, 1),
+        (
+            "indicators",
+            "Indicators",
+            "Preview with Scroll Lock on",
+            1,
+            1,
+        ),
         ("game", "Game mode", "F1 colour", 1, 1),
         ("f1", "F1 colour", "F1 colour LED brightness", 1, 1),
         ("f1-red", "F1 colour red", "#8099FF", 1, 1),

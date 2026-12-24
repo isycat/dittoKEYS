@@ -428,7 +428,7 @@ fn build_card(ui: Ui, width: f64, full: bool) {
             );
             icon_text(
                 Look::Plain,
-                round::CODE_SVG,
+                outlined::CODE_SVG,
                 if b.expanded {
                     "Hide source"
                 } else {
@@ -498,7 +498,7 @@ fn build_card(ui: Ui, width: f64, full: bool) {
             });
             icon_text(
                 Look::Plain,
-                round::SAVE_SVG,
+                outlined::SAVE_SVG,
                 "Save binary",
                 ready,
                 move || save_custom(ui),
@@ -1223,9 +1223,9 @@ fn file_controls(ui: Ui, kind: Kind) {
         icon_text(
             Look::Plain,
             if kind == Kind::Profile || kind == Kind::ViaLayout {
-                round::UPLOAD_FILE_SVG
+                outlined::UPLOAD_FILE_SVG
             } else {
-                round::FOLDER_OPEN_SVG
+                outlined::FOLDER_OPEN_SVG
             },
             if kind == Kind::Layout {
                 "Open hardware layout"
@@ -1254,7 +1254,7 @@ fn file_controls(ui: Ui, kind: Kind) {
         if kind == Kind::Profile {
             icon_text(
                 Look::Plain,
-                round::SAVE_SVG,
+                outlined::SAVE_SVG,
                 "Export YAML",
                 true,
                 move || {
@@ -1324,9 +1324,9 @@ fn firmware_heading(ui: Ui, more: State<bool>) {
             icon_text(
                 Look::Text,
                 if open {
-                    round::KEYBOARD_ARROW_UP_SVG
+                    outlined::KEYBOARD_ARROW_UP_SVG
                 } else {
-                    round::KEYBOARD_ARROW_DOWN_SVG
+                    outlined::KEYBOARD_ARROW_DOWN_SVG
                 },
                 if open {
                     "Hide advanced options"
@@ -1386,7 +1386,7 @@ fn firmware_content(ui: Ui, width: f64) {
         wrap(move || {
             icon_text(
                 Look::Plain,
-                round::SAVE_SVG,
+                outlined::SAVE_SVG,
                 "Save firmware .bin",
                 editable,
                 move || save_firmware(ui),
@@ -1394,7 +1394,7 @@ fn firmware_content(ui: Ui, width: f64) {
             if let Some(definition) = definition {
                 icon_text(
                     Look::Plain,
-                    round::SAVE_SVG,
+                    outlined::SAVE_SVG,
                     "Save VIA definition",
                     editable,
                     move || {
@@ -1423,7 +1423,7 @@ fn firmware_content(ui: Ui, width: f64) {
     section_title("Tools");
     action_row(
         [true, true],
-        round::SCIENCE_SVG,
+        outlined::SCIENCE_SVG,
         MUTED,
         "Offline simulation",
         "Test an update without changing the keyboard.".into(),

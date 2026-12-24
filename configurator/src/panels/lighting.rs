@@ -119,9 +119,9 @@ pub(super) fn toolbar(ui: Ui, width: f64) {
     gap(GAP, HAIR);
     let toggle = move || ui.with_mut(|s| s.animate = !s.animate);
     let (label, icon) = if e.animate {
-        ("Pause preview", round::PAUSE_SVG)
+        ("Pause preview", outlined::PAUSE_SVG)
     } else {
-        ("Play preview", round::PLAY_ARROW_SVG)
+        ("Play preview", outlined::PLAY_ARROW_SVG)
     };
     if width < board::NARROWEST {
         icon_button(icon, label, true, toggle);
@@ -344,7 +344,7 @@ pub(super) fn tools(ui: Ui) {
         );
         icon_text(
             Look::Ground,
-            round::FORMAT_COLOR_FILL_SVG,
+            outlined::FORMAT_COLOR_FILL_SVG,
             "Fill",
             e.brush_colour().is_some(),
             move || ui.with_mut(|s| s.paint(None)),
@@ -353,7 +353,7 @@ pub(super) fn tools(ui: Ui) {
         let running = e.paint_until.is_some();
         icon_text(
             Look::Ground,
-            round::KEYBOARD_SVG,
+            outlined::KEYBOARD_SVG,
             if running {
                 "Stop keyboard painting"
             } else {
@@ -368,7 +368,7 @@ pub(super) fn tools(ui: Ui) {
                 })
             },
         );
-        icon_text(Look::Text, round::CHECK_SVG, "Done", true, move || {
+        icon_text(Look::Text, outlined::CHECK_SVG, "Done", true, move || {
             ui.with_mut(|s| s.show_lights(Lights::Effect))
         });
     });
@@ -408,14 +408,14 @@ fn paint(ui: Ui, w: f64) {
         wrap(move || {
             icon_text(
                 Look::Plain,
-                round::UNDO_SVG,
+                outlined::UNDO_SVG,
                 "Reset palette",
                 true,
                 move || ui.with_mut(Editor::reset_palette),
             );
             icon_text(
                 Look::Plain,
-                round::DELETE_OUTLINE_SVG,
+                outlined::DELETE_OUTLINE_SVG,
                 "Clear all paint",
                 true,
                 move || {

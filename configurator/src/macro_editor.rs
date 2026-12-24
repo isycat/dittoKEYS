@@ -68,11 +68,11 @@ impl Item {
     }
     fn icon(&self) -> compost_ui::Asset {
         match self {
-            Self::Tap(_) => round::KEYBOARD_SVG,
-            Self::Down(_) => round::ARROW_DOWNWARD_SVG,
-            Self::Up(_) => round::ARROW_UPWARD_SVG,
-            Self::Wait(_) => round::TIMER_SVG,
-            Self::Text(_) => round::TITLE_SVG,
+            Self::Tap(_) => outlined::KEYBOARD_SVG,
+            Self::Down(_) => outlined::ARROW_DOWNWARD_SVG,
+            Self::Up(_) => outlined::ARROW_UPWARD_SVG,
+            Self::Wait(_) => outlined::TIMER_SVG,
+            Self::Text(_) => outlined::TITLE_SVG,
         }
     }
     fn yaml(&self) -> Yaml {
@@ -306,7 +306,7 @@ pub fn timeline(ui: Ui, w: f64) {
                 });
                 icon_text(
                     Look::Plain,
-                    round::CONTENT_COPY_SVG,
+                    outlined::CONTENT_COPY_SVG,
                     "Duplicate",
                     true,
                     move || {
@@ -321,7 +321,7 @@ pub fn timeline(ui: Ui, w: f64) {
                 );
                 icon_text(
                     Look::Plain,
-                    round::DELETE_OUTLINE_SVG,
+                    outlined::DELETE_OUTLINE_SVG,
                     "Remove",
                     true,
                     move || {

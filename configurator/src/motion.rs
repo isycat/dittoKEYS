@@ -30,6 +30,19 @@ pub fn indicator(
     })
 }
 
+/// The line under a chosen tab. It grows from its middle.
+pub fn underline(
+    m: Modifier,
+    chosen: bool,
+    interaction: State<InteractionState>,
+    shape: Shape,
+) -> Modifier {
+    m.push_build(Underline {
+        chosen,
+        interaction,
+        shape,
+    })
+}
 /// One option of a connected group. The chosen one is round all over.
 pub fn segmented(
     m: Modifier,
@@ -193,6 +206,23 @@ impl BuildModifierNode for Indicator {
             0.
         };
         Some(Modifier::new().background_with_scaled_shape(fill, shape, [1. - reveal, 1.]))
+    }
+}
+struct Underline {
+    chosen: bool,
+    interaction: State<InteractionState>,
+    shape: Shape,
+}
+impl BuildModifierNode for Underline {
+    fn materialize(&self, ctx: &mut ModifierBuildContext) -> Option<Modifier> {
+        let pressed = self.interaction.with(InteractionState::is_pressed);
+        let t = follow(ctx, Pose::at((self.chosen, pressed)))
+            .selection
+            .value
+            .clamp(0., 1.);
+        (t > 0.).then(|| {
+            Modifier::new().background_with_scaled_shape(faint(ACCENT, t), self.shape, [t, 1.])
+        })
     }
 }
 struct Squaring {

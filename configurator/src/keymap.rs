@@ -160,10 +160,8 @@ fn preview(e: &Editor, led: Led) -> Preview {
     let c = &*e.config;
     let mut light = c.light;
     light.show_paint |= c.paint_mode;
-    if e.page == Page::Lighting
-        && e.lights == crate::editor::Lights::Indicators
-        && (light.zone != 3 || light.indicators_over_off)
-    {
+    let alone = e.page == Page::Lighting && e.lights == crate::editor::Lights::Indicators;
+    if alone && (light.zone != 3 || light.indicators_over_off) {
         // Their own tab shows them without the effect around them.
         light.zone = 3;
         light.indicators_over_off = true;
@@ -189,7 +187,7 @@ fn preview(e: &Editor, led: Led) -> Preview {
         light,
         led,
         hit,
-        paint: led.key.and_then(|k| c.paint[k]),
+        paint: led.key.filter(|_| !alone).and_then(|k| c.paint[k]),
         indicator,
     }
 }
@@ -278,7 +276,6 @@ fn compact(label: &str) -> String {
         "Boot hold" => "B½",
         "Boot" => "BT",
         "Mute" => "M",
-        "Play" => "▶",
         "Stop" => "■",
         "Debug" => "Dbg",
         "USB port" => "USB",
@@ -491,6 +488,7 @@ fn assignable(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
         0 => "∅".into(),
         1 => "▽".into(),
         0x7e10..=0x7e1f if label.starts_with('+') => label.clone(),
+        0x7e07 => dance_title(e),
         _ => legends(e, id).0,
     };
     let caption = match id {
@@ -651,6 +649,12 @@ fn picker(ui: Ui, width: f64) {
         }
     });
 }
+/// What the firmware calls its tap dance. The key itself shows both taps.
+fn dance_title(e: &Editor) -> String {
+    e.info()
+        .custom_key(0x7e07)
+        .map_or_else(|| name(&e.config, 0x7e07), |k| k.title.clone())
+}
 fn full_name(e: &Editor, code: u16) -> (String, String) {
     let c = &*e.config;
     let [first, second] = c.settings.dance;
@@ -662,7 +666,7 @@ fn full_name(e: &Editor, code: u16) -> (String, String) {
     };
     match code {
         0x7e07 => (
-            format!("Tap dance “{}”", legends(e, code).0),
+            format!("Tap dance “{}”", dance_title(e)),
             format!("1 tap = {}, 2 taps = {}", tap(first), tap(second)),
         ),
         0x7e0a..=0x7e0d => {
@@ -841,21 +845,27 @@ fn detail(ui: Ui, width: f64) {
             .modifier(wide())
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(move || {
-                icon_text(Look::Text, round::TITLE_SVG, "Type text", true, move || {
-                    ui.with_mut(|s| {
-                        s.navigate(Page::Typing);
-                        if (0x7e10..=0x7e1f).contains(&code) {
-                            s.load_text(usize::from(code - 0x7e10))
-                        } else if let Some(i) = s
-                            .config
-                            .texts
-                            .iter()
-                            .position(|t| t == &isycat::Text::EMPTY)
-                        {
-                            s.load_text(i)
-                        }
-                    })
-                });
+                icon_text(
+                    Look::Text,
+                    outlined::TITLE_SVG,
+                    "Type text",
+                    true,
+                    move || {
+                        ui.with_mut(|s| {
+                            s.navigate(Page::Typing);
+                            if (0x7e10..=0x7e1f).contains(&code) {
+                                s.load_text(usize::from(code - 0x7e10))
+                            } else if let Some(i) = s
+                                .config
+                                .texts
+                                .iter()
+                                .position(|t| t == &isycat::Text::EMPTY)
+                            {
+                                s.load_text(i)
+                            }
+                        })
+                    },
+                );
                 stretch();
                 line(
                     format!(
@@ -878,21 +888,24 @@ fn cap((main, sub): &(String, String)) {
     let room = side - 2. * CARD_GAP;
     let main = shorten(main, room, title);
     let sub = shorten(sub, room, small);
-    column()
-        .modifier(
-            stage::face(
-                size(side, side),
-                side,
-                board::CAP_RADIUS,
-                board::FOOT,
-                board::KEY_FOOT,
-            )
-            .padding_symmetric(Dp(CARD_GAP), Dp(GAP)),
-        )
+    boxed()
+        .modifier(stage::face(
+            size(side, side),
+            side,
+            board::FOOT,
+            board::KEY_FOOT,
+        ))
+        .alignment(Alignment::TopStart)
         .children(move || {
-            line(main.clone(), drawn(title, 700), INK);
-            stretch();
-            line(sub.clone(), drawn(small, 500), board::SUB);
+            stage::round_off([side, side], board::CAP_RADIUS, PANEL);
+            let (main, sub) = (main.clone(), sub.clone());
+            column()
+                .modifier(size(side, side - board::FOOT).padding_symmetric(Dp(CARD_GAP), Dp(GAP)))
+                .children(move || {
+                    line(main.clone(), drawn(title, 700), INK);
+                    stretch();
+                    line(sub.clone(), drawn(small, 500), board::SUB);
+                });
         });
 }
 pub fn panel(ui: Ui, width: f64) {

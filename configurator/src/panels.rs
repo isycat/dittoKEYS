@@ -119,7 +119,7 @@ fn texts(ui: Ui, w: f64) {
             source_badge(None);
             icon_text(
                 Look::Plain,
-                round::ADD_SVG,
+                outlined::ADD_SVG,
                 "New text",
                 free.is_some(),
                 move || {

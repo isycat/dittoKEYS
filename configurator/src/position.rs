@@ -164,6 +164,9 @@ fn check_position(scale_factor: f64) {
             ("Navigation remaps", "How modifiers are handled"),
             ("Typing", "Save text"),
             ("Lighting", "Breathing"),
+            ("Paint keys", "Clear all paint"),
+            ("Indicators", "Scroll Lock indicator"),
+            ("Effect", "Breathing"),
             ("Game mode", "F1 replacement    Alt+F23"),
             ("Keymap", "a: A"),
         ] {
@@ -187,9 +190,9 @@ fn check_position(scale_factor: f64) {
                         .min_by(|a, b| a.y.total_cmp(&b.y))
                         .unwrap();
                     let rgba = r.read_pixels().unwrap();
-                    let i = ((b.y as usize + (8. * scale_factor) as usize) * width as usize
-                        + (b.x + b.width / 2.) as usize)
-                        * 4;
+                    // The line under the tab's name.
+                    let y = (b.y + b.height - 2. * scale_factor as f32) as usize;
+                    let i = (y * width as usize + (b.x + b.width / 2.) as usize) * 4;
                     rgba[i..i + 3].to_vec()
                 };
                 let start = pixels(&r);

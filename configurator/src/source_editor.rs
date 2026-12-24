@@ -277,7 +277,7 @@ fn breadcrumb(root: &Yaml, path: &[usize]) -> String {
         let Some((name, node)) = child(at, i) else {
             break;
         };
-        names.push(name.replace('_', " "));
+        names.push(caption(&name));
         at = node;
     }
     names.join("  /  ")
@@ -422,7 +422,7 @@ pub(super) fn header(ui: Ui) {
         .children(move || {
             icon_text(
                 Look::Plain,
-                round::ARROW_BACK_SVG,
+                outlined::ARROW_BACK_SVG,
                 "Back to layout",
                 true,
                 move || {
@@ -432,14 +432,14 @@ pub(super) fn header(ui: Ui) {
             );
             para_at(weight(1.), "Source files", VALUE, INK);
             for (undo, enabled, icon, label) in [
-                (true, back, round::UNDO_SVG, "Undo source edit"),
-                (false, forward, round::REDO_SVG, "Redo source edit"),
+                (true, back, outlined::UNDO_SVG, "Undo source edit"),
+                (false, forward, outlined::REDO_SVG, "Redo source edit"),
             ] {
                 icon_button(icon, label, enabled, move || history(ui, undo));
             }
             icon_text(
                 Look::Main,
-                round::SAVE_SVG,
+                outlined::SAVE_SVG,
                 "Export YAML",
                 available,
                 move || save(ui),
@@ -674,7 +674,7 @@ fn section(ui: Ui, d: &Draft) {
             breadcrumb(&d.root, &path)
         };
         wrap(move || {
-            icon_text(Look::Plain, round::ARROW_BACK_SVG, "Back", true, {
+            icon_text(Look::Plain, outlined::ARROW_BACK_SVG, "Back", true, {
                 let back = back.clone();
                 move || navigate(ui, back.clone(), previous)
             });
@@ -836,7 +836,7 @@ fn files_card(ui: Ui, width: f64) {
         column().modifier(wide()).children(move || {
             for (i, name) in NAMES.into_iter().enumerate() {
                 pick_row(
-                    round::DESCRIPTION_SVG,
+                    outlined::DESCRIPTION_SVG,
                     name,
                     FILES[i],
                     i == index,
@@ -859,7 +859,7 @@ fn files_card(ui: Ui, width: f64) {
         wrap(move || {
             icon_text(
                 Look::Plain,
-                round::FOLDER_OPEN_SVG,
+                outlined::FOLDER_OPEN_SVG,
                 "Open YAML",
                 !dirty,
                 move || {
