@@ -72,6 +72,8 @@ jobs:
           if (($header -join ',') -ne '0,97,115,109,1,0,0,0') { throw "Invalid WASM header" }
 
   linux:
+    # Agents run cargo test --workspace themselves, so their pull requests start no paid runner; a person's do.
+    if: ${{ !startsWith(github.head_ref, 'claude/') && !startsWith(github.head_ref, 'rbt/') }}
     runs-on: [self-hosted, linux, x64, gcp-spot]
     timeout-minutes: 45
     env:
