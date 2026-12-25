@@ -415,10 +415,17 @@ pub(super) fn export(ui: Ui, port: String) {
     start(ui, Mode::Backup, port, None)
 }
 
-pub(super) fn controls(ui: Ui, state: &Check) {
+pub(in super::super) fn controls(ui: Ui, state: &Check) {
     let shown = state.generation;
     if ui.with(|s| s.connected || s.busy) {
-        note("Waiting for the keyboard session to end.", MUTED);
+        dialog(
+            "Review update",
+            "Flash and restart",
+            || {},
+            move || cancel(ui, shown),
+        )
+        .about("Waiting for the keyboard session to end.")
+        .enabled(false);
         return;
     }
     #[cfg(test)]
@@ -480,39 +487,46 @@ fn review_details(
     suffix: u32,
     protected: bool,
     restoring: bool,
-    confirm: impl Fn() + Send + Sync + 'static,
+    confirm: impl Fn() + 'static,
 ) {
-    card_title(format!("Review update · Drop CTRL · {suffix:08X}"));
-    note(
-        if restoring {
-            label
+    // A key that is still held from the press before it must not answer it.
+    let stands = remember(|| false);
+    compost_ui::launch_once(async move {
+        compost_ui::time::sleep_until(
+            compost_ui::time::Instant::now() + std::time::Duration::from_millis(600),
+        )
+        .await;
+        stands.set(true);
+    });
+    dialog(
+        format!("Review update · Drop CTRL · {suffix:08X}"),
+        "Flash and restart",
+        confirm,
+        move || cancel(ui, shown),
+    )
+    .enabled(stands.get())
+    .content(move || {
+        note(if restoring {
+            label.clone()
         } else {
             format!("{label}. The current firmware will be backed up first.")
-        },
-        INK,
-    );
-    #[cfg(target_family = "wasm")]
-    note("Recovery needs this site and browser profile.", MUTED);
-    if !protected {
-        note(
-            "The bootloader has no hardware write protection. dittoKEYS writes only to the firmware area.",
-            INK,
-        );
-    }
-    note(
-        "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
-        INK,
-    );
-    let confirm = Arc::new(confirm);
-    answers(move || {
-        let confirm = confirm.clone();
-        button("Cancel", false, true, move || {
-            ui.with_mut(|s| {
-                if review_active(&s.files.loader, shown) {
-                    s.files.loader.invalidate()
-                }
-            })
         });
-        button("Flash and restart", true, true, move || confirm());
+        #[cfg(target_family = "wasm")]
+        note("Recovery needs this site and browser profile.");
+        if !protected {
+            note(
+                "The bootloader has no hardware write protection. dittoKEYS writes only to the firmware area.",
+            );
+        }
+        note(
+            "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
+        );
     });
+}
+fn cancel(ui: Ui, shown: u64) {
+    ui.with_mut(|s| {
+        if review_active(&s.files.loader, shown) {
+            s.files.loader.invalidate()
+        }
+    })
 }

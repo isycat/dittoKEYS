@@ -75,7 +75,7 @@ impl Target {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Keymap,
     Behaviour,
@@ -212,7 +212,6 @@ impl Editor {
     pub fn changed(&self) -> bool {
         self.config != self.saved
     }
-    #[cfg(not(target_family = "wasm"))]
     pub fn history_len(&self, undo: bool) -> usize {
         if undo {
             self.undo.len()
@@ -221,6 +220,7 @@ impl Editor {
         }
     }
     #[cfg(any(test, target_family = "wasm"))]
+    #[cfg(test)]
     pub fn has(&self, undo: bool) -> bool {
         if undo {
             !self.undo.is_empty()
@@ -442,6 +442,21 @@ impl Editor {
             Target::Key => {}
             Target::Game => self.navigate(Page::Game),
             _ => self.navigate(Page::Behaviour),
+        }
+    }
+    /// Takes the key out of a field. The two that can't go without one get
+    /// back the key they start with.
+    pub fn clear_target(&mut self, target: Target) {
+        self.edit(|c| match target {
+            Target::Tap(i) => c.settings.tap_hold[i].0 = 0,
+            Target::Hold(i) => c.settings.tap_hold[i].1 = 0,
+            Target::Dance(i) => c.settings.dance[i] = 0,
+            Target::Game => c.game.target = 0,
+            Target::Mask => c.settings.mask = Config::default().settings.mask,
+            Target::Key | Target::Macro => {}
+        });
+        if target == Target::Macro {
+            self.sequence.key = crate::macro_editor::Selection::default().key;
         }
     }
     pub fn load_text(&mut self, index: usize) {

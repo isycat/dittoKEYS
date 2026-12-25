@@ -1,4 +1,6 @@
 use super::*;
+use ditto::{colour_field, colour_picker};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 // Keep the exact channels while editing. The wire format folds RGB intensity
 // and the LED brightness multiplier into one value.
@@ -58,88 +60,79 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
     } else {
         None
     };
-    // The brush's colour is what the Paint tab is for, so it starts open.
-    let expanded = remember(move || which == 2);
-    let open = expanded.get();
     let draft = remember(|| None::<([u8; 3], [u8; 4])>);
     let [r, g, b] = isycat::lighting::rgb([hsv[0], hsv[1], 255]);
     let rgba = draft
         .get()
         .filter(|(stored, _)| *stored == hsv)
         .map_or([r, g, b, hsv[2]], |(_, raw)| raw);
-    let [r, g, b, a] = rgba;
-    labelled("Colour", move || {
-        // The colour itself. A says how bright the LED shows it.
-        let shown = keymap::rgb([r, g, b]);
-        colour_value(
-            wide(),
-            label,
-            (!rainbow).then_some(([r, g, b], shown)),
-            a,
-            open,
-            move || {
-                expanded.set(!open);
-                if let 3 | 4 = which {
-                    // Point at the key this light belongs to.
-                    ui.with_mut(|s| {
-                        if let Some(key) = s.info().defaults.locks[which - 3].key {
-                            s.key = key
-                        }
-                    })
+    let [least, most] = bounds.map_or([0, 255], |b| [b.min, b.max]);
+    // The colour itself. Its opacity says how bright the LED shows it.
+    let change = move |to: [u8; 4], gesture| {
+        if to == rgba {
+            return;
+        }
+        let mut output = encode(to, hsv, to[..3] == rgba[..3]);
+        output[2] = u32::from(output[2]).clamp(least, most) as u8;
+        draft.set(Some((output, to)));
+        set_colour(ui, which, output, gesture);
+        if let 3 | 4 = which {
+            // Point at the key this light belongs to.
+            ui.with_mut(|s| {
+                if let Some(key) = s.info().defaults.locks[which - 3].key {
+                    s.key = key
                 }
+            })
+        }
+    };
+    if rainbow {
+        amount(
+            "LED brightness",
+            hsv[2].into(),
+            least,
+            most,
+            1,
+            None,
+            move |v, id| {
+                let [r, g, b, _] = rgba;
+                change([r, g, b, v as u8], id)
             },
-        )
-    });
-    if !open {
+        );
         return;
     }
-    column()
-        .modifier(wide())
-        .item_spacing(Dp(GAP_S))
-        .children(move || {
-            for (i, name) in ["red", "green", "blue", "LED brightness"]
-                .into_iter()
-                .enumerate()
+    let [r, g, b, a] = rgba;
+    let colour = Color::from_srgba8(r, g, b, a);
+    let gesture = remember(|| Rc::new(RefCell::new(Arc::new(())))).get();
+    // The brush's colour is what the Paint tab is for, so it lies open.
+    if which == 2 {
+        // The picker doesn't say where a change ends. A pause does.
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(600);
+        let last = remember(|| Rc::new(RefCell::new(None::<compost_ui::time::Instant>))).get();
+        colour_picker(colour, move |to: Color| {
+            let now = compost_ui::time::Instant::now();
+            if last
+                .replace(Some(now))
+                .is_none_or(|t| now.duration_since(t) > PAUSE)
             {
-                if rainbow && i != 3 {
-                    continue;
-                }
-                let limits = bounds
-                    .filter(|_| i == 3)
-                    .map_or([0, 255, 1], |b| [b.min, b.max, b.step]);
-                let endpoint = |value: u32| {
-                    let mut rgb = [r, g, b];
-                    if i == 3 {
-                        rgb = rgb.map(|c| ((u32::from(c) * value) / 255) as u8);
-                    } else {
-                        rgb[i] = value as u8;
-                    }
-                    color(keymap::rgb(rgb))
-                };
-                let [min, max, _] = limits;
-                channel(
-                    ["R", "G", "B", "A"][i],
-                    format!("{label} {name}"),
-                    rgba[i].into(),
-                    limits,
-                    [endpoint(min), endpoint(max)],
-                    move |v, gesture| {
-                        let mut next = rgba;
-                        next[i] = v as u8;
-                        if next == rgba {
-                            return;
-                        }
-                        let mut output = encode(next, hsv, i == 3);
-                        output[2] = u32::from(output[2]).clamp(min, max) as u8;
-                        draft.set(Some((output, next)));
-                        set_colour(ui, which, output, gesture);
-                    },
-                );
+                gesture.replace(Arc::new(()));
             }
-            note("A · LED brightness", MUTED);
-        });
+            change(to.to_srgba8(), gesture.borrow().clone())
+        })
+        .opacity(true);
+        return;
+    }
+    property_row("Colour", move || {
+        let (live, ends) = (gesture.clone(), gesture.clone());
+        colour_field(
+            colour,
+            move |to: Color| change(to.to_srgba8(), ends.replace(Arc::new(()))),
+            label,
+        )
+        .modifier(weight(1.))
+        .opacity(true)
+        .on_live(move |to: Color| change(to.to_srgba8(), live.borrow().clone()));
+    });
 }
-
 #[test]
 fn led_brightness_and_rgb() {
     for (rgb, hue) in [([255, 0, 0], 0), ([0, 255, 0], 85), ([0, 0, 255], 170)] {

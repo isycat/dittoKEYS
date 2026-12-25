@@ -155,7 +155,7 @@ fn firmware_source(ui: Ui, busy: bool) {
     let selected = files.simulation.source;
     let protocol = files.protocol;
     let custom = files.build.outcome.as_ref().is_some_and(|b| b.is_ok());
-    subtitle("Firmware source");
+    text("Firmware source").style(Ditto::types().heading);
     let sources = [
         (Source::Bundle, "Bundled", protocol.image().is_some()),
         (
@@ -165,12 +165,12 @@ fn firmware_source(ui: Ui, busy: bool) {
         ),
         (Source::Custom, "Custom build", custom),
     ];
-    group(
+    button_group(
         sources
-            .map(|(source, label, there)| (label.to_string(), source == selected, !busy && there))
+            .map(|(source, label, there)| Choice::new(source, label).enabled(!busy && there))
             .into(),
-        move |i| {
-            let source = sources[i].0;
+        selected,
+        move |source: Source| {
             ui.with_mut(|s| {
                 let sim = &mut s.files.simulation;
                 if sim.source != source {
@@ -196,28 +196,21 @@ fn firmware_source(ui: Ui, busy: bool) {
         } else {
             ""
         };
-        note(
-            format!("{protocol} · {} bytes{profile}", bytes.len()),
-            MUTED,
-        );
+        note(format!("{protocol} · {} bytes{profile}", bytes.len()));
     } else if selected != Source::Bundle || files.defaults.is_none() {
-        note(
-            "Check a firmware file above or choose an available build.",
-            MUTED,
-        );
+        note("Check a firmware file above or choose an available build.");
     }
 }
 
 fn recovery_file(ui: Ui, busy: bool) {
-    subtitle("Recovery image");
+    text("Recovery image").style(Ditto::types().heading);
     note(
         "Choose a separate .bin that works on your board, such as your original QMK v12. Keep a copy outside the app.",
-        MUTED,
     );
     if !busy {
         file_controls(ui, Kind::Recovery);
     } else if let Some(Ok(info)) = ui.with(|s| s.files.result[Kind::Recovery as usize].clone()) {
-        note(info, TEAL);
+        note(info);
     }
 }
 
@@ -234,64 +227,45 @@ fn render_progress(p: Progress, protected: bool, v12: bool) {
     };
     let running = running(p.phase);
     let percent = (p.done.min(p.total) * 100 / p.total.max(1)) as u8;
-    titled_by(format!("{action} · {phase}"), move || {
-        if running {
-            progress_line("Simulation progress", Some(percent));
-        }
-    });
+    text(format!("{action} · {phase}")).style(Ditto::types().heading);
     if running {
-        note(
-            format!(
-                "{} / {} · {} blocks · {} pages",
-                p.done, p.total, p.blocks, p.pages
-            ),
-            MUTED,
-        );
+        progress_bar(ditto::Progress::Share(f32::from(percent) / 100.));
+        note(format!(
+            "{} / {} · {} blocks · {} pages",
+            p.done, p.total, p.blocks, p.pages
+        ));
     } else {
-        note(
-            format!("{} erase blocks · {} program pages", p.blocks, p.pages),
-            MUTED,
-        );
+        note(format!(
+            "{} erase blocks · {} program pages",
+            p.blocks, p.pages
+        ));
         if p.phase == Phase::Complete {
-            note(
-                if p.recovering {
-                    "The model restored the recovery image."
-                } else {
-                    "The model verified the candidate image."
-                },
-                TEAL,
-            );
+            note(if p.recovering {
+                "The model restored the recovery image."
+            } else {
+                "The model verified the candidate image."
+            });
         } else {
-            note(
-                "The simulated application may be incomplete. Test recovery from your backup.",
-                WARN,
-            );
+            warn("The simulated application may be incomplete. Test recovery from your backup.");
         }
     }
-    note(
-        if v12 {
-            "Recovery matches the QMK v12 SHA-256 digest."
-        } else {
-            "Recovery passed image checks but differs from the known QMK v12 binary."
-        },
-        MUTED,
-    );
-    if protected {
-        note("Simulated bootloader and storage unchanged.", TEAL);
+    note(if v12 {
+        "Recovery matches the QMK v12 SHA-256 digest."
     } else {
-        note("Simulated bootloader or storage changed.", WARN);
+        "Recovery passed image checks but differs from the known QMK v12 binary."
+    });
+    if protected {
+        note("Simulated bootloader and storage unchanged.");
+    } else {
+        warn("Simulated bootloader or storage changed.");
     }
 }
 
 pub(super) fn panel(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         sync_bundle(ui);
-        group_title("Offline update simulation", Some("drop-ctrl-v1"));
-        note(
-            "Runs in memory with one SmartEEPROM block per sector. Nothing is written to the keyboard.",
-            TEAL,
-        );
-        divider();
+        titled_from("Offline update simulation", Some("drop-ctrl-v1"));
+        note("Runs in memory with one SmartEEPROM block per sector. Nothing is written to the keyboard.");
         let files = ui.with(|s| s.files.clone());
         let simulation = &files.simulation;
         let progress = simulation.machine.as_ref().map(|m| {
@@ -330,53 +304,43 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 });
         } else {
             firmware_source(ui, busy || locked);
-            divider();
             recovery_file(ui, busy || locked);
         }
-        divider();
         if let Some(error) = &simulation.error {
-            note(error, WARN);
+            warn(error);
         }
         if let Some((p, protected, v12)) = progress {
             render_progress(p, protected, v12);
         }
-        note(
-            "A pass cannot confirm safe flashing, device identity, bootloader access, startup or physical recovery.",
-            WARN,
-        );
+        warn("A pass cannot confirm safe flashing, device identity, bootloader access, startup or physical recovery.");
         let ready = files.candidate().is_some() && simulation.backup.is_some();
         let can_recover = progress.is_some_and(|(p, _, _)| {
             !running(p.phase) && !(p.phase == Phase::Complete && p.recovering)
         });
         wrap(move || {
             if busy {
-                button("Interrupt simulation", false, !locked, move || {
+                button("Interrupt simulation", move || {
                     ui.with_mut(|s| {
                         if let Some(m) = &s.files.simulation.machine {
                             m.lock().unwrap().interrupt();
                         }
                     })
-                });
+                }).enabled(!locked);
             } else {
                 if can_recover {
-                    button("Simulate recovery", true, !locked, move || {
+                    button("Simulate recovery", move || {
                         ui.with_mut(|s| s.files.simulation.recover())
-                    });
+                    }).kind(ButtonKind::Main).enabled(!locked);
                 }
-                button(
-                    "Simulate update",
-                    !can_recover,
-                    ready && !locked,
-                    move || {
+                button("Simulate update", move || {
                         ui.with_mut(|s| {
                             s.files.sync(&s.config, s.device.as_deref());
                             s.files.start_simulation();
                         })
-                    },
-                );
+                    }).kind(if can_recover { ButtonKind::Plain } else { ButtonKind::Main }).enabled(ready && !locked);
             }
         });
-    });
+    }).modifier(Modifier::new().width(Dp(width)));
 }
 
 #[cfg(test)]
@@ -395,9 +359,7 @@ mod tests {
                 Some(Ok(format!("both-isycat.bin\n{summary}")));
             editor
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(scheme()))
-            .child(move || panel(ui, 530.));
+        ditto_theme(move || panel(ui, 530.));
     }
 
     #[cfg(all(bundled, not(target_family = "wasm")))]

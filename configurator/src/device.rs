@@ -2,7 +2,7 @@ use super::*;
 
 pub fn show(ui: Ui, width: f64) {
     let stack = |cards: Vec<fn(Ui, f64)>| -> Part {
-        std::sync::Arc::new(move |w| {
+        std::rc::Rc::new(move |w| {
             for card in &cards {
                 card(ui, w)
             }
@@ -35,30 +35,30 @@ fn custom(ui: Ui, w: f64) {
 }
 
 fn keyboard(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
         let live = e.connected;
         titled("This keyboard", move || {
-            badge(
-                if live { "Connected" } else { "Offline" },
-                if live { ACCENT_BG } else { PIECE },
-                if live { ON_ACCENT_BG } else { MUTED },
-            )
+            badge(if live { "Connected" } else { "Offline" }).tone(if live {
+                Tone::Chosen
+            } else {
+                Tone::Quiet
+            });
         });
         column().item_spacing(Dp(GAP_S)).children(move || {
             let e = ui.get();
             let d = e.info();
-            property("Board", format!("{} ({})", d.name, d.id));
-            property("Chip", d.chip.to_uppercase());
-            property("Firmware", "isycat on keyboard-core");
-            property(
+            described("Board", format!("{} ({})", d.name, d.id));
+            described("Chip", d.chip.to_uppercase());
+            described("Firmware", "isycat on keyboard-core");
+            described(
                 "Connection",
                 format!("USB, {:04X}:{:04X} · {}", d.vid, d.pid, d.release),
             );
-            property("Protocol", "Native HID");
-            property("Settings", format!("Schema {}", isycat::VERSION));
-            property("Bootloader", &d.bootloader);
-            property(
+            described("Protocol", "Native HID");
+            described("Settings", format!("Schema {}", isycat::VERSION));
+            described("Bootloader", &d.bootloader);
+            described(
                 "Screens",
                 if e.device.is_some() {
                     "Keyboard description"
@@ -68,67 +68,59 @@ fn keyboard(ui: Ui, w: f64) {
             );
         });
         if e.connected && e.telemetry.read_only {
-            note(
-                "Storage is read-only. Export your edits as a profile.",
-                WARN,
-            );
+            warn("Storage is read-only. Export your edits as a profile.");
         }
         if e.connected && e.telemetry.save_failed {
-            note("Saving to keyboard storage failed.", WARN);
+            warn("Saving to keyboard storage failed.");
         }
         if e.connected && e.telemetry.pending {
-            note("Waiting for the keyboard to save. Keep it connected.", WARN);
+            warn("Waiting for the keyboard to save. Keep it connected.");
         }
         wrap(move || {
             let e = ui.get();
-            icon_text(
-                Look::Plain,
-                outlined::DOWNLOAD_SVG,
+            button(
                 if e.connected {
                     "Read keyboard"
                 } else {
                     "Connect keyboard"
                 },
-                !e.busy && !e.request_read,
                 move || transfer(ui, false, false),
-            );
-            icon_text(
-                Look::Plain,
-                outlined::UPLOAD_SVG,
-                "Apply",
-                e.connected && e.changed() && !e.busy && !e.request_read && !e.telemetry.read_only,
-                move || transfer(ui, true, false),
-            );
+            )
+            .icon(DittoIcons::DOWNLOAD)
+            .enabled(!e.busy && !e.request_read);
+            button("Apply", move || transfer(ui, true, false))
+                .icon(icons::UPLOAD)
+                .enabled(
+                    e.connected
+                        && e.changed()
+                        && !e.busy
+                        && !e.request_read
+                        && !e.telemetry.read_only,
+                );
         });
         wrap(move || {
             for (page, icon, label) in [
-                (Page::Layout, outlined::GRID_VIEW_SVG, "Hardware layout"),
-                (Page::Macros, outlined::KEYBOARD_COMMAND_KEY_SVG, "Macros"),
+                (Page::Layout, DittoIcons::GRID_VIEW, "Hardware layout"),
+                (Page::Macros, icons::KEYBOARD_COMMAND_KEY, "Macros"),
             ] {
-                icon_text(Look::Plain, icon, label, true, move || {
-                    ui.with_mut(|s| s.navigate(page))
-                });
+                button(label, move || ui.with_mut(|s| s.navigate(page))).icon(icon);
             }
         });
-    });
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
 
 fn firmware(ui: Ui, w: f64) {
-    card(w, move || {
-        card_title("Firmware");
+    card(move || {
         files::protocol_picker(ui);
-        note(
-            "Connect with native HID to read and apply settings here. VIA-only builds use VIA.",
-            MUTED,
-        );
-        icon_text(
-            Look::Plain,
-            outlined::MEMORY_SVG,
-            "Open firmware tools",
-            true,
-            move || ui.with_mut(|s| s.navigate(Page::Update)),
-        );
-    });
+        note("Connect with native HID to read and apply settings here. VIA-only builds use VIA.");
+        button("Open firmware tools", move || {
+            ui.with_mut(|s| s.navigate(Page::Update))
+        })
+        .icon(icons::MEMORY);
+    })
+    .title("Firmware")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 
 // The v12 map puts the port action on both Fn+U and Fn+I. Show direct
@@ -170,10 +162,10 @@ fn v12_port_keys_follow_remaps() {
 }
 
 fn usb(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
         let d = e.info();
-        group_title(
+        titled_from(
             if d.usb.name.is_empty() {
                 "USB"
             } else {
@@ -187,171 +179,138 @@ fn usb(ui: Ui, w: f64) {
             }
             match (field.id.as_str(), field.kind.as_str()) {
                 ("power_limit", "toggle") => {
-                    let label = field.label.clone();
-                    toggle_row(
-                        label.clone(),
-                        e.config.power_limit,
-                        true,
-                        move |v| ui.with_mut(|s| s.edit(|c| c.power_limit = v)),
-                        move || {
-                            para(&label, BODY, INK);
-                            para(
-                                ui.with(|s| usb_shortcuts(&s.config, 0x7e01)),
-                                CAPTION,
-                                MUTED,
-                            );
-                        },
-                    );
+                    switch_row(&field.label, e.config.power_limit, move |v| {
+                        ui.with_mut(|s| s.edit(|c| c.power_limit = v))
+                    })
+                    .about(usb_shortcuts(&e.config, 0x7e01));
                 }
                 ("extra_port", "choice") => {
-                    let label = field.label.clone();
-                    let options = field
+                    let choices = field
                         .options
                         .iter()
                         .filter_map(|item| match item.as_str() {
-                            "auto" => Some(("Auto", false)),
-                            "always_on" => Some(("Always on", true)),
+                            "auto" => Some(Choice::new(false, "Auto")),
+                            "always_on" => Some(Choice::new(true, "Always on")),
                             _ => None,
                         })
                         .collect::<Vec<_>>();
                     let selected = e.config.extra_port;
-                    row()
-                        .modifier(wide())
-                        .item_spacing(Dp(GAP))
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .children(move || {
-                            let label = label.clone();
-                            column().modifier(weight(1.)).children(move || {
-                                para(&label, BODY, INK);
-                                para(
-                                    ui.with(|s| usb_shortcuts(&s.config, 0x7e00)),
-                                    CAPTION,
-                                    MUTED,
-                                );
-                            });
-                            let picks = options.clone();
-                            track(
-                                options
-                                    .iter()
-                                    .map(|(name, value)| {
-                                        (name.to_string(), selected == *value, true)
-                                    })
-                                    .collect(),
-                                move |i| ui.with_mut(|s| s.edit(|c| c.extra_port = picks[i].1)),
-                            );
+                    property_row(&field.label, move || {
+                        segmented_choice(choices.clone(), selected, move |on: bool| {
+                            ui.with_mut(|s| s.edit(|c| c.extra_port = on))
                         });
+                    })
+                    .about(usb_shortcuts(&e.config, 0x7e00));
                 }
                 _ => {}
             }
         }
 
-        subtitle("Port power now");
-        if e.connected {
-            let t = e.telemetry;
-            if e.voltage > 0 {
-                line(format!("VBUS   {} mV", e.voltage), STRONG, INK)
-            }
-            if t.adc > 0 {
-                note(format!("VBUS sensor   {} ADC counts", t.adc), TEAL)
-            } else if e.voltage == 0 {
-                note("VBUS reading unavailable", MUTED)
-            }
-            wrap(move || {
-                badge(
-                    if t.extra {
+        section("Port power now", move || {
+            let e = ui.get();
+            if e.connected {
+                let t = e.telemetry;
+                if e.voltage > 0 {
+                    text(format!("VBUS   {} mV", e.voltage)).style(Ditto::types().label);
+                }
+                if t.adc > 0 {
+                    note(format!("VBUS sensor   {} ADC counts", t.adc))
+                } else if e.voltage == 0 {
+                    note("VBUS reading unavailable")
+                }
+                wrap(move || {
+                    badge(if t.extra {
                         "Extra port on"
                     } else {
                         "Extra port off"
-                    },
-                    PIECE,
-                    MUTED,
-                );
-                badge(if t.debug { "Debug on" } else { "Debug off" }, PIECE, MUTED);
-                if t.limited {
-                    badge("Current reduced", PIECE, WARN);
-                }
-                if t.recovering {
-                    badge("LEDs paused for power recovery", PIECE, WARN);
-                }
-            });
-        } else {
-            note("Connect to read voltage and port status.", MUTED);
-        }
-        toggle("N-key rollover", e.config.nkro, move |v| {
+                    });
+                    badge(if t.debug { "Debug on" } else { "Debug off" });
+                    if t.limited {
+                        badge("Current reduced").tone(Tone::Warning);
+                    }
+                    if t.recovering {
+                        badge("LEDs paused for power recovery").tone(Tone::Warning);
+                    }
+                });
+            } else {
+                note("Connect to read voltage and port status.");
+            }
+        });
+        switch_row("N-key rollover", e.config.nkro, move |v| {
             ui.with_mut(|s| s.edit(|c| c.nkro = v))
         });
-        range(
+        amount(
             "Debounce",
             e.config.settings.debounce,
             0,
             100,
             1,
-            " ms",
+            Some(Measure::MILLISECONDS),
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.debounce = v)),
         );
-    });
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
 
 fn calibration(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
-        group_title("VBUS calibration", Some(&e.info().id));
+        titled_from("VBUS calibration", Some(&e.info().id));
         let reference = e.config.vbus_at_5v;
         if reference == 0 {
-            note(
-                "No reference set. The keyboard can report raw ADC counts.",
-                MUTED,
-            );
+            note("No reference set. The keyboard can report raw ADC counts.");
         } else {
-            note(
-                format!("Editor reference   {reference} counts at 5.000 V"),
-                TEAL,
-            );
+            note(format!("Editor reference   {reference} counts at 5.000 V"));
         }
-        note(
-            "Use the ADC count observed on this keyboard at a measured 5.000 V. Leave this blank without a measured reference. Profiles retain this value.",
-            MUTED,
-        );
-        let value = work_out(&e.calibration, "")
-            .map(f64::round)
-            .filter(|n| (2200. ..=4095.).contains(n))
-            .map(|n| n as u16);
+        note("Use the ADC count observed on this keyboard at a measured 5.000 V. Leave this blank without a measured reference. Profiles retain this value.");
+        let value = e
+            .calibration
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (2200..=4095).contains(n));
         let wrong = value.is_none() && !e.calibration.trim().is_empty();
-        labelled("Reference count", move || {
-            hinted(
-                "Reference count (2200–4095)",
-                ui.with(|s| s.calibration.clone()),
-                "2200 to 4095",
-                wrong,
-                move |v| ui.with_mut(|s| s.calibration = v),
-            )
+        property_row("Reference count", move || {
+            let text = ui.with(|s| s.calibration.clone());
+            let Typed { types, keeps } = draft(&text, move |v| ui.with_mut(|s| s.calibration = v));
+            field(text, move |v: String| keeps(v), "Reference count (2200–4095)")
+                .modifier(weight(1.))
+                .placeholder("2200 to 4095")
+                .error_optional(
+                    wrong.then(|| "Enter a whole number from 2200 to 4095.".to_owned()),
+                )
+                .on_draft(move |v: Option<String>| types(v));
         });
-        if wrong {
-            note("Enter a whole number from 2200 to 4095.", WARN);
-        }
         wrap(move || {
-            button(
-                "Set reference",
-                false,
-                value.is_some_and(|v| v != reference) && !e.busy,
-                move || {
+            button("Set reference", move || {
                     if let Some(v) = value {
                         ui.with_mut(|s| s.edit(|c| c.vbus_at_5v = v));
                     }
-                },
-            );
-            button(
-                "Clear reference",
-                false,
-                reference != 0 && !e.busy,
-                move || ui.with_mut(|s| s.edit(|c| c.vbus_at_5v = 0)),
-            );
+                }).enabled(value.is_some_and(|v| v != reference) && !e.busy);
+            button("Clear reference", move || ui.with_mut(|s| s.edit(|c| c.vbus_at_5v = 0))).enabled(reference != 0 && !e.busy);
         });
-    });
+    }).modifier(Modifier::new().width(Dp(w)));
 }
 
 fn feature(label: impl Into<String>, detail: String, source: Option<&str>, w: f64) {
-    fact(w, label.into(), detail, source.map(str::to_owned));
+    let (label, source) = (label.into(), source.map(str::to_owned));
+    card(move || {
+        let (label, source) = (label.clone(), source.clone());
+        row()
+            .modifier(wide())
+            .item_spacing(Dp(GAP))
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(move || {
+                text(label.clone())
+                    .modifier(weight(1.))
+                    .style(Ditto::types().label)
+                    .lines(2);
+                source_badge(source.as_deref());
+            });
+        note(detail.clone());
+    })
+    .kind(CardKind::Item)
+    .modifier(Modifier::new().width(Dp(w)));
 }
 
 fn board_features(ui: Ui, w: f64) {
@@ -473,7 +432,7 @@ fn personal_features(ui: Ui, w: f64) {
     );
 }
 fn capabilities(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         let e = ui.get();
         let (origin, state) = match (e.connected, e.device.is_some()) {
             (true, true) => ("Reported by the keyboard", "Read on connect"),
@@ -481,8 +440,8 @@ fn capabilities(ui: Ui, width: f64) {
             _ => ("", "Offline preview of built-in settings"),
         };
         titled("Keyboard capabilities", move || {
-            line(origin, CAPTION, MUTED);
-            badge(state, PIECE, MUTED);
+            text(origin).style(Ditto::types().caption).color(quiet());
+            badge(state);
         });
         let room = inside(width);
         let count = ((room + GAP) / (TRAY + GAP)).floor().clamp(1., 3.);
@@ -494,5 +453,6 @@ fn capabilities(ui: Ui, width: f64) {
                 board_features(ui, w);
                 personal_features(ui, w);
             });
-    });
+    })
+    .modifier(Modifier::new().width(Dp(width)));
 }

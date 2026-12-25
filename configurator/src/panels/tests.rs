@@ -12,37 +12,34 @@ fn preview() {
         e.navigate(Page::Behaviour);
         e
     });
-    material_theme()
-        .theme(|| MaterialTheme::from_color_scheme(scheme()))
-        .child(move || {
-            surface()
-                .modifier(Modifier::new().fill_max_size())
-                .style(fill(BG))
-                .child(move || {
-                    column()
-                        .modifier(Modifier::new().padding_all(Dp(12.)))
-                        .item_spacing(Dp(12.))
-                        .children(move || {
-                            let page = ui.with(|s| s.page);
-                            row().children(move || {
-                                for (label, target) in
-                                    [("Lighting", Page::Lighting), ("Game mode", Page::Game)]
-                                {
-                                    chip(label, page == target, move || {
-                                        ui.with_mut(|s| s.navigate(target))
-                                    });
-                                }
-                            });
-                            compost_ui::key(page as usize, || {
-                                row().children(move || toolbar(ui, page, 1080.));
-                                if ui.with(|s| s.painting()) {
-                                    paint_tools(ui);
-                                }
-                                show(ui, page, 1080.);
-                            });
+    ditto_theme(move || {
+        boxed()
+            .modifier(Modifier::new().fill_max_size())
+            .children(move || {
+                column()
+                    .modifier(Modifier::new().padding_all(Dp(12.)))
+                    .item_spacing(Dp(12.))
+                    .children(move || {
+                        let page = ui.with(|s| s.page);
+                        row().children(move || {
+                            for (label, target) in
+                                [("Lighting", Page::Lighting), ("Game mode", Page::Game)]
+                            {
+                                chip(label, page == target, move |_| {
+                                    ui.with_mut(|s| s.navigate(target))
+                                });
+                            }
                         });
-                });
-        });
+                        compost_ui::key(page as usize, || {
+                            row().children(move || toolbar(ui, page, 1080.));
+                            if ui.with(|s| s.painting()) {
+                                paint_tools(ui);
+                            }
+                            show(ui, page, 1080.);
+                        });
+                    });
+            });
+    });
 }
 
 #[test]

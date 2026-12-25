@@ -21,6 +21,16 @@ enum Kind {
     Layout,
     Board,
 }
+/// Every kind, where its number says.
+#[cfg(not(any(windows, target_family = "wasm")))]
+const KINDS: [Kind; 6] = [
+    Kind::Profile,
+    Kind::Firmware,
+    Kind::Recovery,
+    Kind::ViaLayout,
+    Kind::Layout,
+    Kind::Board,
+];
 impl Kind {
     fn limit(self) -> usize {
         match self {
@@ -185,11 +195,10 @@ fn sync_bundle(ui: Ui) {
 }
 fn defaults_switch(ui: Ui) {
     let enabled = ui.with(|s| s.files.defaults.is_some());
-    toggle_enabled(
+    switch_row(
         "Use editor settings on first boot",
         enabled,
-        !ui.with(|s| s.files.firmware_locked()),
-        move |value| {
+        move |value: bool| {
             ui.with_mut(|s| {
                 if s.files.firmware_locked() {
                     return;
@@ -198,18 +207,17 @@ fn defaults_switch(ui: Ui) {
                     .prepare(value.then_some(&s.config), s.device.as_deref())
             })
         },
-    );
+    )
+    .enabled(!ui.with(|s| s.files.firmware_locked()));
     if enabled {
-        note(
+        warn(
             "The binary contains your keymap, text, macros and settings. Live lock states are excluded. Check for private text before sharing.",
-            WARN,
         );
         note(
             "Saved settings on the keyboard take priority after reflashing. These defaults apply when no saved settings exist.",
-            MUTED,
         );
         if let Some(error) = ui.with(|s| s.files.bundled().err()) {
-            note(format!("Cannot embed editor settings. {error}"), WARN);
+            warn(format!("Cannot embed editor settings. {error}"));
         }
     }
 }
@@ -245,11 +253,11 @@ impl Protocol {
 }
 pub fn protocol_picker(ui: Ui) {
     sync_bundle(ui);
-    labelled("Protocol", move || protocol_choice(ui));
+    property_row("Protocol", move || protocol_choice(ui));
     protocol_warning(ui);
 }
 fn select_protocol(ui: Ui) {
-    card_title("Protocol");
+    text("Protocol").style(Ditto::types().title);
     protocol_choice(ui);
     protocol_warning(ui);
 }
@@ -257,18 +265,14 @@ fn protocol_choice(ui: Ui) {
     const PROTOCOLS: [Protocol; 3] = [Protocol::Native, Protocol::Both, Protocol::Via];
     let protocol = ui.with(|s| s.files.protocol);
     let editable = !ui.with(|s| s.files.firmware_locked());
-    group(
+    button_group(
         PROTOCOLS
             .map(|value| {
-                (
-                    value.label().to_string(),
-                    value == protocol,
-                    editable && value.image().is_some(),
-                )
+                Choice::new(value, value.label()).enabled(editable && value.image().is_some())
             })
             .into(),
-        move |i| {
-            let value = PROTOCOLS[i];
+        protocol,
+        move |value: Protocol| {
             ui.with_mut(|s| {
                 if !s.files.firmware_locked() && s.files.protocol != value {
                     s.files.protocol = value;
@@ -283,10 +287,7 @@ fn protocol_choice(ui: Ui) {
 }
 fn protocol_warning(ui: Ui) {
     if ui.with(|s| s.files.protocol) == Protocol::Via {
-        note(
-            "VIA only disables native HID. Use VIA to read or edit this firmware.",
-            WARN,
-        );
+        warn("VIA only disables native HID. Use VIA to read or edit this firmware.");
     }
 }
 #[derive(Clone, Default)]
@@ -370,8 +371,8 @@ pub fn custom(ui: Ui, width: f64, full: bool) {
             width,
             TWO_COLUMNS,
             vec![
-                (910., Arc::new(move |w| source_card(ui, w))),
-                (420., Arc::new(move |w| build_card(ui, w, true))),
+                (910., std::rc::Rc::new(move |w| source_card(ui, w))),
+                (420., std::rc::Rc::new(move |w| build_card(ui, w, true))),
             ],
         );
     } else {
@@ -379,19 +380,16 @@ pub fn custom(ui: Ui, width: f64, full: bool) {
     }
 }
 fn source_card(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         let edited = ui.with(|s| s.files.build.source.is_some());
         titled("game_mode.rs", move || {
             if edited {
-                badge("Edited", PIECE, MUTED);
+                badge("Edited");
             }
         });
-        note(
-            "Edit game_mode.rs for the Drop CTRL v1. Builds use the built-in profile. Apply keymap and settings separately.",
-            MUTED,
-        );
+        note("Edit game_mode.rs for the Drop CTRL v1. Builds use the built-in profile. Apply keymap and settings separately.");
         source_field(ui, EDITOR);
-    });
+    }).modifier(Modifier::new().width(Dp(width)));
 }
 fn source_field(ui: Ui, height: f64) {
     let b = ui.with(|s| s.files.build.clone());
@@ -413,30 +411,17 @@ fn source_field(ui: Ui, height: f64) {
     });
 }
 fn build_card(ui: Ui, width: f64, full: bool) {
-    card(width, move || {
+    card(move || {
         let b = ui.with(|s| s.files.build.clone());
-        card_title("Custom Rust");
         #[cfg(target_family = "wasm")]
-        note(
-            "CheerpX by Leaning Technologies loads on demand to compile in this browser.",
-            MUTED,
-        );
+        note("CheerpX by Leaning Technologies loads on demand to compile in this browser.");
         if !full {
-            note(
-                "Edit game_mode.rs for the Drop CTRL v1. Builds use the built-in profile. Apply keymap and settings separately.",
-                MUTED,
-            );
-            icon_text(
-                Look::Plain,
-                outlined::CODE_SVG,
-                if b.expanded {
+            note("Edit game_mode.rs for the Drop CTRL v1. Builds use the built-in profile. Apply keymap and settings separately.");
+            button(if b.expanded {
                     "Hide source"
                 } else {
                     "Edit source"
-                },
-                true,
-                move || ui.with_mut(|s| s.files.build.expanded = !b.expanded),
-            );
+                }, move || ui.with_mut(|s| s.files.build.expanded = !b.expanded)).icon(DittoIcons::CODE);
             if b.expanded {
                 source_field(ui, EDITOR_SMALL);
             }
@@ -444,50 +429,30 @@ fn build_card(ui: Ui, width: f64, full: bool) {
         let available = builder::available();
         if !available {
             #[cfg(target_family = "wasm")]
-            note(
-                "Building requires a web package with the build image and cross-origin isolation.",
-                WARN,
-            );
+            warn("Building requires a web package with the build image and cross-origin isolation.");
             #[cfg(not(target_family = "wasm"))]
-            note(
-                "Build tools unavailable. This package needs the build-vm kernel and root.raw image.",
-                WARN,
-            );
+            warn("Build tools unavailable. This package needs the build-vm kernel and root.raw image.");
         }
-        toggle_enabled(
-            "Include VIA compatibility",
-            b.via,
-            !b.running,
-            move |value| {
+        switch_row("Include VIA compatibility", b.via, move |value| {
                 ui.with_mut(|s| {
                     s.files.build.via = value;
                     s.files.build.invalidate();
                     s.files.simulation.custom_changed();
                 })
-            },
-        );
+            }).enabled(!b.running);
         #[cfg(not(any(windows, target_family = "wasm")))]
         if full {
-            field(
-                "Full path to new .bin file",
-                ui.with(|s| s.files.paths[1].clone()),
-                move |v| ui.with_mut(|s| s.files.paths[1] = v),
-            );
+            path_row(ui, 1, "Full path to new .bin file");
         }
         let ready = matches!(b.outcome, Some(Ok(_)));
         let edited = b.source.is_some();
         wrap(move || {
-            button(
-                if b.running {
+            button(if b.running {
                     "Building Rust…"
                 } else {
                     "Build firmware"
-                },
-                true,
-                available && !b.running,
-                move || start_build(ui),
-            );
-            button("Restore source", false, edited && !b.running, move || {
+                }, move || start_build(ui)).kind(ButtonKind::Main).enabled(available && !b.running);
+            button("Restore source", move || {
                 ui.with_mut(|s| {
                     let b = &mut s.files.build;
                     b.source = None;
@@ -495,34 +460,22 @@ fn build_card(ui: Ui, width: f64, full: bool) {
                     b.invalidate();
                     s.files.simulation.custom_changed();
                 })
-            });
-            icon_text(
-                Look::Plain,
-                outlined::SAVE_SVG,
-                "Save binary",
-                ready,
-                move || save_custom(ui),
-            );
+            }).enabled(edited && !b.running);
+            button("Save binary", move || save_custom(ui)).icon(icons::SAVE).enabled(ready);
         });
         match b.outcome {
-            Some(Ok(a)) => note(
-                format!(
+            Some(Ok(a)) => note(format!(
                     "{} bytes · {} · Vector checks passed",
                     a.bytes.len(),
                     a.backend
-                ),
-                TEAL,
-            ),
-            Some(Err(error)) => note(error, WARN),
-            None => note(
-                "Building creates a binary in memory. Saving writes a new file without flashing the keyboard.",
-                MUTED,
-            ),
+                )),
+            Some(Err(error)) => warn(error),
+            None => note("Building creates a binary in memory. Saving writes a new file without flashing the keyboard."),
         }
         if let Some(result) = b.saved {
             outcome(result)
         }
-    });
+    }).title("Custom Rust").modifier(Modifier::new().width(Dp(width)));
 }
 #[test]
 fn malformed_build_output_cannot_be_saved() {
@@ -1196,7 +1149,9 @@ mod platform {
 fn file_controls(ui: Ui, kind: Kind) {
     let i = kind as usize;
     #[cfg(not(any(windows, target_family = "wasm")))]
-    field(
+    path_row(
+        ui,
+        i,
         if kind == Kind::Layout {
             "Full path to layout or new export .yaml"
         } else if kind == Kind::Board {
@@ -1210,23 +1165,9 @@ fn file_controls(ui: Ui, kind: Kind) {
         } else {
             "Full path to firmware or export file"
         },
-        ui.with(|s| s.files.paths[i].clone()),
-        move |v| {
-            ui.with_mut(|s| {
-                s.files.paths[i] = v;
-                s.files.result[i] = None;
-                s.files.simulation.clear(kind);
-            })
-        },
     );
     wrap(move || {
-        icon_text(
-            Look::Plain,
-            if kind == Kind::Profile || kind == Kind::ViaLayout {
-                outlined::UPLOAD_FILE_SVG
-            } else {
-                outlined::FOLDER_OPEN_SVG
-            },
+        button(
             if kind == Kind::Layout {
                 "Open hardware layout"
             } else if kind == Kind::Board {
@@ -1240,33 +1181,33 @@ fn file_controls(ui: Ui, kind: Kind) {
             } else {
                 "Check firmware"
             },
-            ui.with(|s| {
-                if matches!(kind, Kind::Layout | Kind::Board) {
-                    !s.files.layout.as_ref().is_some_and(|w| w.dirty())
-                } else {
-                    !s.busy
-                }
-            }),
             move || {
                 run_file_action(move || platform::open(ui, kind));
             },
-        );
+        )
+        .icon(if kind == Kind::Profile || kind == Kind::ViaLayout {
+            DittoIcons::UPLOAD_FILE
+        } else {
+            DittoIcons::FOLDER_OPEN
+        })
+        .enabled(ui.with(|s| {
+            if matches!(kind, Kind::Layout | Kind::Board) {
+                !s.files.layout.as_ref().is_some_and(|w| w.dirty())
+            } else {
+                !s.busy
+            }
+        }));
         if kind == Kind::Profile {
-            icon_text(
-                Look::Plain,
-                outlined::SAVE_SVG,
-                "Export YAML",
-                true,
-                move || {
-                    let data = ui.with(|s| profiles::export_for(&s.config, s.info()));
-                    run_file_action(move || {
-                        let result = platform::save(ui, "drop-ctrl-v1.yaml", data.as_bytes());
-                        ui.with_mut(|s| s.files.result[i] = Some(result));
-                    });
-                },
-            );
+            button("Export YAML", move || {
+                let data = ui.with(|s| profiles::export_for(&s.config, s.info()));
+                run_file_action(move || {
+                    let result = platform::save(ui, "drop-ctrl-v1.yaml", data.as_bytes());
+                    ui.with_mut(|s| s.files.result[i] = Some(result));
+                });
+            })
+            .icon(icons::SAVE);
         } else if kind == Kind::ViaLayout && ui.with(|s| matches!(s.files.result[i], Some(Ok(_)))) {
-            button("Review keymap", false, true, move || {
+            button("Review keymap", move || {
                 ui.with_mut(|s| s.navigate(Page::Keymap))
             });
         }
@@ -1274,6 +1215,35 @@ fn file_controls(ui: Ui, kind: Kind) {
     if let Some(result) = ui.with(|s| s.files.result[i].clone()) {
         outcome(result)
     }
+}
+/// What a flash asks before it starts.
+#[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
+pub fn review(ui: Ui) {
+    let state = ui.with(|s| {
+        let loader = &s.files.loader;
+        (loader.reviewing() && !loader.running()).then(|| loader.clone())
+    });
+    if let Some(state) = state {
+        loader::job::controls(ui, &state)
+    }
+}
+/// Where a file is, typed in full.
+#[cfg(not(any(windows, target_family = "wasm")))]
+fn path_row(ui: Ui, i: usize, name: &'static str) {
+    ditto::path_field(
+        ui.with(|s| s.files.paths[i].clone()),
+        move |v: String| {
+            ui.with_mut(|s| {
+                s.files.paths[i] = v;
+                s.files.result[i] = None;
+                s.files.simulation.clear(KINDS[i]);
+            })
+        },
+        || {},
+        name,
+    )
+    .modifier(wide())
+    .placeholder(name);
 }
 fn run_file_action(action: impl FnOnce() + Send + 'static) {
     // Keep the Compost event loop responsive while the native picker is open.
@@ -1285,63 +1255,20 @@ fn run_file_action(action: impl FnOnce() + Send + 'static) {
 }
 
 pub fn profile(ui: Ui, width: f64) {
-    card(width, move || {
-        card_title("Keyboard profile");
-        note(
-            "Load settings into the editor or export your current edits. Profiles include typed text and exclude live lock states.",
-            MUTED,
-        );
+    card(move || {
+        note("Load settings into the editor or export your current edits. Profiles include typed text and exclude live lock states.");
         #[cfg(not(target_family = "wasm"))]
-        note(
-            "Use a new filename to export. Existing files are kept.",
-            MUTED,
-        );
+        note("Use a new filename to export. Existing files are kept.");
         file_controls(ui, Kind::Profile);
-    });
-    card(width, move || {
-        group_title("VIA layout", Some("drop-ctrl-v1"));
-        note(
-            "Choose a Drop CTRL .layout.json backup exported by VIA (up to 64 KiB). Only key bindings change, in one undoable edit.",
-            MUTED,
-        );
+    }).title("Keyboard profile").modifier(Modifier::new().width(Dp(width)));
+    card(move || {
+        titled_from("VIA layout", Some("drop-ctrl-v1"));
+        note("Choose a Drop CTRL .layout.json backup exported by VIA (up to 64 KiB). Only key bindings change, in one undoable edit.");
         file_controls(ui, Kind::ViaLayout);
-        note(
-            "Four-layer v12 backups keep your native AltGr layer. Macros, text and settings stay as they are. Use YAML for full profiles.",
-            MUTED,
-        );
-    })
+        note("Four-layer v12 backups keep your native AltGr layer. Macros, text and settings stay as they are. Use YAML for full profiles.");
+    }).modifier(Modifier::new().width(Dp(width)));
 }
 
-#[cfg(any(windows, target_family = "wasm"))]
-fn firmware_heading(ui: Ui, more: State<bool>) {
-    let open = more.get();
-    let locked = move || ui.with(|s| s.files.loader.running() || s.files.loader.reviewing());
-    row()
-        .modifier(wide())
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || {
-            para_at(weight(1.), "Update firmware", PAGE_TITLE, INK);
-            icon_text(
-                Look::Text,
-                if open {
-                    outlined::KEYBOARD_ARROW_UP_SVG
-                } else {
-                    outlined::KEYBOARD_ARROW_DOWN_SVG
-                },
-                if open {
-                    "Hide advanced options"
-                } else {
-                    "Advanced options"
-                },
-                !locked(),
-                move || {
-                    if !locked() {
-                        more.set(!more.get())
-                    }
-                },
-            );
-        });
-}
 pub fn firmware(ui: Ui, width: f64) {
     let width = width.min(COLUMN);
     boxed()
@@ -1355,91 +1282,85 @@ pub fn firmware(ui: Ui, width: f64) {
         });
 }
 fn firmware_content(ui: Ui, width: f64) {
-    #[cfg(any(windows, target_family = "wasm"))]
-    let more = remember(|| false);
-    let expanded = remember(|| false);
-    let editable = !ui.with(|s| s.files.firmware_locked());
     sync_bundle(ui);
     #[cfg(any(windows, target_family = "wasm"))]
     {
-        firmware_heading(ui, more);
-        loader::panel(ui, width, more.get());
-        if !more.get() {
-            return;
-        }
+        text("Update firmware").style(Ditto::types().heads_up);
+        loader::panel(ui, width);
+        // What an ordinary update never needs starts folded.
+        const MORE: &str = "Advanced options";
+        ditto::with_folds(ditto::Folds::remember([MORE.to_owned()]), || {
+            section(MORE, move || advanced(ui, width))
+        });
     }
-    section_title("Export firmware");
-    card(width, move || {
+    #[cfg(not(any(windows, target_family = "wasm")))]
+    advanced(ui, width);
+}
+fn advanced(ui: Ui, width: f64) {
+    let expanded = remember(|| false);
+    let editable = !ui.with(|s| s.files.firmware_locked());
+    #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
+    loader::recovery(ui, width);
+    card(move || {
         let protocol = ui.with(|s| s.files.protocol);
         select_protocol(ui);
         let Some((_, definition)) = protocol.image() else {
-            note("No firmware is bundled with this build.", MUTED);
+            note("No firmware is bundled with this build.");
             return;
         };
         defaults_switch(ui);
         let files = ui.with(|s| s.files.clone());
         let Ok(bytes) = files.bundled() else { return };
         if let Err(e) = board::check_binary(bytes) {
-            note(e.to_string(), WARN);
+            warn(e.to_string());
             return;
         }
         wrap(move || {
-            icon_text(
-                Look::Plain,
-                outlined::SAVE_SVG,
-                "Save firmware .bin",
-                editable,
-                move || save_firmware(ui),
-            );
+            button("Save firmware .bin", move || save_firmware(ui))
+                .icon(icons::SAVE)
+                .enabled(editable);
             if let Some(definition) = definition {
-                icon_text(
-                    Look::Plain,
-                    outlined::SAVE_SVG,
-                    "Save VIA definition",
-                    editable,
-                    move || {
-                        save_bundle(
-                            ui,
-                            if protocol == Protocol::Via {
-                                "drop-ctrl-v1-via-only.json"
-                            } else {
-                                "drop-ctrl-v1-native-via.json"
-                            },
-                            definition.as_bytes(),
-                        )
-                    },
-                );
+                button("Save VIA definition", move || {
+                    save_bundle(
+                        ui,
+                        if protocol == Protocol::Via {
+                            "drop-ctrl-v1-via-only.json"
+                        } else {
+                            "drop-ctrl-v1-native-via.json"
+                        },
+                        definition.as_bytes(),
+                    )
+                })
+                .icon(icons::SAVE)
+                .enabled(editable);
             }
         });
         if let Some(result) = ui.with(|s| s.files.exported.clone()) {
             match result {
-                Ok(text) => note(text, MUTED),
-                Err(error) => note(error, WARN),
+                Ok(text) => note(text),
+                Err(error) => warn(error),
             }
         }
-    });
+    })
+    .modifier(Modifier::new().width(Dp(width)));
     #[cfg(not(any(windows, target_family = "wasm")))]
-    card(width, move || file_controls(ui, Kind::Firmware));
-    section_title("Tools");
-    action_row(
-        [true, true],
-        outlined::SCIENCE_SVG,
-        MUTED,
-        "Offline simulation",
-        "Test an update without changing the keyboard.".into(),
-        move || {
+    card(move || file_controls(ui, Kind::Firmware)).modifier(Modifier::new().width(Dp(width)));
+    card(move || {
+        property_row("Offline simulation", move || {
             button(
                 if expanded.get() {
                     "Hide simulation"
                 } else {
                     "Open simulation"
                 },
-                false,
-                editable,
                 move || expanded.set(!expanded.get()),
             )
-        },
-    );
+            .enabled(editable);
+        })
+        .about("Test an update without changing the keyboard.");
+    })
+    .title("Tools")
+    .modifier(Modifier::new().width(Dp(width)));
     if expanded.get() {
         simulation::panel(ui, width);
     }

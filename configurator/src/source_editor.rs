@@ -232,8 +232,8 @@ impl Draft {
         let mut root = (*self.root).clone();
         for (path, text) in &self.edits {
             let node = at_mut(&mut root, path).ok_or("This field no longer exists.")?;
-            *node =
-                typed(node, text).map_err(|e| format!("{} · {e}", breadcrumb(&self.root, path)))?;
+            *node = typed(node, text)
+                .map_err(|e| format!("{} · {e}", names(&self.root, path).join("  /  ")))?;
         }
         Ok(root)
     }
@@ -270,7 +270,8 @@ impl Draft {
     }
 }
 
-fn breadcrumb(root: &Yaml, path: &[usize]) -> String {
+/// What each step of a path is called.
+fn names(root: &Yaml, path: &[usize]) -> Vec<String> {
     let mut names = Vec::new();
     let mut at = root;
     for &i in path {
@@ -280,7 +281,7 @@ fn breadcrumb(root: &Yaml, path: &[usize]) -> String {
         names.push(caption(&name));
         at = node;
     }
-    names.join("  /  ")
+    names
 }
 
 impl Project {
@@ -415,36 +416,28 @@ pub(super) fn header(ui: Ui) {
     let available = doc.is_some();
     let back = doc.is_some_and(|d| !d.undo.is_empty());
     let forward = doc.is_some_and(|d| !d.redo.is_empty());
-    row()
-        .modifier(wide())
-        .item_spacing(Dp(GAP_S))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || {
-            icon_text(
-                Look::Plain,
-                outlined::ARROW_BACK_SVG,
-                "Back to layout",
-                true,
-                move || {
-                    ui.with_mut(|s| s.files.result[Kind::Board as usize] = None);
-                    edit(ui, |w| w.project.open = false);
-                },
-            );
-            para_at(weight(1.), "Source files", VALUE, INK);
+    page_header(
+        vec![
+            Crumb::new("Device", move || ui.with_mut(|s| s.navigate(Page::Device))),
+            Crumb::new("Hardware layout", move || {
+                ui.with_mut(|s| s.files.result[Kind::Board as usize] = None);
+                edit(ui, |w| w.project.open = false);
+            }),
+            Crumb::new("Source files", || {}),
+        ],
+        move || {
             for (undo, enabled, icon, label) in [
-                (true, back, outlined::UNDO_SVG, "Undo source edit"),
-                (false, forward, outlined::REDO_SVG, "Redo source edit"),
+                (true, back, DittoIcons::UNDO, "Undo source edit"),
+                (false, forward, DittoIcons::REDO, "Redo source edit"),
             ] {
-                icon_button(icon, label, enabled, move || history(ui, undo));
+                icon_button(icon, label, move || history(ui, undo)).enabled(enabled);
             }
-            icon_text(
-                Look::Main,
-                outlined::SAVE_SVG,
-                "Export YAML",
-                available,
-                move || save(ui),
-            );
-        });
+            button("Export YAML", move || save(ui))
+                .kind(ButtonKind::Main)
+                .icon(icons::SAVE)
+                .enabled(available);
+        },
+    );
 }
 
 fn navigate(ui: Ui, path: Path, page: usize) {
@@ -468,19 +461,21 @@ fn control(ui: Ui, d: &Draft, path: Path, label: String, meta: &Yaml) {
         })
     };
     if matches!(node, Yaml::Boolean(_)) {
-        toggle(label, text == "true", move |v| set(v.to_string(), None));
+        switch_row(label, text == "true", move |v: bool| {
+            set(v.to_string(), None)
+        });
     } else if let Some(choices) = meta["options"]
         .as_vec()
         .filter(|v| !v.is_empty() && v.len() <= 32)
     {
         let options = choices.iter().map(value).collect::<Vec<_>>();
-        labelled(label, move || {
+        property_row(label, move || {
             let (options, text, set) = (options.clone(), text.clone(), set.clone());
             wrap(move || {
                 for item in &options {
                     let set = set.clone();
                     let next = item.clone();
-                    chip(item.replace('_', " "), text == *item, move || {
+                    chip(item.replace('_', " "), text == *item, move |_| {
                         set(next.clone(), None)
                     });
                 }
@@ -500,37 +495,31 @@ fn control(ui: Ui, d: &Draft, path: Path, label: String, meta: &Yaml) {
         && v >= min
         && v <= max
     {
-        range(label, v, min, max, step, "", move |n, g| {
+        amount(label, v, min, max, step, None, move |n, g| {
             set(n.to_string(), Some(g))
         });
     } else if node.is_null() {
-        note(format!("{label} · Reserved"), MUTED);
+        note(format!("{label} · Reserved"));
     } else {
-        // A number may be typed as a sum. It is stored once it has an answer.
         let whole = matches!(node, Yaml::Integer(_));
         let number = whole || matches!(node, Yaml::Real(_));
         let name = label.clone();
-        labelled(label, move || {
+        property_row(label, move || {
             let set = set.clone();
             if text.contains('\n') {
-                text_input("Value", text.clone(), true, move |v| set(v, None));
+                typed_area(&text, "Value", 3, move |v| set(v, None));
                 return;
             }
-            written(
-                wide(),
-                name.clone(),
-                text.clone(),
-                "",
-                false,
-                move |v: String| {
-                    let plain = v.parse::<f64>().is_ok() || v.starts_with("0x");
-                    let sum = (number && !plain)
-                        .then(|| work_out(&v, ""))
-                        .flatten()
-                        .map(|n| if whole { n.round() } else { n });
-                    set(sum.map_or(v, |n| n.to_string()), None)
-                },
-            );
+            if number && let Ok(v) = text.parse::<f64>() {
+                number_field(v, move |n: f64| set(n.to_string(), None), name.clone())
+                    .modifier(weight(1.))
+                    .decimals(if whole { 0 } else { 6 });
+                return;
+            }
+            let Typed { types, keeps } = draft(&text, move |v| set(v, None));
+            field(text.clone(), move |v: String| keeps(v), name.clone())
+                .modifier(weight(1.))
+                .on_draft(move |v: Option<String>| types(v));
         });
     }
 }
@@ -581,7 +570,7 @@ fn visible(d: &Draft, parent: &Yaml, node: &Yaml) -> bool {
 }
 
 fn colour(ui: Ui, d: &Draft, path: &Path, node: &Yaml, label: &str) {
-    subtitle(label);
+    text(label).style(Ditto::types().heading);
     for (key, name) in [("h", "Hue"), ("s", "Saturation"), ("v", "Brightness")] {
         let Some(i) = property(node, key) else {
             continue;
@@ -594,7 +583,7 @@ fn colour(ui: Ui, d: &Draft, path: &Path, node: &Yaml, label: &str) {
             .and_then(|n| n.parse::<u8>().ok())
             .or_else(|| node[key].as_i64().and_then(|n| u8::try_from(n).ok()));
         if let Some(v) = v {
-            range(name, u32::from(v), 0, 255, 1, "", move |n, g| {
+            amount(name, u32::from(v), 0, 255, 1, None, move |n, g| {
                 edit(ui, |w| {
                     w.project
                         .change(false, |d| d.set(channel.clone(), n.to_string(), Some(g)))
@@ -621,12 +610,7 @@ fn matrix_pins(ui: Ui, d: &Draft, axis: &str) -> Result<()> {
             for (i, label) in labels.iter().enumerate() {
                 let mut next = list.clone();
                 next.push(i);
-                let look = if chosen == Some(i) {
-                    Look::Ground
-                } else {
-                    Look::Plain
-                };
-                act(look, None, label, label, true, move || {
+                chip(label, chosen == Some(i), move |_| {
                     navigate(ui, next.clone(), 0)
                 });
             }
@@ -634,17 +618,16 @@ fn matrix_pins(ui: Ui, d: &Draft, axis: &str) -> Result<()> {
     }
     if let Some(index) = chosen {
         let pin = value(node);
-        rule();
-        subtitle(format!("{axis} {index} · {pin}"));
+        text(format!("{axis} {index} · {pin}")).style(Ditto::types().heading);
         if free.is_empty() {
-            note("All pins are assigned.", MUTED);
+            note("All pins are assigned.");
         } else {
-            note("Available pins", MUTED);
+            note("Available pins");
             wrap(move || {
                 for n in &free {
                     let pin = format!("GP{n}");
                     let target = path.clone();
-                    chip(pin.clone(), false, move || {
+                    chip(pin.clone(), false, move |_| {
                         edit(ui, |w| {
                             w.project.change(true, |draft| {
                                 draft.set(target.clone(), pin.clone(), None);
@@ -659,44 +642,36 @@ fn matrix_pins(ui: Ui, d: &Draft, axis: &str) -> Result<()> {
     Ok(())
 }
 
-fn section(ui: Ui, d: &Draft) {
+fn entries(ui: Ui, d: &Draft) {
     let Some(parent) = at(&d.root, &d.path) else {
         return;
     };
     let n = contents(parent);
     let path = d.path.clone();
     if !path.is_empty() {
-        let back = path[..path.len() - 1].to_vec();
-        let previous = path.last().copied().unwrap() / PAGE;
-        let label = if d.pin_axis().is_some() && path.len() == 3 {
-            breadcrumb(&d.root, &path[..2])
+        let shown = if d.pin_axis().is_some() && path.len() == 3 {
+            2
         } else {
-            breadcrumb(&d.root, &path)
+            path.len()
         };
-        wrap(move || {
-            icon_text(Look::Plain, outlined::ARROW_BACK_SVG, "Back", true, {
-                let back = back.clone();
-                move || navigate(ui, back.clone(), previous)
-            });
-            act(
-                Look::Text,
-                None,
-                "All sections",
-                "All sections",
-                true,
-                move || navigate(ui, Vec::new(), 0),
-            );
-            para(label.clone(), BODY, MUTED);
-        });
+        let mut crumbs = vec![Crumb::new("All sections", move || {
+            navigate(ui, Vec::new(), 0)
+        })];
+        for (i, name) in names(&d.root, &path[..shown]).into_iter().enumerate() {
+            let to = path[..=i].to_vec();
+            let page = path.get(i + 1).map_or(0, |next| next / PAGE);
+            crumbs.push(Crumb::new(name, move || navigate(ui, to.clone(), page)));
+        }
+        breadcrumbs(crumbs).docked(true);
     }
     if let Some(axis) = d.pin_axis() {
         if let Err(reason) = matrix_pins(ui, d, axis) {
-            note(reason, MUTED);
+            note(reason);
         }
         return;
     }
     if n == 0 {
-        note("No entries in this section.", MUTED);
+        note("No entries in this section.");
         return;
     }
     let page = d.page;
@@ -705,13 +680,13 @@ fn section(ui: Ui, d: &Draft) {
         wrap(move || {
             let prev = path.clone();
             let next = path.clone();
-            button("Previous", false, page > 0, move || {
+            button("Previous", move || {
                 navigate(ui, prev.clone(), page.saturating_sub(1))
-            });
-            line(format!("{} / {}", page + 1, n.div_ceil(PAGE)), BODY, INK);
-            button("Next", false, (page + 1) * PAGE < n, move || {
-                navigate(ui, next.clone(), page + 1)
-            });
+            })
+            .enabled(page > 0);
+            text(format!("{} / {}", page + 1, n.div_ceil(PAGE)));
+            button("Next", move || navigate(ui, next.clone(), page + 1))
+                .enabled((page + 1) * PAGE < n);
         });
     }
     let definitions = d.definitions;
@@ -722,11 +697,13 @@ fn section(ui: Ui, d: &Draft) {
         })
     });
     if custom {
-        group(
-            [(false, "Defaults"), (true, "Definitions")]
-                .map(|(view, label)| (label.to_string(), view == definitions, true))
-                .into(),
-            move |i| edit(ui, |w| w.project.change(true, |d| d.definitions = i == 1)),
+        button_group(
+            vec![
+                Choice::new(false, "Defaults"),
+                Choice::new(true, "Definitions"),
+            ],
+            definitions,
+            move |on: bool| edit(ui, |w| w.project.change(true, |d| d.definitions = on)),
         );
     }
     let mut sections = Vec::new();
@@ -739,7 +716,7 @@ fn section(ui: Ui, d: &Draft) {
         if node.as_hash().is_some() || node.as_vec().is_some() {
             if custom && !definitions {
                 if node["live"].as_bool() == Some(true) {
-                    note(format!("{label} · Live only"), MUTED);
+                    note(format!("{label} · Live only"));
                     continue;
                 }
                 if !visible(d, parent, node) {
@@ -769,17 +746,16 @@ fn section(ui: Ui, d: &Draft) {
         }
     }
     if !sections.is_empty() {
-        subtitle(if definitions {
+        text(if definitions {
             "Setting definitions"
         } else {
             "Sections"
-        });
+        })
+        .style(Ditto::types().heading);
         wrap(move || {
             for (name, target) in &sections {
                 let target = target.clone();
-                button(name.clone(), false, true, move || {
-                    navigate(ui, target.clone(), 0)
-                });
+                button(name.clone(), move || navigate(ui, target.clone(), 0));
             }
         });
     }
@@ -805,13 +781,11 @@ fn custom_groups(ui: Ui, doc: &Draft) {
         }
     }
     if !links.is_empty() {
-        subtitle("Custom settings");
+        text("Custom settings").style(Ditto::types().heading);
         wrap(move || {
             for (name, path) in &links {
                 let target = path.clone();
-                button(name.clone(), false, true, move || {
-                    navigate(ui, target.clone(), 0)
-                });
+                button(name.clone(), move || navigate(ui, target.clone(), 0));
             }
         });
     }
@@ -822,71 +796,68 @@ pub(super) fn show(ui: Ui, width: f64) {
         width,
         TWO_COLUMNS,
         vec![
-            (320., Arc::new(move |w| files_card(ui, w))),
-            (1010., Arc::new(move |w| document(ui, w))),
+            (320., std::rc::Rc::new(move |w| files_card(ui, w))),
+            (1010., std::rc::Rc::new(move |w| document(ui, w))),
         ],
     );
 }
 fn files_card(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         let w = current(ui);
         let p = &w.project;
         let index = p.active;
-        card_title("Files");
-        column().modifier(wide()).children(move || {
-            for (i, name) in NAMES.into_iter().enumerate() {
-                pick_row(
-                    outlined::DESCRIPTION_SVG,
-                    name,
-                    FILES[i],
-                    i == index,
-                    move || select(ui, i),
-                );
+        let files = NAMES
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                ListItem::new(i, name)
+                    .icon(DittoIcons::DESCRIPTION)
+                    .value(FILES[i])
+            })
+            .collect();
+        item_list(files, index, move |i: Option<usize>| {
+            if let Some(i) = i {
+                select(ui, i)
             }
-        });
+        })
+        .modifier(wide());
         let dirty = p.draft().is_some_and(|d| !d.edits.is_empty());
         #[cfg(not(any(windows, target_family = "wasm")))]
         for (kind, label) in [
             (Kind::Board, "Open from full path"),
             (Kind::Profile, "New export path"),
         ] {
-            field(
-                label,
-                ui.with(|s| s.files.paths[kind as usize].clone()),
-                move |v| ui.with_mut(|s| s.files.paths[kind as usize] = v),
-            );
+            path_row(ui, kind as usize, label);
         }
         wrap(move || {
-            icon_text(
-                Look::Plain,
-                outlined::FOLDER_OPEN_SVG,
-                "Open YAML",
-                !dirty,
-                move || {
-                    edit(ui, |w| w.project.message = None);
-                    run_file_action(move || platform::open(ui, Kind::Board))
-                },
-            );
-            button("Reload source", false, !dirty, move || {
+            button("Open YAML", move || {
+                edit(ui, |w| w.project.message = None);
+                run_file_action(move || platform::open(ui, Kind::Board))
+            })
+            .icon(DittoIcons::FOLDER_OPEN)
+            .enabled(!dirty);
+            button("Reload source", move || {
                 edit(ui, |w| w.project.docs[index] = None);
                 select(ui, index);
-            });
+            })
+            .enabled(!dirty);
             if index <= 1 {
-                button("Use in layout preview", false, true, move || {
-                    use_in_layout(ui)
-                });
+                button("Use in layout preview", move || use_in_layout(ui));
             }
         });
-    });
+    })
+    .title("Files")
+    .modifier(Modifier::new().width(Dp(width)));
 }
 fn document(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         let w = current(ui);
         let p = &w.project;
         let index = p.active;
-        card_title(
+        titled(
             p.draft()
                 .map_or_else(|| NAMES[index].to_owned(), |d| d.source.clone()),
+            || {},
         );
         if let Some(result) = p
             .message
@@ -899,7 +870,7 @@ fn document(ui: Ui, width: f64) {
             if d.path.is_empty() {
                 custom_groups(ui, d);
             }
-            compost_ui::key(p.epoch as usize, || section(ui, d));
+            compost_ui::key(p.epoch as usize, || entries(ui, d));
         }
         let count = p.draft().map_or(0, |d| d.edits.len());
         if count != 0 {
@@ -908,7 +879,7 @@ fn document(ui: Ui, width: f64) {
             } else {
                 format!("Discard {count} edits")
             };
-            button(label, false, true, move || {
+            button(label, move || {
                 edit(ui, |w| {
                     w.project.change(true, |d| {
                         d.edits.clear();
@@ -918,11 +889,8 @@ fn document(ui: Ui, width: f64) {
                 });
             });
         }
-        note(
-            "Edit a local copy. Export creates a new YAML file and removes comments and formatting. Changes take effect after rebuilding firmware.",
-            MUTED,
-        );
-    });
+        note("Edit a local copy. Export creates a new YAML file and removes comments and formatting. Changes take effect after rebuilding firmware.");
+    }).modifier(Modifier::new().width(Dp(width)));
 }
 
 #[cfg(test)]
@@ -1114,26 +1082,17 @@ mod rendering {
     }
 
     fn render(ui: Ui) {
-        material_theme()
-            .theme(|| {
-                let mut scheme = MaterialColorScheme::dark();
-                scheme.primary = color(ACCENT);
-                scheme.on_primary = color(DARK);
-                scheme.primary_container = color(ACCENT_BG);
-                scheme.secondary_container = color(ACCENT_BG);
-                MaterialTheme::from_color_scheme(scheme)
-            })
-            .child(move || {
-                column()
-                    .modifier(Modifier::new().width(Dp(540.)))
-                    .item_spacing(Dp(14.))
-                    .children(move || {
-                        super::super::header(ui, 1000.);
-                        if current(ui).project.open {
-                            show(ui, 540.);
-                        }
-                    });
-            });
+        ditto_theme(move || {
+            column()
+                .modifier(Modifier::new().width(Dp(540.)))
+                .item_spacing(Dp(14.))
+                .children(move || {
+                    super::super::header(ui, 1000.);
+                    if current(ui).project.open {
+                        show(ui, 540.);
+                    }
+                });
+        });
     }
 
     #[test]

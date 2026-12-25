@@ -24,7 +24,7 @@ mod port;
 mod backup;
 #[cfg(feature = "loader-test")]
 #[path = "loader_job.rs"]
-mod job;
+pub(super) mod job;
 #[cfg(feature = "loader-test")]
 #[path = "loader_ram.rs"]
 mod ram;
@@ -210,32 +210,9 @@ impl Check {
     }
 }
 
-fn action(
-    label: &'static str,
-    name: &'static str,
-    primary: bool,
-    enabled: bool,
-    click: impl Fn() + Send + Sync + 'static,
-) {
-    let look = if primary { Look::Main } else { Look::Plain };
-    act(look, None, label, name, enabled, click);
-}
-
 fn file(ui: Ui, kind: Kind) {
     let new = kind == Kind::Firmware;
-    let (asset, title, name) = if new {
-        (
-            outlined::MEMORY_SVG,
-            "New firmware",
-            "Choose new firmware .bin",
-        )
-    } else {
-        (
-            outlined::SETTINGS_BACKUP_RESTORE_SVG,
-            "Fallback",
-            "Choose fallback .bin",
-        )
-    };
+    let title = if new { "New firmware" } else { "Fallback" };
     let (detail, selected, enabled) = ui.with(|s| {
         let f = &s.files;
         let selected = f.selected_name(kind);
@@ -261,42 +238,33 @@ fn file(ui: Ui, kind: Kind) {
     } else {
         "Choose fallback"
     };
-    action_row([new, false], asset, MUTED, title, detail, move || {
-        row()
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .item_spacing(Dp(GAP_S))
-            .children(move || {
-                if selected {
-                    icon_button(
-                        if new {
-                            outlined::UNDO_SVG
-                        } else {
-                            outlined::CLOSE_SVG
-                        },
-                        if new {
-                            "Return to included firmware"
-                        } else {
-                            "Remove fallback"
-                        },
-                        enabled,
-                        move || reset_file(ui, kind),
-                    );
-                }
-                let click = move || {
-                    if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
-                        run_file_action(move || platform::open(ui, kind))
-                    }
-                };
-                act(
-                    Look::Plain,
-                    Some(outlined::FOLDER_OPEN_SVG),
-                    label,
-                    name,
-                    enabled,
-                    click,
-                );
-            });
-    });
+    property_row(title, move || {
+        if selected {
+            icon_button(
+                if new {
+                    DittoIcons::UNDO
+                } else {
+                    DittoIcons::CLOSE
+                },
+                if new {
+                    "Return to included firmware"
+                } else {
+                    "Remove fallback"
+                },
+                move || reset_file(ui, kind),
+            )
+            .enabled(enabled);
+        }
+        let click = move || {
+            if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
+                run_file_action(move || platform::open(ui, kind))
+            }
+        };
+        button(label, click)
+            .icon(DittoIcons::FOLDER_OPEN)
+            .enabled(enabled);
+    })
+    .about(detail);
 }
 
 fn reset_file(ui: Ui, kind: Kind) {
@@ -310,10 +278,10 @@ fn reset_file(ui: Ui, kind: Kind) {
     });
 }
 
-pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
+pub(super) fn panel(ui: Ui, width: f64) {
     #[cfg(windows)]
     port::watch(ui);
-    let (state, ready, idle, fallback) = ui.with(|s| {
+    let (state, ready, idle) = ui.with(|s| {
         let f = &s.files;
         let backup = f.simulation.backup.is_some();
         let recovery_ok = cfg!(feature = "loader-test") || backup;
@@ -321,7 +289,6 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
             f.loader.clone(),
             !f.loader.running && recovery_ok && f.flash_image().is_ok(),
             !s.busy && !s.connected && !f.loader.running && !f.loader.reviewing(),
-            backup,
         )
     });
     #[cfg(windows)]
@@ -429,100 +396,102 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
     let dismissible = error || (!verified && result.is_some());
     let generation = state.generation;
     let reviewing = state.reviewing();
-    joined(move || {
+    card(move || {
         file(ui, Kind::Firmware);
         file(ui, Kind::Recovery);
         let port = port.clone();
-        let (asset, ink) = if error {
-            (outlined::ERROR_OUTLINE_SVG, ERROR)
+        let tone = if error {
+            Tone::Failed
         } else if verified {
-            (outlined::CHECK_CIRCLE_SVG, GOOD)
+            Tone::Good
         } else {
-            (outlined::USB_SVG, MUTED)
+            Tone::Quiet
         };
-        action_row(
-            [false, true],
-            asset,
-            ink,
-            status,
-            detail.clone(),
-            move || {
-                if running {
-                    progress_line("Firmware progress", percent);
-                    return;
-                }
-                if reviewing {
-                    return;
-                }
-                let port = port.clone();
-                row()
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .item_spacing(Dp(GAP_S))
-                    .children(move || {
-                        if dismissible {
-                            icon_button(
-                                outlined::CLOSE_SVG,
-                                "Dismiss firmware message",
-                                true,
-                                move || {
-                                    if discovery_error {
-                                        #[cfg(windows)]
-                                        dismissed
-                                            .set(ui.with(|s| s.files.loader.port_error.clone()));
-                                    } else {
-                                        ui.with_mut(|s| {
-                                            let current = &mut s.files.loader;
-                                            if current.generation == generation && !current.running
-                                            {
-                                                current.status = None;
-                                            }
-                                        });
-                                    }
-                                },
-                            );
+        state_dot(status, tone);
+        if !detail.is_empty() {
+            note(detail.clone());
+        }
+        if running {
+            progress_bar(
+                percent.map_or(Progress::Unknown, |p| Progress::Share(f32::from(p) / 100.)),
+            );
+            return;
+        }
+        if reviewing {
+            return;
+        }
+        let port = port.clone();
+        row()
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .item_spacing(Dp(GAP_S))
+            .children(move || {
+                if dismissible {
+                    icon_button(DittoIcons::CLOSE, "Dismiss firmware message", move || {
+                        if discovery_error {
+                            #[cfg(windows)]
+                            dismissed.set(ui.with(|s| s.files.loader.port_error.clone()));
+                        } else {
+                            ui.with_mut(|s| {
+                                let current = &mut s.files.loader;
+                                if current.generation == generation && !current.running {
+                                    current.status = None;
+                                }
+                            });
                         }
-                        // With several keyboards each has its own button below.
-                        if detected && !single || verified && !detected {
-                            return;
-                        }
-                        let name = port.clone();
-                        action(label, label, true, single && idle && ready, move || {
-                            #[cfg(feature = "loader-test")]
-                            job::review(ui, name.clone(), false);
-                            #[cfg(not(feature = "loader-test"))]
-                            check(ui, name.clone());
-                        });
                     });
-            },
-        );
-    });
-    #[cfg(feature = "loader-test")]
-    if state.reviewing() && !running {
-        let review = state.clone();
-        card(width, move || job::controls(ui, &review));
-    }
+                }
+                // With several keyboards each has its own button below.
+                if detected && !single || verified && !detected {
+                    return;
+                }
+                let name = port.clone();
+                button(label, move || {
+                    #[cfg(feature = "loader-test")]
+                    job::review(ui, name.clone(), false);
+                    #[cfg(not(feature = "loader-test"))]
+                    check(ui, name.clone());
+                })
+                .kind(ButtonKind::Main)
+                .enabled(single && idle && ready);
+            });
+    })
+    .modifier(Modifier::new().width(Dp(width)));
     if ports.len() > 1 {
         let ports = ports.clone();
         wrap(move || {
             for port in &ports {
                 let name = port.clone();
-                button(
-                    format!("{label} · {port}"),
-                    true,
-                    idle && ready,
-                    move || {
-                        #[cfg(feature = "loader-test")]
-                        job::review(ui, name.clone(), false);
-                        #[cfg(not(feature = "loader-test"))]
-                        check(ui, name.clone());
-                    },
-                );
+                button(format!("{label} · {port}"), move || {
+                    #[cfg(feature = "loader-test")]
+                    job::review(ui, name.clone(), false);
+                    #[cfg(not(feature = "loader-test"))]
+                    check(ui, name.clone());
+                })
+                .kind(ButtonKind::Main)
+                .enabled(idle && ready);
             }
         });
     }
-    #[cfg(feature = "loader-test")]
-    if advanced {
-        section_title("Recovery");
+}
+/// Saving and restoring what is on the keyboard.
+#[cfg(feature = "loader-test")]
+pub(super) fn recovery(ui: Ui, width: f64) {
+    card(move || {
+        let (state, idle, fallback) = ui.with(|s| {
+            let f = &s.files;
+            (
+                f.loader.clone(),
+                !s.busy && !s.connected && !f.loader.running && !f.loader.reviewing(),
+                f.simulation.backup.is_some(),
+            )
+        });
+        #[cfg(windows)]
+        let ports = state.ports.clone();
+        #[cfg(target_family = "wasm")]
+        let ports = vec![String::new()];
+        #[cfg(target_family = "wasm")]
+        let _ = state;
+        let (detected, single) = (!ports.is_empty(), ports.len() == 1);
         let port = ports.first().cloned().unwrap_or_default();
         let enabled = single && idle;
         let hint = if !detected {
@@ -532,62 +501,34 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
         } else {
             "Save the installed firmware as a .bin file"
         };
-        joined(move || {
-            let name = port.clone();
-            action_row(
-                [true, false],
-                outlined::SAVE_SVG,
-                MUTED,
-                "Back up firmware",
-                hint.into(),
-                move || {
-                    let name = name.clone();
-                    action("Save backup", "Save backup", false, enabled, move || {
-                        job::export(ui, name.clone())
-                    });
-                },
-            );
-            let name = port.clone();
-            let detail = ui
-                .with(|s| s.files.selected_name(Kind::Recovery))
-                .unwrap_or_else(|| "Choose a fallback file above".into());
-            action_row(
-                [false, false],
-                outlined::KEYBOARD_SVG,
-                MUTED,
-                "Install fallback",
-                detail,
-                move || {
-                    let name = name.clone();
-                    action(
-                        "Review fallback",
-                        "Review fallback",
-                        false,
-                        enabled && fallback,
-                        move || job::fallback(ui, name.clone()),
-                    );
-                },
-            );
-            let name = port.clone();
-            action_row(
-                [false, true],
-                outlined::UNDO_SVG,
-                MUTED,
-                "Restore last backup",
-                "Use the copy saved automatically before flashing".into(),
-                move || {
-                    let name = name.clone();
-                    action(
-                        "Review restore",
-                        "Review restore",
-                        false,
-                        enabled,
-                        move || job::review(ui, name.clone(), true),
-                    );
-                },
-            );
-        });
-    }
+        let name = port.clone();
+        property_row("Back up firmware", move || {
+            let name = name.clone();
+            button("Save backup", move || job::export(ui, name.clone())).enabled(enabled);
+        })
+        .about(hint);
+        let name = port.clone();
+        let detail = ui
+            .with(|s| s.files.selected_name(Kind::Recovery))
+            .unwrap_or_else(|| "Choose a fallback file above".into());
+        property_row("Install fallback", move || {
+            let name = name.clone();
+            button("Review fallback", move || job::fallback(ui, name.clone()))
+                .enabled(enabled && fallback);
+        })
+        .about(detail);
+        let name = port.clone();
+        property_row("Restore last backup", move || {
+            let name = name.clone();
+            button("Review restore", move || {
+                job::review(ui, name.clone(), true)
+            })
+            .enabled(enabled);
+        })
+        .about("Use the copy saved automatically before flashing");
+    })
+    .title("Recovery")
+    .modifier(Modifier::new().width(Dp(width)));
 }
 #[cfg(all(test, bundled, windows))]
 mod tests {
@@ -604,9 +545,7 @@ mod tests {
             assert!(editor.files.simulation.backup.is_none());
             editor
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(scheme()))
-            .child(move || crate::workspace(ui, 1120.));
+        ditto_theme(move || crate::workspace(ui, 1120.));
     }
 
     #[cfg(feature = "loader-test")]
@@ -751,19 +690,7 @@ mod tests {
             assert!(editor.page == Page::Update);
             editor
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(scheme()))
-            .child(move || {
-                surface()
-                    .style(fill(BG))
-                    .modifier(Modifier::new().fill_max_size())
-                    .child(move || {
-                        column().children(move || {
-                            crate::host::bar(ui);
-                            crate::workspace(ui, 1120.);
-                        });
-                    });
-            });
+        crate::window(ui);
     }
 
     #[cfg(feature = "loader-test")]

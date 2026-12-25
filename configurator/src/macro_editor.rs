@@ -10,7 +10,7 @@ pub struct Selection {
     pub slot: usize,
     pub key: u16,
     index: Option<usize>,
-    delay: String,
+    delay: u16,
     text: String,
     mode: Mode,
     epoch: u32,
@@ -21,7 +21,7 @@ impl Default for Selection {
             slot: 0,
             key: 4,
             index: None,
-            delay: "100".into(),
+            delay: 100,
             text: String::new(),
             mode: Mode::Append,
             epoch: 0,
@@ -66,13 +66,13 @@ impl Item {
             Self::Text(text) => format!("“{}”", text.escape_debug().take(24).collect::<String>()),
         }
     }
-    fn icon(&self) -> compost_ui::Asset {
+    fn icon(&self) -> Symbol {
         match self {
-            Self::Tap(_) => outlined::KEYBOARD_SVG,
-            Self::Down(_) => outlined::ARROW_DOWNWARD_SVG,
-            Self::Up(_) => outlined::ARROW_UPWARD_SVG,
-            Self::Wait(_) => outlined::TIMER_SVG,
-            Self::Text(_) => outlined::TITLE_SVG,
+            Self::Tap(_) => DittoIcons::KEYBOARD,
+            Self::Down(_) => DittoIcons::ARROW_DOWNWARD,
+            Self::Up(_) => DittoIcons::ARROW_UPWARD,
+            Self::Wait(_) => icons::TIMER,
+            Self::Text(_) => icons::TITLE,
         }
     }
     fn yaml(&self) -> Yaml {
@@ -189,7 +189,7 @@ impl Editor {
         s.index = Some(i);
         match item {
             Item::Text(value) => s.text = value.clone(),
-            Item::Wait(ms) => s.delay = ms.to_string(),
+            Item::Wait(ms) => s.delay = *ms,
             Item::Tap(key) | Item::Down(key) | Item::Up(key) => s.key = (*key).into(),
         }
         s.epoch += 1;
@@ -232,138 +232,107 @@ impl Editor {
     }
 }
 pub fn timeline(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
         let slot = e.sequence.slot;
-        card_title(format!("Sequence {}", slot + 1));
+        titled(format!("Sequence {}", slot + 1), || {});
         let used = e.config.macros.bytes().len();
         let free = CAPACITY
             .min(SHARED - e.config.text_bytes())
             .saturating_sub(used);
         wrap(move || {
             for i in 0..COUNT {
-                chip((i + 1).to_string(), slot == i, move || {
+                chip((i + 1).to_string(), slot == i, move |_| {
                     ui.with_mut(|s| s.open_macro(i))
                 });
             }
         });
-        note(
-            format!(
-                "{} bytes used   ·   {free} free   ·   Shared with text",
-                used - COUNT
-            ),
-            MUTED,
-        );
+        note(format!(
+            "{} bytes used   ·   {free} free   ·   Shared with text",
+            used - COUNT
+        ));
         let items = sequence(&e.config.macros, slot);
         let selected = e.sequence.index.filter(|&i| i < items.len());
         let len = items.len();
         if items.is_empty() {
-            note(
-                "Add a key, a pause or US keyboard text to start this sequence.",
-                MUTED,
-            );
+            note("Add a key, a pause or US keyboard text to start this sequence.");
         } else {
-            wrap(move || {
-                let e = ui.get();
-                for (i, item) in items.iter().enumerate() {
-                    step(
-                        i + 1,
-                        item.icon(),
-                        item.label(&e.config),
-                        selected == Some(i),
-                        move || ui.with_mut(|s| s.select_step(i)),
-                    );
-                }
+            let steps = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| ListItem::new(i, item.label(&e.config)).icon(item.icon()))
+                .collect();
+            let picked = selected.map_or(Shared::Mixed, Shared::Same);
+            item_list(steps, picked, move |i: Option<usize>| {
+                ui.with_mut(|s| match i {
+                    Some(i) => s.select_step(i),
+                    None => s.sequence.index = None,
+                })
+            })
+            .modifier(wide())
+            .on_remove(move |i: usize| {
+                ui.with_mut(|s| {
+                    s.change_macro(|v, index| {
+                        v.remove(i);
+                        index
+                            .filter(|&at| at != i)
+                            .map(|at| at - usize::from(at > i))
+                    })
+                })
+            })
+            .on_move(move |moved: Moved<usize>| {
+                ui.with_mut(|s| {
+                    s.change_macro(|v, _| {
+                        let from = *moved.rows.first()?;
+                        let to = moved.to.at + usize::from(moved.to.side == DropSide::After);
+                        let item = v.remove(from);
+                        let to = to - usize::from(to > from);
+                        v.insert(to, item);
+                        Some(to)
+                    })
+                })
             });
         }
-        if let Some(i) = selected {
+        if selected.is_some() {
             wrap(move || {
-                button("Earlier", false, i > 0, move || {
+                button("Duplicate", move || {
                     ui.with_mut(|s| {
                         s.change_macro(|v, index| {
                             let i = index?;
-                            if i > 0 {
-                                v.swap(i - 1, i);
-                                Some(i - 1)
-                            } else {
-                                Some(i)
-                            }
+                            v.insert(i + 1, v[i].clone());
+                            Some(i + 1)
                         })
                     })
-                });
-                button("Later", false, i + 1 < len, move || {
-                    ui.with_mut(|s| {
-                        s.change_macro(|v, index| {
-                            let i = index?;
-                            if i + 1 < v.len() {
-                                v.swap(i + 1, i);
-                                Some(i + 1)
-                            } else {
-                                Some(i)
-                            }
-                        })
-                    })
-                });
-                icon_text(
-                    Look::Plain,
-                    outlined::CONTENT_COPY_SVG,
-                    "Duplicate",
-                    true,
-                    move || {
-                        ui.with_mut(|s| {
-                            s.change_macro(|v, index| {
-                                let i = index?;
-                                v.insert(i + 1, v[i].clone());
-                                Some(i + 1)
-                            })
-                        })
-                    },
-                );
-                icon_text(
-                    Look::Plain,
-                    outlined::DELETE_OUTLINE_SVG,
-                    "Remove",
-                    true,
-                    move || {
-                        ui.with_mut(|s| {
-                            s.change_macro(|v, index| {
-                                let i = index?;
-                                v.remove(i);
-                                None
-                            })
-                        })
-                    },
-                );
+                })
+                .icon(DittoIcons::CONTENT_COPY);
             });
         }
         let k = keymap::name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
         let layer = keymap::layer(e.config.map.layers[e.layer].name);
         wrap(move || {
-            button(
-                format!("Assign to {k} · {layer}"),
-                true,
-                len > 0,
-                move || {
-                    ui.with_mut(|s| {
-                        s.navigate(Page::Keymap);
-                        s.assign(0x7700 + slot as u16)
-                    })
-                },
-            );
-            button("Clear steps", false, len > 0, move || {
+            button(format!("Assign to {k} · {layer}"), move || {
+                ui.with_mut(|s| {
+                    s.navigate(Page::Keymap);
+                    s.assign(0x7700 + slot as u16)
+                })
+            })
+            .kind(ButtonKind::Main)
+            .enabled(len > 0);
+            button("Clear steps", move || {
                 ui.with_mut(|s| {
                     s.change_macro(|items, _| {
                         items.clear();
                         None
                     })
                 })
-            });
+            })
+            .enabled(len > 0);
         });
-    });
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
 pub fn actions(ui: Ui, w: f64) {
-    card(w, move || {
-        card_title("Edit sequence");
+    card(move || {
         let e = ui.get();
         let s = &e.sequence;
         let key = s.key;
@@ -374,104 +343,80 @@ pub fn actions(ui: Ui, w: f64) {
                 (Mode::Before, "Insert before"),
                 (Mode::Replace, "Replace"),
             ];
-            group(
-                modes
-                    .iter()
-                    .map(|(m, text)| (text.to_string(), mode == *m, true))
-                    .collect(),
-                move |i| ui.with_mut(|s| s.sequence.mode = modes[i].0),
+            button_group(
+                modes.map(|(mode, name)| Choice::new(mode, name)).into(),
+                mode,
+                move |mode: Mode| ui.with_mut(|s| s.sequence.mode = mode),
             );
         }
         let label = keymap::name(&e.config, key);
-        labelled("Key", move || {
-            opener(
-                wide(),
+        property_row("Key", move || {
+            key_field(
                 label.clone(),
-                format!("Choose key     {label}"),
+                "Key",
                 false,
                 move || ui.with_mut(|s| s.pick(Target::Macro)),
-            )
+                move || ui.with_mut(|s| s.clear_target(Target::Macro)),
+            );
         });
         wrap(move || {
-            button("Tap", false, true, move || {
+            button("Tap", move || {
                 ui.with_mut(|s| s.insert_steps(chord(key)))
             });
-            button("Press", false, key <= 255, move || {
+            button("Press", move || {
                 ui.with_mut(|s| s.insert_steps(vec![Item::Down(key as u8)]))
-            });
-            button("Release", false, key <= 255, move || {
+            }).enabled(key <= 255);
+            button("Release", move || {
                 ui.with_mut(|s| s.insert_steps(vec![Item::Up(key as u8)]))
+            }).enabled(key <= 255);
+        });
+        note("Tap a chord to press its modifiers, send the key and release the modifiers in reverse order.");
+    }).title("Edit sequence").modifier(Modifier::new().width(Dp(w)));
+    card(move || {
+        let e = ui.get();
+        let ms = e.sequence.delay;
+        property_row("Wait", move || {
+            number_field(
+                f64::from(ms),
+                move |ms: f64| ui.with_mut(|s| s.sequence.delay = ms as u16),
+                "Milliseconds",
+            )
+            .modifier(weight(1.))
+            .unit(Measure::MILLISECONDS)
+            .limits(Limits::new(0., 9999.))
+            .decimals(0);
+            button("Add delay", move || {
+                ui.with_mut(|s| s.insert_steps(vec![Item::Wait(ms)]))
             });
         });
-        note(
-            "Tap a chord to press its modifiers, send the key and release the modifiers in reverse order.",
-            MUTED,
-        );
-    });
-    card(w, move || {
-        card_title("Delay");
-        let e = ui.get();
-        let value = work_out(&e.sequence.delay, "ms")
-            .map(f64::round)
-            .filter(|v| (0. ..=9999.).contains(v))
-            .map(|v| v as u16);
-        let wrong = value.is_none() && !e.sequence.delay.is_empty();
-        with_action(
-            "Wait",
-            move || {
-                let e = ui.get();
-                compost_ui::key(e.sequence.epoch, || {
-                    written(
-                        wide(),
-                        "Milliseconds · 0 to 9999".into(),
-                        e.sequence.delay.clone(),
-                        "ms",
-                        wrong,
-                        move |v| ui.with_mut(|s| s.sequence.delay = v),
-                    )
-                });
-            },
-            move || {
-                button("Add delay", false, value.is_some(), move || {
-                    if let Some(ms) = value {
-                        ui.with_mut(|s| s.insert_steps(vec![Item::Wait(ms)]))
-                    }
-                })
-            },
-        );
-        note("0 to 9999 ms", if wrong { WARN } else { MUTED });
-    });
-    card(w, move || {
-        card_title("Keyboard text");
+        note("0 to 9999 ms");
+    })
+    .title("Delay")
+    .modifier(Modifier::new().width(Dp(w)));
+    card(move || {
         let e = ui.get();
         let text = Item::text(&e.sequence.text);
         let wrong = text.is_none() && !e.sequence.text.is_empty();
-        with_action(
-            "US keyboard text",
-            move || {
-                let e = ui.get();
-                compost_ui::key(e.sequence.epoch, || {
-                    text_input(
-                        "US keyboard text",
-                        e.sequence.text.clone(),
-                        true,
-                        move |v| ui.with_mut(|s| s.sequence.text = v),
-                    )
-                });
-            },
-            move || {
-                let text = text.clone();
-                button("Add text", false, text.is_some(), move || {
-                    if let Some(t) = text.clone() {
-                        ui.with_mut(|s| s.insert_steps(vec![t]))
-                    }
-                })
-            },
-        );
+        let typed = e.sequence.text.clone();
+        property_row("US keyboard text", move || {
+            typed_area(&typed, "US keyboard text", 1, move |v| {
+                ui.with_mut(|s| s.sequence.text = v)
+            });
+            let text = text.clone();
+            let ready = text.is_some();
+            button("Add text", move || {
+                if let Some(t) = text.clone() {
+                    ui.with_mut(|s| s.insert_steps(vec![t]))
+                }
+            })
+            .enabled(ready);
+        });
         if wrong {
-            note("Use Type text for characters outside the US layout.", WARN);
+            warn("Use Type text for characters outside the US layout.");
         }
-    });
+    })
+    .title("Keyboard text")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ mod editor;
 mod files;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod firmware_screen;
+mod icons;
 mod keymap;
 #[cfg(all(target_family = "wasm", feature = "loader-test"))]
 mod loader_guard;
@@ -31,15 +32,7 @@ use compost_components::{
     boxed::{box_with_constraints, boxed},
     column::column,
     flow_row::flow_row,
-    md3::{
-        icon::icon,
-        material_icons::{Asset, outlined},
-        modifier::ModifierExt as _,
-        scrollable::ScrollableController,
-        surface::{SurfaceStyle, surface},
-        text::text,
-        theme::{MaterialColorScheme, MaterialTheme, material_theme},
-    },
+    md3::{modifier::ModifierExt as _, scrollable::ScrollableController},
     row::row,
     spacer::spacer,
 };
@@ -48,6 +41,14 @@ use compost_ui::{
     Color, Dp, EntryPoint, Modifier, State, compost, remember, renderer::CompostConfig,
 };
 use controls::*;
+use ditto::{
+    ButtonKind, CardKind, Choice, Crumb, Ditto, DittoIcons, DropSide, IconSize, Limits, ListItem,
+    Measure, MenuEntry, MenuItem, Moved, Pickable, Progress, Reference, Shared, Symbol, Tone,
+    badge, breadcrumbs, button, button_group, card, chip, dialog, dialog_layer, ditto_theme,
+    empty_state, field, icon, icon_button, item_list, keycaps, menu, notice_bar, number_field,
+    progress_bar, property_row, read_value, reference_field, scroll_column, search_field, section,
+    segmented_choice, select_field, state_dot, switch_row, text, text_area, view_switch,
+};
 use editor::{Editor, Page, Target};
 use isycat::{Config, DEFAULT, KEYS, LEDS};
 type Ui = State<Editor>;
@@ -133,9 +134,8 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
 mod host;
 mod shell;
 mod shortcuts;
-use shell::{header, nav};
-fn body(ui: Ui, width: f64) {
-    let page = ui.with(|s| s.page);
+use shell::workspace;
+fn body(ui: Ui, page: Page, width: f64) {
     column()
         .modifier(Modifier::new().width(Dp(width)))
         .item_spacing(Dp(CARD_GAP))
@@ -155,51 +155,6 @@ fn body(ui: Ui, width: f64) {
             gap(HAIR, CARD_GAP);
         });
 }
-fn workspace(ui: Ui, width: f64) {
-    #[cfg(all(target_family = "wasm", feature = "loader-test"))]
-    loader_guard::set(ui.with(|s| s.files.loader_running()));
-    let wide = width >= controls::frame::WIDE;
-    // The rail begins at the window frame. Only the editor column
-    // reserves vertical space for the device and transfer controls.
-    let editor_width = width - if wide { controls::frame::RAIL } else { 0. };
-    let (left, right) = if wide {
-        (0., GAP_L)
-    } else {
-        (CARD_PAD, CARD_PAD)
-    };
-    let space = editor_width - left - right;
-    row()
-        .modifier(Modifier::new().width(Dp(width)).fill_max_height())
-        .children(move || {
-            if wide {
-                nav(ui, true);
-            }
-            column()
-                .modifier(weight(1.).fill_max_height())
-                .children(move || {
-                    header(ui, editor_width, wide);
-                    row()
-                        .modifier(weight(1.).fill_max_width())
-                        .children(move || {
-                            gap(left, HAIR);
-                            let scroll = compost_ui::key(ui.with(|s| s.page as usize), || {
-                                remember(ScrollableController::new)
-                            });
-                            boxed()
-                                .modifier(weight(1.).fill_max_height().vertical_scroll(scroll))
-                                .children(move || {
-                                    column().item_spacing(Dp(GAP_S)).children(move || {
-                                        if !wide {
-                                            nav(ui, false)
-                                        }
-                                        body(ui, space)
-                                    });
-                                });
-                            gap(right, HAIR);
-                        });
-                });
-        });
-}
 
 #[compost]
 fn app() {
@@ -209,35 +164,37 @@ fn app() {
     let _fonts = remember(load_fonts);
     let ui = remember(Editor::default);
     shortcuts::install(ui);
-    material_theme()
-        .theme(|| MaterialTheme::from_color_scheme(scheme()))
-        .child(move || {
-            surface()
-                .style(fill(BG))
-                .modifier(Modifier::new().fill_max_size())
-                .content_alignment(Alignment::TopCenter)
-                .child(move || {
-                    column()
-                        .modifier(Modifier::new().fill_max_size())
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .children(move || {
-                            // Notices float over the page, so nothing moves.
-                            host::bar(ui);
-                            box_with_constraints(move |c: compost_ui::Constraint| {
-                                let width = c
-                                    .width
-                                    .max
-                                    .map(|x| Dp::from(x).0)
-                                    .unwrap_or(1100.)
-                                    .min(PAGE_MAX);
-                                workspace(ui, width);
-                                shell::notice(ui, width);
-                            })
-                            .modifier(Modifier::new().weight(1.).fill_max_width())
-                            .alignment(Alignment::TopCenter);
-                        });
-                });
-        });
+    window(ui);
+}
+/// The whole window: its bar, its pages, and what floats over them.
+fn window(ui: Ui) {
+    use compost_components::modifier::ModifierExt as _;
+    ditto_theme(move || {
+        dialog_layer(
+            move || shell::dialogs(ui),
+            move || {
+                column()
+                    .modifier(
+                        Modifier::new()
+                            .fill_max_size()
+                            .background_with_shape(Ditto::colors().surface, rounded(0.)),
+                    )
+                    .children(move || {
+                        host::bar(ui);
+                        // Notices float over the page, so nothing moves.
+                        box_with_constraints(move |c: compost_ui::Constraint| {
+                            let width = c.width.max.map(|x| Dp::from(x).0).unwrap_or(1100.);
+                            workspace(ui, width);
+                            shell::notice(ui, width);
+                        })
+                        .modifier(Modifier::new().weight(1.).fill_max_width())
+                        .alignment(Alignment::TopCenter);
+                    });
+            },
+        )
+        .modifier(Modifier::new().fill_max_size());
+    })
+    .reduce_motion(!editor::motion_enabled());
 }
 fn entry() -> EntryPoint {
     let mut config = CompostConfig::default();
@@ -314,19 +271,7 @@ mod transfer_tests {
                 }
                 e
             });
-            material_theme()
-                .theme(|| MaterialTheme::from_color_scheme(scheme()))
-                .child(move || {
-                    surface()
-                        .style(fill(BG))
-                        .modifier(Modifier::new().fill_max_size())
-                        .child(move || {
-                            boxed().children(move || {
-                                workspace(ui, 1120.);
-                                shell::notice(ui, 1120.);
-                            });
-                        });
-                });
+            window(ui);
         }
         #[compost]
         fn disconnected() {

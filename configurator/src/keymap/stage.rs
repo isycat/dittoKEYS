@@ -3,6 +3,7 @@ use crate::editor::Lights;
 use board::{FROM_BOARD, PERSONAL};
 use compost_components::modifier::Brush;
 use compost_ui::{DrawModifierContent, DrawModifierContext, DrawModifierNode};
+use ditto::{DittoModifier as _, Elevation};
 use std::sync::Arc;
 pub(super) fn origin(e: &Editor, id: u16) -> Option<u32> {
     if let Some(key) = e.info().custom_key(id) {
@@ -500,22 +501,31 @@ fn bright(rgb: u32) -> bool {
 }
 fn tabs(ui: Ui) {
     let e = ui.get();
-    for (i, item) in e.config.map.layers.iter().enumerate() {
-        let count = KEYS
-            .iter()
-            .filter(|k| e.config.map.keys[i][k.index].code != 1)
-            .count();
-        let detail = (i > 0).then(|| {
-            if count == 0 {
-                "empty".into()
-            } else {
-                count.to_string()
-            }
-        });
-        tab(layer(item.name), detail, e.layer == i, move || {
-            ui.with_mut(|s| s.layer = i)
-        });
-    }
+    let layers = e
+        .config
+        .map
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let count = KEYS
+                .iter()
+                .filter(|k| e.config.map.keys[i][k.index].code != 1)
+                .count();
+            let name = layer(item.name);
+            Choice::new(
+                i,
+                match (i, count) {
+                    (0, _) => name.to_owned(),
+                    (_, 0) => format!("{name}  empty"),
+                    _ => format!("{name}  {count}"),
+                },
+            )
+        })
+        .collect();
+    view_switch(layers, e.layer, move |i: usize| {
+        ui.with_mut(|s| s.layer = i)
+    });
 }
 fn layer_settings(ui: Ui) {
     let e = ui.get();
@@ -529,71 +539,39 @@ fn layer_settings(ui: Ui) {
             .map(|k| key_position(&e, k.index))
             .collect::<Vec<_>>()
             .join(", ");
-        line(layer(map.layers[l].name), STRONG, INK);
+        text(layer(map.layers[l].name)).style(Ditto::types().label);
         if !holder.is_empty() {
-            line(format!("·  while {holder} is held"), BODY, MUTED)
+            text(format!("·  while {holder} is held")).color(quiet());
         }
-        line("Keys it doesn’t set fall through to", BODY, MUTED);
-        let value = layer(map.layers[map.layers[l].parent].name);
-        let options = map
+        text("Keys it doesn’t set fall through to").color(quiet());
+        let parents = map
             .layers
             .iter()
             .enumerate()
-            .map(|(i, info)| {
-                (
-                    layer(info.name).to_string(),
-                    map.layers[l].parent == i,
-                    map.clone().set_parent(l, i),
-                )
-            })
+            .filter(|(i, _)| map.clone().set_parent(l, *i))
+            .map(|(i, info)| Pickable::new(i, layer(info.name)))
             .collect();
-        select(
-            PARENT,
-            format!("Fall through to · {value}"),
-            value.into(),
-            options,
-            false,
-            move |i| {
+        select_field(
+            parents,
+            map.layers[l].parent,
+            move |i: usize| {
                 ui.with_mut(|s| {
                     s.edit(|c| {
                         c.map.set_parent(l, i);
                     })
                 })
             },
-        );
-        line("and also hold", BODY, MUTED);
+            "Fall through to",
+        )
+        .modifier(Modifier::new().width(Dp(PARENT)));
+        text("and also hold").color(quiet());
         let mask = map.layers[l].fallback_mods;
         let value = if mask == 0 {
             "nothing".into()
         } else {
             mod_names(mask)
         };
-        let options = std::iter::once(("Nothing".to_string(), mask == 0, true))
-            .chain(
-                MODS.into_iter()
-                    .enumerate()
-                    .map(|(i, name)| (name.to_string(), mask & (1 << i) != 0, true)),
-            )
-            .collect();
-        select(
-            HELD,
-            format!("Also hold · {value}"),
-            value,
-            options,
-            true,
-            move |i| {
-                ui.with_mut(|s| {
-                    s.edit(|c| {
-                        let mask = &mut c.map.layers[l].fallback_mods;
-                        if i == 0 {
-                            *mask = 0
-                        } else {
-                            *mask ^= 1 << (i - 1)
-                        }
-                    })
-                })
-            },
-        );
+        held_modifiers(ui, value, mask);
         let mut at = l;
         let mut chain = Vec::new();
         for _ in &map.layers {
@@ -603,7 +581,42 @@ fn layer_settings(ui: Ui) {
             }
             at = map.layers[at].parent;
         }
-        line(format!("Chain   {}", chain.join(" → ")), BODY, MUTED)
+        text(format!("Chain   {}", chain.join(" → "))).color(quiet());
+    });
+}
+/// Several modifiers can be held at once, so each is ticked in a menu.
+fn held_modifiers(ui: Ui, value: String, mask: u8) {
+    let open = remember(|| false);
+    let set = move |change: fn(u8, u8) -> u8, bit: u8| {
+        ui.with_mut(|s| {
+            let l = s.layer;
+            s.edit(|c| {
+                let mask = &mut c.map.layers[l].fallback_mods;
+                *mask = change(*mask, bit)
+            })
+        })
+    };
+    boxed().children(move || {
+        chip(value.clone(), mask != 0, move |_| open.set(!open.get())).opens_menu(true);
+        if open.get() {
+            menu(
+                move || open.set(false),
+                move || {
+                    std::iter::once(
+                        MenuItem::new("Nothing", move || set(|_, _| 0, 0))
+                            .checked(mask == 0)
+                            .into(),
+                    )
+                    .chain(MODS.into_iter().enumerate().map(|(i, name)| {
+                        let bit = 1 << i;
+                        MenuItem::new(name, move || set(|mask, bit| mask ^ bit, bit))
+                            .checked(mask & bit != 0)
+                            .into()
+                    }))
+                    .collect::<Vec<MenuEntry>>()
+                },
+            );
+        }
     });
 }
 fn legend(ui: Ui) {
@@ -621,15 +634,13 @@ fn legend(ui: Ui) {
                     ] {
                         line_of(GAP_S, move || {
                             swatch(shade, CARD_GAP, board::RING[0]);
-                            line(label, NOTE, MUTED)
+                            text(label).style(Ditto::types().small).color(quiet());
                         });
                     }
                     if ui.with(|s| s.layer > 0) {
-                        line(
-                            "Faded legends fall through to the parent layer",
-                            NOTE,
-                            MUTED,
-                        )
+                        text("Faded legends fall through to the parent layer")
+                            .style(Ditto::types().small)
+                            .color(quiet());
                     }
                 });
         }
@@ -647,16 +658,13 @@ fn legend(ui: Ui) {
                 );
             }
             caption += "Faded keys fall through to the parent layer.";
-            note(caption, MUTED)
+            note(caption)
         }
-        Page::Lighting => note(
-            if e.config.light.indicators_over_off {
-                "Preview at your brightness. Indicators show over the zone, even when it’s off."
-            } else {
-                "Preview at your brightness. Turning the zone off hides the indicators."
-            },
-            MUTED,
-        ),
+        Page::Lighting => note(if e.config.light.indicators_over_off {
+            "Preview at your brightness. Indicators show over the zone, even when it’s off."
+        } else {
+            "Preview at your brightness. Turning the zone off hides the indicators."
+        }),
         _ => {}
     }
 }
@@ -794,16 +802,23 @@ pub fn stage(ui: Ui, width: f64) {
 fn toolbar(ui: Ui, width: f64) {
     match ui.with(|s| s.page) {
         Page::Keymap => tabs(ui),
-        Page::Game => badge(
-            if ui.with(|s| s.game_active()) {
+        Page::Game => {
+            badge(if ui.with(|s| s.game_active()) {
                 "Game mode on"
             } else {
                 "Game mode off"
-            },
-            ACCENT_BG,
-            ACCENT_TEXT,
-        ),
-        Page::Typing => line("AltGr", CARD_TITLE, ACCENT),
+            })
+            .tone(if ui.with(|s| s.game_active()) {
+                Tone::Chosen
+            } else {
+                Tone::Quiet
+            });
+        }
+        Page::Typing => {
+            text("AltGr")
+                .style(Ditto::types().title)
+                .color(Ditto::colors().primary);
+        }
         page => panels::toolbar(ui, page, width),
     }
 }
@@ -818,7 +833,8 @@ fn drawing(
     let gesture = remember(|| None::<(Arc<()>, bool)>);
     let e = ui.get();
     spacer().modifier(
-        shadow(size(case, height), GAP_L, board::CASE_RADIUS)
+        size(case, height)
+            .outer_shadow(Elevation::Panel, rounded(board::CASE_RADIUS))
             .background_with_shape(color(board::GROUND), rounded(board::CASE_RADIUS)),
     );
     if e.page == Page::Lighting && e.lights != Lights::Indicators {

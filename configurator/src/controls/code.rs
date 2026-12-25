@@ -5,6 +5,7 @@ use super::*;
 use compost_components::{
     md3::text::TextAlign,
     md3::text_field::{TextFieldLineLimit, text_field},
+    md3::theme::{MaterialColorScheme, MaterialTheme, material_theme},
 };
 
 use super::syntax::*;
@@ -211,9 +212,8 @@ pub fn code_editor(
                                         .size(Dp(NUMBERS), Dp(TEXT.1)),
                                 )
                                 .style(TEXT.family(MONO))
-                                .text_align(TextAlign::End)
-                                .color(color(MUTED))
-                                .single_line(true);
+                                .align(TextAlign::End)
+                                .color(color(MUTED));
                         }
                         for token in colour(&source) {
                             let kind = Type(TEXT.0, TEXT.1, if token.bold { 700 } else { 400 });
@@ -221,38 +221,46 @@ pub fn code_editor(
                             text(token.text)
                                 .modifier(Modifier::new().offset(Dp(x), Dp(row_at(token.line))))
                                 .style(kind.family(MONO))
-                                .color(color(token.ink))
-                                .single_line(true);
+                                .color(color(token.ink));
                         }
                         let changed = changed.clone();
-                        text_field()
-                            .modifier(
-                                Modifier::new()
-                                    .offset(Dp(gutter), Dp(0.))
-                                    .size(Dp(text_width), Dp(text_height)),
-                            )
-                            .line_limit(TextFieldLineLimit::MultiLine)
-                            .min_width(Dp(0.))
-                            .min_height(Dp(text_height))
-                            .style(TEXT.family(MONO))
-                            .padding(Dp(PAD))
-                            .horizontal_padding(Dp(0.))
-                            .initial_text(source.clone())
-                            .accessibility_label(name)
-                            .enabled(enabled)
-                            .show_scrollbar(false)
-                            .show_indicator(false)
-                            .background_color(Color::TRANSPARENT)
-                            .focus_background_color(Color::TRANSPARENT)
-                            .focus_border_width(Dp(0.))
-                            .text_color(Color::TRANSPARENT)
-                            .cursor_color(color(PARAMETER))
-                            .selection_color(faint(FUNCTION, 0.28))
-                            .on_change(move |value: String| {
-                                // A tab has no fixed width on the coloured grid.
-                                let value = value.replace('\t', "    ");
-                                changed(value.clone());
-                                value
+                        let source = source.clone();
+                        // The Compost text field reads a Material theme. The ditto
+                        // editor takes this one's place once it is ported.
+                        material_theme()
+                            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
+                            .child(move || {
+                                let changed = changed.clone();
+                                let source = source.clone();
+                                text_field()
+                                    .modifier(
+                                        Modifier::new()
+                                            .offset(Dp(gutter), Dp(0.))
+                                            .size(Dp(text_width), Dp(text_height)),
+                                    )
+                                    .line_limit(TextFieldLineLimit::MultiLine)
+                                    .min_width(Dp(0.))
+                                    .min_height(Dp(text_height))
+                                    .style(TEXT.family(MONO))
+                                    .padding(Dp(PAD))
+                                    .horizontal_padding(Dp(0.))
+                                    .initial_text(source)
+                                    .accessibility_label(name)
+                                    .enabled(enabled)
+                                    .show_scrollbar(false)
+                                    .show_indicator(false)
+                                    .background_color(Color::TRANSPARENT)
+                                    .focus_background_color(Color::TRANSPARENT)
+                                    .focus_border_width(Dp(0.))
+                                    .text_color(Color::TRANSPARENT)
+                                    .cursor_color(color(PARAMETER))
+                                    .selection_color(faint(FUNCTION, 0.28))
+                                    .on_change(move |value: String| {
+                                        // A tab has no fixed width on the coloured grid.
+                                        let value = value.replace('\t', "    ");
+                                        changed(value.clone());
+                                        value
+                                    });
                             });
                     });
             });

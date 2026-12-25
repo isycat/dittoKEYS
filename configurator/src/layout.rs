@@ -132,15 +132,6 @@ impl Workspace {
     }
     fn stage(&mut self) {
         let index = self.index.unwrap_or(self.plan.keys.len());
-        // A sum becomes its answer. Anything else is the plan's to refuse.
-        for i in [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12] {
-            let text = &mut self.fields[i];
-            if text.parse::<f64>().is_err()
-                && let Some(answer) = work_out(text, unit_of(i))
-            {
-                *text = answer.to_string();
-            }
-        }
         self.commit(self.plan.edit(self.index, &self.fields), index)
     }
 }
@@ -220,18 +211,18 @@ pub fn header(ui: Ui, width: f64) {
     let dirty = w.dirty();
     let (back, forward) = (!w.undo.is_empty(), !w.redo.is_empty());
     page_header(
-        "Hardware layout",
-        move || ui.with_mut(|s| s.navigate(Page::Device)),
+        vec![
+            Crumb::new("Device", move || ui.with_mut(|s| s.navigate(Page::Device))),
+            Crumb::new("Hardware layout", || {}),
+        ],
         move || {
-            badge("Offline", PIECE, MUTED);
-            stretch();
+            badge("Offline");
             for (undo, enabled, icon, label) in [
-                (true, back, outlined::UNDO_SVG, "Undo layout"),
-                (false, forward, outlined::REDO_SVG, "Redo layout"),
+                (true, back, DittoIcons::UNDO, "Undo layout"),
+                (false, forward, DittoIcons::REDO, "Redo layout"),
             ] {
-                icon_button(icon, label, enabled && !dirty, move || {
-                    edit(ui, |s| s.history(undo))
-                });
+                icon_button(icon, label, move || edit(ui, |s| s.history(undo)))
+                    .enabled(enabled && !dirty);
             }
             if width >= NARROW_HEADER {
                 actions(ui, dirty);
@@ -243,23 +234,16 @@ pub fn header(ui: Ui, width: f64) {
     }
 }
 fn actions(ui: Ui, dirty: bool) {
-    icon_text(
-        Look::Plain,
-        outlined::CODE_SVG,
-        "Edit source files",
-        !dirty,
-        move || source::open(ui),
-    );
-    icon_text(
-        Look::Main,
-        outlined::SAVE_SVG,
-        "Export layout YAML",
-        !dirty,
-        move || export(ui),
-    );
+    button("Edit source files", move || source::open(ui))
+        .icon(DittoIcons::CODE)
+        .enabled(!dirty);
+    button("Export layout YAML", move || export(ui))
+        .kind(ButtonKind::Main)
+        .icon(icons::SAVE)
+        .enabled(!dirty);
 }
 fn preview(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         let w = current(ui);
         let plan = w.plan.clone();
         let matrix = w.matrix;
@@ -277,21 +261,20 @@ fn preview(ui: Ui, width: f64) {
             plan.edge
         );
         let views = move || {
-            track(
-                [(false, "Physical"), (true, "Matrix")]
-                    .map(|(view, label)| (label.to_string(), view == matrix, true))
-                    .into(),
-                move |i| edit(ui, |w| w.matrix = i == 1),
-            )
+            segmented_choice(
+                vec![Choice::new(false, "Physical"), Choice::new(true, "Matrix")],
+                matrix,
+                move |matrix: bool| edit(ui, |w| w.matrix = matrix),
+            );
         };
         if width >= NARROW_HEADER {
             titled(name, move || {
-                line(description.clone(), CAPTION, MUTED);
+                text(description.clone()).style(Ditto::types().caption).color(quiet());
                 views();
             });
         } else {
             titled(name, views);
-            note(description, MUTED);
+            note(description);
         }
         if matrix {
             grid(ui, &w, inside(width));
@@ -300,41 +283,23 @@ fn preview(ui: Ui, width: f64) {
         }
         let removable = !dirty && !swapping && plan.keys.len() > 1;
         let tools = move || {
-            icon_text(
-                Look::Plain,
-                outlined::ADD_SVG,
-                "Add key",
-                !dirty && !swapping,
-                move || edit(ui, Workspace::add),
-            );
-            icon_text(
-                Look::Plain,
-                if swapping {
-                    outlined::CLOSE_SVG
-                } else {
-                    outlined::SWAP_HORIZ_SVG
-                },
-                if swapping {
+            button("Add key", move || edit(ui, Workspace::add)).icon(DittoIcons::ADD).enabled(!dirty && !swapping);
+            button(if swapping {
                     "Cancel swap"
                 } else {
                     "Swap matrix positions"
-                },
-                !dirty,
-                move || edit(ui, |w| w.swap = !w.swap),
-            );
-            icon_text(
-                Look::Plain,
-                outlined::DELETE_SVG,
-                "Remove key",
-                removable,
-                move || {
+                }, move || edit(ui, |w| w.swap = !w.swap)).icon(if swapping {
+                    DittoIcons::CLOSE
+                } else {
+                    DittoIcons::SWAP_HORIZ
+                }).enabled(!dirty);
+            button("Remove key", move || {
                     edit(ui, |w| {
                         if let Some(i) = w.index {
                             w.commit(w.plan.remove(i), i)
                         }
                     })
-                },
-            );
+                }).icon(DittoIcons::DELETE).enabled(removable);
         };
         let hint = "Select a second key to exchange row and column addresses. Physical positions stay fixed.";
         if swapping && width >= TWO_COLUMNS {
@@ -345,22 +310,19 @@ fn preview(ui: Ui, width: f64) {
                 .children(move || {
                     tools();
                     stretch();
-                    line(hint, NOTE, TEAL);
+                    text(hint).style(Ditto::types().small).color(Ditto::colors().tertiary);
                 });
         } else {
             wrap(tools);
         }
         if swapping {
             if width < TWO_COLUMNS {
-                note(hint, TEAL);
+                note(hint);
             }
         } else {
-            note(
-                "Select a key to edit it. One key unit is 19.05 mm. Matrix positions start at zero.",
-                MUTED,
-            );
+            note("Select a key to edit it. One key unit is 19.05 mm. Matrix positions start at zero.");
         }
-    })
+    }).modifier(Modifier::new().width(Dp(width)));
 }
 /// The keys where they stand on the board.
 fn drawing(ui: Ui, w: &Arc<Workspace>, room: f64) {
@@ -422,7 +384,11 @@ fn grid(ui: Ui, w: &Arc<Workspace>, room: f64) {
                 boxed()
                     .modifier(m)
                     .alignment(Alignment::Center)
-                    .children(move || line(heading("Col", col), CAPTION, MUTED));
+                    .children(move || {
+                        text(heading("Col", col))
+                            .style(Ditto::types().caption)
+                            .color(quiet())
+                    });
             }
             for row in 0..w.plan.rows {
                 let m = Modifier::new()
@@ -431,7 +397,11 @@ fn grid(ui: Ui, w: &Arc<Workspace>, room: f64) {
                 boxed()
                     .modifier(m)
                     .alignment(Alignment::CenterStart)
-                    .children(move || line(heading("Row", row), CAPTION, MUTED));
+                    .children(move || {
+                        text(heading("Row", row))
+                            .style(Ditto::types().caption)
+                            .color(quiet())
+                    });
             }
             for (i, k) in w.plan.keys.iter().enumerate() {
                 let (x, y) = place(k.row, k.col);
@@ -467,54 +437,67 @@ fn key(ui: Ui, w: &Workspace, i: usize, m: Modifier, radius: f64, lettered: bool
         .alignment(Alignment::Center)
         .children(move || {
             if lettered {
-                line(name.clone(), LABEL_TEXT, ink);
+                text(name.clone())
+                    .style(Ditto::types().label)
+                    .color(color(ink));
             }
         });
 }
-/// Whether a field counts key units.
-fn unit_of(index: usize) -> &'static str {
-    if (3..=5).contains(&index) { "u" } else { "" }
+/// What each number of a key counts.
+fn unit_of(index: usize) -> Option<Measure> {
+    (3..=5)
+        .contains(&index)
+        .then(|| Measure::new("u", ditto::Kind::Other, 1.))
 }
 fn inputs(ui: Ui, indices: &'static [usize]) {
-    let workspace = current(ui);
-    row()
-        .modifier(wide())
-        .item_spacing(Dp(GAP))
-        .children(move || {
-            for &i in indices {
-                let w = workspace.clone();
-                // The unit stands in the field itself.
-                let label = w.plan.label(i).trim_end_matches(" (u)");
-                above(weight(1.), label, move || {
-                    let text = w.fields[i].clone();
-                    // Only numbers do maths. A name or an unlit key's empty
-                    // wiring stays as typed.
-                    let number = i != 0 && i != 8;
-                    let wrong =
-                        number && !text.trim().is_empty() && work_out(&text, unit_of(i)).is_none();
-                    written(wide(), label.into(), text, unit_of(i), wrong, move |text| {
-                        edit(ui, |s| {
-                            s.fields[i] = text;
-                            s.message = None;
-                        })
-                    })
-                });
+    let w = current(ui);
+    for &i in indices {
+        // The unit stands in the field itself.
+        let label = w.plan.label(i).trim_end_matches(" (u)");
+        let text = w.fields[i].clone();
+        let set = move |text: String| {
+            edit(ui, |s| {
+                s.fields[i] = text;
+                s.message = None;
+            })
+        };
+        property_row(label, move || {
+            if matches!(i, 0 | 8) {
+                let Typed { types, keeps } = draft(&text, set);
+                field(text.clone(), move |v: String| keeps(v), label)
+                    .modifier(weight(1.))
+                    .on_draft(move |v: Option<String>| types(v));
+                return;
             }
+            // Only the key's place and size may be parts of a whole.
+            number_field(
+                text.trim().parse().map_or(Shared::Mixed, Shared::Same),
+                move |v: f64| set(v.to_string()),
+                label,
+            )
+            .modifier(weight(1.))
+            .placeholder("None")
+            .unit_optional(unit_of(i))
+            .decimals(if (3..=5).contains(&i) { 4 } else { 0 })
+            .step(if (3..=5).contains(&i) { 0.25 } else { 1. })
+            .on_live(move |v: f64| set(v.to_string()))
+            .on_blank(move || set(String::new()));
         });
+    }
 }
 fn inspector(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         let w = current(ui);
-        card_title(w.index.map_or_else(
-            || "New key".into(),
-            |i| format!("Edit {}", w.plan.keys[i].id),
-        ));
+        titled(
+            w.index.map_or_else(
+                || "New key".into(),
+                |i| format!("Edit {}", w.plan.keys[i].id),
+            ),
+            || {},
+        );
         if let (Some(b), Some(i)) = (&w.plan.board, w.index) {
             let k = &w.plan.keys[i];
-            note(
-                format!("Strobe {} · Read {}", b.rows[k.row], b.cols[k.col]),
-                TEAL,
-            );
+            note(format!("Strobe {} · Read {}", b.rows[k.row], b.cols[k.col]));
         }
         if let Some(message) = &w.message {
             outcome(message.clone());
@@ -527,61 +510,48 @@ fn inspector(ui: Ui, width: f64) {
             inputs(ui, &[1, 2, 5]);
             let dirty = w.dirty();
             wrap(move || {
-                button("Stage key", true, dirty, move || edit(ui, Workspace::stage));
-                button("Discard", false, dirty, move || {
+                button("Stage key", move || edit(ui, Workspace::stage))
+                    .kind(ButtonKind::Main)
+                    .enabled(dirty);
+                button("Discard", move || {
                     edit(ui, |s| s.select(s.index.unwrap_or(0)))
-                });
+                })
+                .enabled(dirty);
             });
-            subtitle("Key lighting");
-            inputs(ui, &[6, 7]);
-            if w.plan.matrix_leds {
-                note("The LED follows the key’s matrix position.", MUTED);
-            } else {
-                inputs(ui, &[8, 9]);
-                inputs(ui, &[10, 11, 12]);
-            }
+            let matrix_leds = w.plan.matrix_leds;
+            section("Key lighting", move || {
+                inputs(ui, &[6, 7]);
+                if matrix_leds {
+                    note("The LED follows the key’s matrix position.");
+                } else {
+                    inputs(ui, &[8, 9]);
+                    inputs(ui, &[10, 11, 12]);
+                }
+            });
         });
-    });
+    })
+    .modifier(Modifier::new().width(Dp(width)));
 }
 fn sources(ui: Ui, width: f64) {
-    card(width, move || {
+    card(move || {
         let w = current(ui);
-        card_title("Layout files");
-        note(
-            "Work on hardware_layout.yaml separately from keyboard settings. Nothing here changes the connected keyboard or bundled firmware.",
-            TEAL,
-        );
+        note("Work on hardware_layout.yaml separately from keyboard settings. Nothing here changes the connected keyboard or bundled firmware.");
         file_controls(ui, Kind::Layout);
-        note(
-            "Open the layout first. Then load board.yaml to check matrix pins, bounds and declared LED drivers.",
-            MUTED,
-        );
+        note("Open the layout first. Then load board.yaml to check matrix pins, bounds and declared LED drivers.");
         file_controls(ui, Kind::Board);
         if w.plan.board.is_none() {
-            note(
-                "Matrix size inferred from the keys. Pin bounds are unchecked.",
-                WARN,
-            );
+            warn("Matrix size inferred from the keys. Pin bounds are unchecked.");
         } else {
-            note(
-                "Matrix assignments checked against the board definition.",
-                TEAL,
-            );
-            button("Detach board checks", false, !w.dirty(), move || {
+            note("Matrix assignments checked against the board definition.");
+            button("Detach board checks", move || {
                 edit(ui, |s| s.commit(s.plan.check(None), s.index.unwrap_or(0)))
-            });
+            }).enabled(!w.dirty());
         }
-        note(
-            "Export writes a new layout file. YAML comments and formatting are lost. Underglow and other fields are retained. Update matching keymaps before rebuilding your board crate.",
-            MUTED,
-        );
+        note("Export writes a new layout file. YAML comments and formatting are lost. Underglow and other fields are retained. Update matching keymaps before rebuilding your board crate.");
         if w.dirty() {
-            note(
-                "Stage or discard the current key to open or export files.",
-                WARN,
-            );
+            warn("Stage or discard the current key to open or export files.");
         }
-    });
+    }).title("Layout files").modifier(Modifier::new().width(Dp(width)));
 }
 pub fn show(ui: Ui, width: f64) {
     if current(ui).project.open {
@@ -593,8 +563,8 @@ pub fn show(ui: Ui, width: f64) {
         width,
         TWO_COLUMNS,
         vec![
-            (1., Arc::new(move |w| inspector(ui, w))),
-            (1., Arc::new(move |w| sources(ui, w))),
+            (1., std::rc::Rc::new(move |w| inspector(ui, w))),
+            (1., std::rc::Rc::new(move |w| sources(ui, w))),
         ],
     );
 }

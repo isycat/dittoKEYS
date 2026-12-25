@@ -21,17 +21,15 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 [[package]]
 name = "accesskit"
 version = "0.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "uuid",
 ]
 
 [[package]]
 name = "accesskit_atspi_common"
-version = "0.21.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49d8189d4f4ea662799d2ecfc5274643d6c00ae0537f3b117e59cb71674ebb0a"
+version = "0.21.1"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -43,9 +41,8 @@ dependencies = [
 
 [[package]]
 name = "accesskit_consumer"
-version = "0.39.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3c24cf7f7bebc256ccf27aa3a1e41a3bac8c3ceb8f6a6a61ec987f9f0fca43d"
+version = "0.39.2"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "hashbrown 0.17.2",
@@ -53,9 +50,8 @@ dependencies = [
 
 [[package]]
 name = "accesskit_macos"
-version = "0.27.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b39619ee890fc2143aea1eb3463c27a7bbf345c8d26d3e95ccb7493f1fa70e8"
+version = "0.27.2"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -67,9 +63,8 @@ dependencies = [
 
 [[package]]
 name = "accesskit_unix"
-version = "0.24.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3306042385f495780540ed0689c8caf3b976b13a6caccda93be9b745417060e"
+version = "0.24.1"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -85,9 +80,8 @@ dependencies = [
 
 [[package]]
 name = "accesskit_windows"
-version = "0.35.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c"
+version = "0.35.2"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -759,8 +753,7 @@ dependencies = [
 [[package]]
 name = "compost-accesskit-android"
 version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "586ebe6e0b00caaa34d98733c1dc28c659db1c47fceb75db33eb289da6b12ee7"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -771,8 +764,7 @@ dependencies = [
 [[package]]
 name = "compost-accesskit-ios"
 version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e42d249fb6c1af15b0c8489fb8aba837449bd04cd049d4431f533de3ded760c"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -785,8 +777,7 @@ dependencies = [
 [[package]]
 name = "compost-accesskit-winit"
 version = "0.34.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0682be967876df6ffefecf7bdbbff2d6a50c873352f8deca5a500e614de57786"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -801,8 +792,7 @@ dependencies = [
 [[package]]
 name = "compost-android-activity"
 version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeae3bcce3cf7ce892fbffbcbbca48e65a5a452bd4d6ecc24dbb22cabb199808"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "android-properties",
  "bitflags 2.13.2",
@@ -819,10 +809,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "compost-ditto-components"
+version = "0.1.0"
+source = "git+https://github.com/isycat/compost-ditto-components?rev=ab8763a340cea0fba64c4481ea0d82e183781021#ab8763a340cea0fba64c4481ea0d82e183781021"
+dependencies = [
+ "compost-ui",
+ "compost-ui-components",
+ "compost-ui-foundation",
+ "compost-ui-platform",
+ "web-sys",
+]
+
+[[package]]
 name = "compost-macros"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72922dbecf2e9e0328330335057e44b0e40ff3ec16ac992a5d4e6769a07d462b"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -832,9 +833,8 @@ dependencies = [
 
 [[package]]
 name = "compost-ui"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0847c3aa7356468506b89f1b2afd17dacbd5c26f4c05e038e49697ccef1ce87"
+version = "0.2.0"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "accesskit",
  "bumpalo",
@@ -890,8 +890,7 @@ dependencies = [
 [[package]]
 name = "compost-ui-build"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "727fe8dc4c3f375c914a7f9f773a87f07371a55cc2db8e11df2613e742ac14e7"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -911,9 +910,8 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-components"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc2f29dbaeff5bfc25b3eeef938aa0fb43d4be1b81af5109e46b628fc8224a22"
+version = "0.2.0"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "bytemuck",
  "compost-ui",
@@ -951,9 +949,8 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-cosmic-text"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4883e3dbd1394a1faa47cac75180c4912f73a4f1571e026948f2d23a661dd15"
+version = "0.1.1"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "bitflags 2.13.2",
  "compost-ui-windows-glyf",
@@ -978,18 +975,16 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-foundation"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c43e7e87d479ab81efa85f0a94e224e62881dd16f01fdf2b6dc37785f59b6aed"
+version = "0.2.0"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "compost-ui",
 ]
 
 [[package]]
 name = "compost-ui-glyphon"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99a6a8ad6be71ecf134503d39525e7b85bebd30fff696ee0ce4d0275f951606a"
+version = "0.1.1"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "compost-ui-cosmic-text",
  "etagere",
@@ -1000,9 +995,8 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-i18n"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1681487eb8355cda5212fa1d713be328afdbfa09ed5d157de653d21c19b6a0bc"
+version = "0.2.0"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "compost-ui",
  "fluent-bundle",
@@ -1011,9 +1005,8 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-platform"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef3ea125d0b191f72ebd0ef356c8c1c817922b182de3d2a4bac3557449db40a1"
+version = "0.2.0"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "arboard",
  "compost-ui",
@@ -1029,8 +1022,7 @@ dependencies = [
 [[package]]
 name = "compost-ui-windows-glyf"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b663304368254b21bc1a3e41b5afbdc03eeb3b75f7560ac501c539790ff2752"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "bytemuck",
  "read-fonts 0.41.0",
@@ -1038,9 +1030,8 @@ dependencies = [
 
 [[package]]
 name = "compost-winit"
-version = "0.31.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a52dd4e83f0cb704cdb5c607fbc8c501ac6f8666913ab8a9428af6290398027"
+version = "0.31.1"
+source = "git+https://github.com/isycat/compost?rev=14fe35be63d08e6bc6e360c2767e55baa8add87e#14fe35be63d08e6bc6e360c2767e55baa8add87e"
 dependencies = [
  "ahash",
  "atomic-waker",
@@ -1103,6 +1094,7 @@ version = "0.1.0"
 dependencies = [
  "build-guest",
  "build-vm",
+ "compost-ditto-components",
  "compost-ui",
  "compost-ui-components",
  "compost-ui-foundation",

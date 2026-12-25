@@ -57,41 +57,43 @@ fn preview(e: &Editor, mods: u8, key: u16) -> Option<(u8, u16, bool)> {
     Some((report.mods, report.boot()[2] as u16, engine.bypass))
 }
 
-fn chord(value: &str, output: bool, sent: Option<&str>) {
+fn chord(value: &str, sent: Option<&str>) {
     for (i, key) in value.split('+').enumerate() {
         if i != 0 {
-            line("+", NOTE, MUTED);
+            text("+").style(Ditto::types().small).color(quiet());
         }
         let released = matches!(key, "Ctrl" | "Alt" | "Shift" | "Gui")
             && sent.is_some_and(|s| !s.split('+').any(|p| p == key));
-        keycap(key, output, released);
+        keycaps(vec![key.to_owned()]).refused(released);
     }
 }
-fn result(e: &Editor, caption: &'static str, mods: u8, key: u16, output: bool) {
+fn result(e: &Editor, caption: &'static str, mods: u8, key: u16) {
     let label = name(&e.config, key | ((mods as u16) << 8));
-    readout(caption, output, move || chord(&label, output, None));
+    property_row(caption, move || {
+        let label = label.clone();
+        wrap(move || chord(&label, None));
+    });
 }
 pub(super) fn toolbar(ui: Ui) {
-    for (i, label) in ["Navigation remaps", "Pause tap dance", "Tap/Hold keys"]
-        .into_iter()
-        .enumerate()
-    {
-        let chosen = ui.with(|s| usize::from(s.behaviour) == i);
-        tab(label, None, chosen, move || {
-            ui.with_mut(|s| s.behaviour = i as u8)
-        });
-    }
+    view_switch(
+        vec![
+            Choice::new(0, "Navigation remaps"),
+            Choice::new(1, "Pause tap dance"),
+            Choice::new(2, "Tap/Hold keys"),
+        ],
+        ui.with(|s| s.behaviour),
+        move |i: u8| ui.with_mut(|s| s.behaviour = i),
+    );
 }
 
 pub(super) fn remaps(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
         let s = e.config.settings;
-        card_title("Navigation remaps");
         let defaults = &e.info().behaviour;
         for (id, label) in e.info().remaps.iter().enumerate() {
             let bit = 1 << id;
-            toggle(label, s.groups & bit != 0, move |v| {
+            switch_row(label, s.groups & bit != 0, move |v| {
                 ui.with_mut(|s| {
                     s.edit(|c| {
                         if v {
@@ -116,45 +118,49 @@ pub(super) fn remaps(ui: Ui, w: f64) {
                     for rule in &rules {
                         let pair = rule.split_once(" → ").filter(|_| on);
                         let Some((from, to)) = pair else {
-                            note(rule, if on { INK } else { MUTED });
+                            note(rule);
                             continue;
                         };
                         let (to, except) = to.split_once("   ·   ").unwrap_or((to, ""));
                         let (from, to, except) =
                             (from.to_owned(), to.to_owned(), except.to_owned());
                         line_of(GAP_S, move || {
-                            chord(&from, false, Some(&to));
-                            line("→", BODY, MUTED);
-                            chord(&to, true, None);
+                            chord(&from, Some(&to));
+                            text("→").color(quiet());
+                            chord(&to, None);
                             if !except.is_empty() {
-                                line(&except, CAPTION, MUTED);
+                                text(except.clone())
+                                    .style(Ditto::types().caption)
+                                    .color(quiet());
                             }
                         });
                     }
                 });
         }
         let groups = defaults.groups;
-        note(
-            "Crossed-out modifiers are released before the new key is sent.",
-            MUTED,
-        );
-        button("Reset remaps", false, s.groups != groups, move || {
+        note("Crossed-out modifiers are released before the new key is sent.");
+        button("Reset remaps", move || {
             ui.with_mut(|s| s.edit(|c| c.settings.groups = groups))
-        });
-    });
+        })
+        .enabled(s.groups != groups);
+    })
+    .title("Navigation remaps")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 pub(super) fn try_remaps(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
         let mods = remember(|| 1u8);
         let key = remember(|| 75u16);
         titled("Try it", || {
-            line("Select modifiers, then a key.", CAPTION, MUTED)
+            text("Select modifiers, then a key.")
+                .style(Ditto::types().caption)
+                .color(quiet());
         });
         wrap(move || {
             for (i, label) in ["Ctrl", "Shift", "Alt", "Win"].into_iter().enumerate() {
                 let mask = 1 << i;
-                chip(label, mods.get() & mask != 0, move || {
+                chip(label, mods.get() & mask != 0, move |_| {
                     mods.set(mods.get() ^ mask)
                 });
             }
@@ -164,45 +170,36 @@ pub(super) fn try_remaps(ui: Ui, w: f64) {
                 chip(
                     ui.with(|s| name(&s.config, code)),
                     key.get() == code,
-                    move || key.set(code),
+                    move |_| key.set(code),
                 );
             }
         });
-        result(&e, "You press", mods.get(), key.get(), false);
+        result(&e, "You press", mods.get(), key.get());
         if let Some((out, code, bypass)) = preview(&e, mods.get(), key.get()) {
-            result(&e, "PC receives", out, code, true);
+            result(&e, "PC receives", out, code);
             if bypass {
-                note("Game mode is bypassing remaps.", WARN);
+                warn("Game mode is bypassing remaps.");
             } else if mods.get() & 4 != 0 && out & 4 == 0 {
-                note(
-                    format!(
-                        "{} is tapped before Alt is hidden.",
-                        name(&e.config, e.config.settings.mask as u16)
-                    ),
-                    MUTED,
-                );
+                note(format!(
+                    "{} is tapped before Alt is hidden.",
+                    name(&e.config, e.config.settings.mask as u16)
+                ));
             } else if out == mods.get() && code == key.get() {
-                note("Unchanged", MUTED);
+                note("Unchanged");
             }
         } else {
-            note(
-                "This device uses different rules. See its navigation remaps for the outputs.",
-                MUTED,
-            );
+            note("This device uses different rules. See its navigation remaps for the outputs.");
         }
-    });
-    card(w, move || {
-        card_title("How modifiers are handled");
+    })
+    .modifier(Modifier::new().width(Dp(w)));
+    card(move || {
         let s = ui.with(|e| e.config.settings);
         choose(ui, "Alt mask key", Target::Mask, s.mask as u16);
-        note(
-            "Tap the mask key before hiding Alt to keep the Windows menu closed.",
-            MUTED,
-        );
-        toggle("Hide removed modifiers until release", s.hide, move |v| {
+        note("Tap the mask key before hiding Alt to keep the Windows menu closed.");
+        switch_row("Hide removed modifiers until release", s.hide, move |v| {
             ui.with_mut(|s| s.edit(|c| c.settings.hide = v))
         });
-        toggle(
+        switch_row(
             "Add new modifiers before removing old ones",
             s.add_first,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.add_first = v)),
@@ -211,20 +208,18 @@ pub(super) fn try_remaps(ui: Ui, w: f64) {
             let b = &s.info().behaviour;
             (b.hide, b.add_first)
         });
-        button(
-            "Reset switches",
-            false,
-            (s.hide, s.add_first) != (hide, first),
-            move || {
-                ui.with_mut(|s| {
-                    s.edit(|c| {
-                        c.settings.hide = hide;
-                        c.settings.add_first = first
-                    })
+        button("Reset switches", move || {
+            ui.with_mut(|s| {
+                s.edit(|c| {
+                    c.settings.hide = hide;
+                    c.settings.add_first = first
                 })
-            },
-        );
-    });
+            })
+        })
+        .enabled((s.hide, s.add_first) != (hide, first));
+    })
+    .title("How modifiers are handled")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 
 fn pad(ui: Ui, slot: Option<usize>) {
@@ -325,9 +320,9 @@ fn pad(ui: Ui, slot: Option<usize>) {
     );
     let log = result.get();
     if log.is_empty() {
-        note("Local preview only. No keystrokes are sent.", MUTED);
+        note("Local preview only. No keystrokes are sent.");
     } else {
-        note(log, TEAL);
+        note(log);
     }
 }
 
@@ -352,105 +347,100 @@ fn assignments(config: &Config, code: u16) -> String {
 }
 
 pub(super) fn dance(ui: Ui, w: f64) {
-    card(w, move || {
-        card_title("Pause tap dance");
+    card(move || {
         let s = ui.with(|s| s.config.settings);
         for (i, code) in s.dance.into_iter().enumerate() {
             choose(ui, ["Tap once", "Tap twice"][i], Target::Dance(i), code);
         }
         let e = ui.get();
-        note(assignments(&e.config, 0x7e07), MUTED);
+        note(assignments(&e.config, 0x7e07));
         let dance = &e.info().behaviour.dance;
         let b = dance.bounds;
-        range(
+        amount(
             &dance.label,
             s.dance_ms,
             b.min,
             b.max,
             b.step,
-            " ms",
+            Some(Measure::MILLISECONDS),
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.dance_ms = v)),
         );
-        note(
-            "A second tap inside the window sends the second action immediately.",
-            MUTED,
-        );
-        button("Reset window", false, s.dance_ms != b.default, move || {
+        note("A second tap inside the window sends the second action immediately.");
+        button("Reset window", move || {
             ui.with_mut(|s| s.edit(|c| c.settings.dance_ms = b.default))
-        });
-    });
+        })
+        .enabled(s.dance_ms != b.default);
+    })
+    .title("Pause tap dance")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 pub(super) fn try_dance(ui: Ui, w: f64) {
-    card(w, move || {
-        card_title("Try it");
+    card(move || {
         pad(ui, None);
-    });
+    })
+    .title("Try it")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 pub(super) fn holds(ui: Ui, w: f64) {
-    card(w, move || {
-        card_title("Tap/Hold keys");
+    card(move || {
         let s = ui.with(|s| s.config.settings);
         for (i, (tap, hold)) in s.tap_hold.into_iter().enumerate() {
             let used = ui.with(|s| assignments(&s.config, 0x7e0a + i as u16));
-            numbered(format!("TH{}", i + 1), move || {
-                row()
-                    .modifier(wide())
-                    .item_spacing(Dp(GAP))
-                    .children(move || {
-                        choose_above(ui, "Tap", Target::Tap(i), tap);
-                        choose_above(ui, "Hold", Target::Hold(i), hold)
-                    });
-                para(used.clone(), CAPTION, MUTED);
+            section(format!("TH{}", i + 1), move || {
+                choose(ui, "Tap", Target::Tap(i), tap);
+                choose(ui, "Hold", Target::Hold(i), hold);
+                note(used.clone());
             });
         }
-    });
+    })
+    .title("Tap/Hold keys")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 pub(super) fn timing(ui: Ui, w: f64) {
-    card(w, move || {
-        card_title("Timing");
+    card(move || {
         let s = ui.with(|s| s.config.settings);
         let e = ui.get();
         let hold = &e.info().behaviour.hold;
         let b = hold.bounds;
         let interrupt = e.info().behaviour.interrupt_hold;
-        range(
+        amount(
             &hold.label,
             s.hold_ms,
             b.min,
             b.max,
             b.step,
-            " ms",
+            Some(Measure::MILLISECONDS),
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.hold_ms = v)),
         );
-        toggle(
+        switch_row(
             "Hold when another key is pressed",
             s.interrupt_hold,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.interrupt_hold = v)),
         );
-        button(
-            "Reset hold timing",
-            false,
-            s.hold_ms != b.default || s.interrupt_hold != interrupt,
-            move || {
-                ui.with_mut(|s| {
-                    s.edit(|c| {
-                        c.settings.hold_ms = b.default;
-                        c.settings.interrupt_hold = interrupt;
-                    })
+        button("Reset hold timing", move || {
+            ui.with_mut(|s| {
+                s.edit(|c| {
+                    c.settings.hold_ms = b.default;
+                    c.settings.interrupt_hold = interrupt;
                 })
-            },
-        );
-    });
-    card(w, move || {
+            })
+        })
+        .enabled(s.hold_ms != b.default || s.interrupt_hold != interrupt);
+    })
+    .title("Timing")
+    .modifier(Modifier::new().width(Dp(w)));
+    card(move || {
         let slot = remember(|| 0usize);
         titled("Try it", move || {
-            track(
+            segmented_choice(
                 (0..4)
-                    .map(|i| (format!("TH{}", i + 1), slot.get() == i, true))
+                    .map(|i| Choice::new(i, format!("TH{}", i + 1)))
                     .collect(),
-                move |i| slot.set(i),
-            )
+                slot.get(),
+                move |i: usize| slot.set(i),
+            );
         });
         compost_ui::key(slot.get(), || pad(ui, Some(slot.get())));
-    });
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }

@@ -1,5 +1,10 @@
 //! Desktop title bar. Compost owns the native frame, edge resize and shutdown.
 use super::*;
+#[cfg(not(target_family = "wasm"))]
+use ditto::TitleWindow;
+use ditto::{History, title_bar};
+#[cfg(not(target_family = "wasm"))]
+use std::rc::Rc;
 
 #[cfg(not(target_family = "wasm"))]
 #[path = "keyboard_icon.rs"]
@@ -14,22 +19,82 @@ pub fn configure(config: &mut CompostConfig) {
     }
 }
 
-#[cfg(target_family = "wasm")]
-pub fn bar(_: Ui) {}
-#[cfg(not(target_family = "wasm"))]
-pub use desktop::bar;
+/// The title bar: the program, its pages, and what can be undone.
+pub fn bar(ui: Ui) {
+    let layout = ui.with(|s| s.busy || s.page == Page::Layout);
+    let steps = |undo| {
+        let count = if layout {
+            0
+        } else {
+            ui.with(|s| s.history_len(undo))
+        };
+        (1..=count)
+            .map(|n| format!("{n} {}", if n == 1 { "edit" } else { "edits" }))
+            .collect::<Vec<_>>()
+    };
+    let bar = title_bar("dittoKEYS")
+        .mark(|| {
+            icon(DittoIcons::KEYBOARD)
+                .size(Dp(ICON_L))
+                .tint(Ditto::colors().primary);
+        })
+        .menu(move || pages(ui))
+        .history(
+            History::new(
+                steps(true),
+                steps(false),
+                move |count| restore(ui, true, count),
+                move |count| restore(ui, false, count),
+            )
+            .keys(
+                ["Ctrl", "Z"].map(str::to_owned).into(),
+                ["Ctrl", "Shift", "Z"].map(str::to_owned).into(),
+            ),
+        );
+    #[cfg(not(target_family = "wasm"))]
+    let bar = bar
+        .window(remember(|| Rc::new(desktop::Window(ui)) as Rc<dyn TitleWindow>).get())
+        .modifier(desktop::system_menu(ui));
+    drop(bar);
+}
+fn pages(ui: Ui) -> Vec<MenuEntry> {
+    let (active, running) = ui.with(|s| (s.page, s.files.loader_running()));
+    [
+        (Page::Keymap, "Keymap"),
+        (Page::Behaviour, "Behaviours"),
+        (Page::Typing, "Typing"),
+        (Page::Lighting, "Lighting"),
+        (Page::Game, "Game mode"),
+        (Page::Macros, "Macros"),
+        (Page::Device, "Device"),
+        (Page::Layout, "Hardware layout"),
+        #[cfg(not(target_family = "wasm"))]
+        (Page::Ide, "Firmware IDE"),
+        (Page::Update, "Firmware tools"),
+    ]
+    .into_iter()
+    .map(|(page, name)| {
+        MenuItem::new(name, move || ui.with_mut(|s| s.navigate(page)))
+            .checked(page == active)
+            .enabled(!running)
+            .into()
+    })
+    .collect()
+}
+fn restore(ui: Ui, undo: bool, count: usize) {
+    ui.with_mut(|s| {
+        if !s.busy && s.page != Page::Layout && count <= s.history_len(undo) {
+            for _ in 0..count {
+                s.history(undo)
+            }
+        }
+    })
+}
 
 #[cfg(not(target_family = "wasm"))]
 mod desktop {
     use super::*;
-    use compost_components::{
-        canvas::{CanvasPaint, DrawScope, canvas},
-        md3::menus::MenuPlacement,
-    };
-    use compost_ui::{PluginContext, winit::window::Icon};
-    const FRAME: u32 = RAISED;
-    const CONTROL: u32 = MUTED;
-    const HEIGHT: f64 = BAR;
+    use compost_ui::{DesktopPlatformContext as Desktop, PluginContext, winit::window::Icon};
 
     // A plain keyboard silhouette for the desktop task switcher.
     pub(super) fn keyboard_icon() -> Option<Icon> {
@@ -37,345 +102,68 @@ mod desktop {
         let pixels = super::keyboard_icon::rgba(SIZE);
         Icon::from_rgba(pixels, SIZE, SIZE).ok()
     }
-
-    // The title bar uses dittoCAD's TabbedTitleBar measurements. Its compact
-    // controls use a 24-unit grid with round caps and 1.8-unit strokes.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Glyph {
-        Menu,
-        Undo,
-        Redo,
-        Down,
-        Minimize,
-        Maximize,
-        Restore,
-        Close,
-    }
-
-    impl Glyph {
-        fn dimensions(self) -> (f64, f64, f64) {
-            match self {
-                Self::Menu => frame::MENU,
-                Self::Undo | Self::Redo => frame::HISTORY,
-                Self::Down => frame::OLDER,
-                _ => frame::WINDOW,
-            }
-        }
-        fn paint(self, scope: DrawScope, tint: Color) {
-            let side = scope.width;
-            let unit = side / 24.;
-            // Use filled quads for precise widths at fractional pixel scales.
-            let line = |x: f32, y: f32, x2: f32, y2: f32, w: f32| {
-                let len = (x2 - x).hypot(y2 - y);
-                let dx = (y2 - y) * w / (2. * len);
-                let dy = (x - x2) * w / (2. * len);
-                scope.draw_polygon(
-                    &[
-                        [x + dx, y + dy],
-                        [x2 + dx, y2 + dy],
-                        [x2 - dx, y2 - dy],
-                        [x - dx, y - dy],
-                    ],
-                    tint,
-                );
-            };
-            let stroke = |x: f32, y: f32, x2: f32, y2: f32| {
-                line(x * unit, y * unit, x2 * unit, y2 * unit, 1.8 * unit);
-                for point in [[x * unit, y * unit], [x2 * unit, y2 * unit]] {
-                    scope.draw_circle(point, 0.9 * unit, tint)
-                }
-            };
-            let square = |x: f32, y: f32, size: f32| {
-                stroke(x, y, x + size, y);
-                stroke(x + size, y, x + size, y + size);
-                stroke(x + size, y + size, x, y + size);
-                stroke(x, y + size, x, y);
-            };
-            match self {
-                Self::Menu => {
-                    for y in [7., 12., 17.] {
-                        stroke(4., y, 20., y)
-                    }
-                }
-                Self::Down => {
-                    stroke(6., 9.5, 12., 15.5);
-                    stroke(12., 15.5, 18., 9.5);
-                }
-                Self::Undo | Self::Redo => {
-                    let undo = self == Self::Undo;
-                    let flip = |x: f32| if undo { x } else { 24. - x };
-                    stroke(flip(9.), 14.5, flip(4.), 9.5);
-                    stroke(flip(4.), 9.5, flip(9.), 4.5);
-                    stroke(flip(4.), 9.5, flip(15.), 9.5);
-                    scope.draw_arc(
-                        [if undo { 10. } else { 4. } * unit, 9.5 * unit],
-                        [10. * unit; 2],
-                        -90.,
-                        if undo { 180. } else { -180. },
-                        false,
-                        CanvasPaint::stroke(tint, 1.8 * unit),
-                    );
-                    stroke(flip(15.), 19.5, flip(12.), 19.5);
-                }
-                Self::Minimize => stroke(6., 12.5, 18., 12.5),
-                Self::Maximize => square(6.5, 6.5, 11.),
-                Self::Restore => {
-                    square(6.5, 9.5, 8.);
-                    stroke(9.5, 9.5, 9.5, 6.5);
-                    stroke(9.5, 6.5, 17.5, 6.5);
-                    stroke(17.5, 6.5, 17.5, 14.5);
-                    stroke(17.5, 14.5, 14.5, 14.5);
-                }
-                Self::Close => {
-                    stroke(6.5, 6.5, 17.5, 17.5);
-                    stroke(17.5, 6.5, 6.5, 17.5);
-                }
-            }
-        }
-    }
-
-    fn control(
-        glyph: Glyph,
-        label: &'static str,
-        enabled: bool,
-        selected: bool,
-        action: impl Fn() + Send + Sync + 'static,
-    ) {
-        use compost_foundation::modifier::{ClickableArgs, InteractionState};
-        let interaction = remember(InteractionState::new);
-        let (width, height, icon) = glyph.dimensions();
-        let hot =
-            enabled && interaction.with(|s| s.is_hovered() || s.is_pressed() || s.is_focused());
-        let (bg, ink) = if !enabled {
-            (FRAME, CONTROL)
-        } else if selected {
-            (ACCENT_BG, ON_ACCENT_BG)
-        } else if hot && glyph == Glyph::Close {
-            (CLOSE_HOT, WHITE)
-        } else if hot {
-            (CHIP, INK)
-        } else {
-            (FRAME, CONTROL)
-        };
-        // A default Material button enforces a 48 dp hit target, wider than
-        // the adjacent history chevrons. Keep these native-size hit areas.
-        surface()
-            .modifier(size(width, height).clickable(ClickableArgs {
-                label: Some(label.into()),
-                enabled,
-                interaction_state: Some(interaction),
-                on_click: action.into(),
-                ..Default::default()
-            }))
-            .style(fill(bg))
-            .shape(rounded(if height == HEIGHT { 0. } else { GAP_XS }))
-            .content_alignment(Alignment::Center)
-            .child(move || {
-                let tint = faint(ink, if enabled { 1. } else { OFF });
-                canvas(move |scope: DrawScope| glyph.paint(scope, tint)).modifier(size(icon, icon));
-            });
-    }
-    fn main_menu(ui: Ui) {
-        let list = Menu::new();
-        menu(
-            list,
-            MenuPlacement::BelowStart,
-            move || {
-                control(
-                    Glyph::Menu,
-                    "Main menu",
-                    !ui.with(|s| s.files.loader_running()),
-                    list.is_open(),
-                    move || list.toggle(),
-                );
-            },
-            move || {
-                let active = ui.with(|s| s.page);
-                for (page, label) in [
-                    (Page::Keymap, "Keymap"),
-                    (Page::Behaviour, "Behaviours"),
-                    (Page::Typing, "Typing"),
-                    (Page::Lighting, "Lighting"),
-                    (Page::Game, "Game mode"),
-                    (Page::Macros, "Macros"),
-                    (Page::Device, "Device"),
-                    (Page::Layout, "Hardware layout"),
-                    (Page::Ide, "Firmware IDE"),
-                    (Page::Update, "Firmware tools"),
-                ] {
-                    menu_row(list, label, active == page, move || {
-                        ui.with_mut(|s| s.navigate(page))
-                    });
-                }
-            },
-        );
-    }
-    fn restore(ui: Ui, undo: bool, count: usize) {
-        ui.with_mut(|s| {
-            if !s.busy && s.page != Page::Layout && count <= s.history_len(undo) {
-                for _ in 0..count {
-                    s.history(undo)
-                }
-            }
-        })
-    }
-    fn history(ui: Ui, undo: bool) {
-        let list = Menu::new();
-        let count = ui.with(|s| {
-            if s.busy || s.page == Page::Layout {
-                0
-            } else {
-                s.history_len(undo)
-            }
-        });
-        let label = if undo { "Undo" } else { "Redo" };
-        control(
-            if undo { Glyph::Undo } else { Glyph::Redo },
-            label,
-            count > 0,
-            false,
-            move || restore(ui, undo, 1),
-        );
-        menu(
-            list,
-            MenuPlacement::BelowEnd,
-            move || {
-                control(
-                    Glyph::Down,
-                    if undo { "Undo history" } else { "Redo history" },
-                    count > 0,
-                    list.is_open(),
-                    move || list.toggle(),
-                );
-            },
-            move || {
-                for n in 1..=count {
-                    let edits = if n == 1 { "edit" } else { "edits" };
-                    menu_row(list, format!("{label} {n} {edits}"), false, move || {
-                        restore(ui, undo, n)
-                    });
-                }
-            },
-        );
-    }
-    fn window_action(action: fn(&compost_ui::DesktopPlatformContext)) {
+    fn act(action: fn(&Desktop)) {
         if let Some(context) = PluginContext::current() {
             action(context.desktop());
         }
     }
-    fn window_buttons(ui: Ui, running: bool) {
-        use compost_ui::DesktopPlatformContext as Desktop;
-        let maximized = PluginContext::current().is_some_and(|p| p.window().is_maximized());
-        control(Glyph::Minimize, "Minimize", true, false, || {
-            window_action(Desktop::minimize)
-        });
-        control(
-            if maximized {
-                Glyph::Restore
-            } else {
-                Glyph::Maximize
-            },
-            if maximized { "Restore" } else { "Maximize" },
-            true,
-            false,
-            || window_action(Desktop::toggle_maximize),
-        );
-        control(Glyph::Close, "Close", !running, false, move || {
-            if !ui.with(|s| s.files.loader_running()) {
-                window_action(Desktop::request_close)
+    /// Our window, whose frame Compost owns.
+    pub struct Window(pub Ui);
+    impl TitleWindow for Window {
+        fn maximised(&self) -> bool {
+            PluginContext::current().is_some_and(|p| p.window().is_maximized())
+        }
+        fn minimise(&self) {
+            act(Desktop::minimize)
+        }
+        fn toggle_maximised(&self) {
+            act(Desktop::toggle_maximize)
+        }
+        fn close(&self) {
+            // A flash that is running must end first.
+            if !self.0.with(|s| s.files.loader_running()) {
+                act(Desktop::request_close)
             }
-        });
+        }
+        fn start_move(&self) {
+            if let Some(context) = PluginContext::current() {
+                let _ = context.window().drag_window();
+            }
+        }
+        fn system_buttons(&self) -> Dp {
+            Dp(if cfg!(target_os = "macos") { 72. } else { 0. })
+        }
     }
-
-    fn caption(ui: Ui, modifier: Modifier) -> Modifier {
+    /// The system's own window menu, under a right press.
+    pub fn system_menu(ui: Ui) -> Modifier {
         use compost_ui::{
             CursorEventContent, DownRequirement, PointerEventPass, PressKeyEventType,
             winit::dpi::PhysicalPosition,
         };
-        use std::time::{Duration, Instant};
-        if cfg!(target_os = "macos") {
-            return modifier.window_drag_region();
-        }
-        modifier.pointer_input_once(move |mut input| async move {
-            let mut last: Option<(Instant, f64, f64)> = None;
+        Modifier::new().pointer_input_once(move |mut input| async move {
             while let Some(mut down) = input
-                .await_first_down(PointerEventPass::Main, None, DownRequirement::Unconsumed)
+                .await_first_down(
+                    PointerEventPass::Main,
+                    Some(PressKeyEventType::Right),
+                    DownRequirement::Unconsumed,
+                )
                 .await
             {
-                let (Some(ctx), Some(point)) = (PluginContext::current(), down.position) else {
+                let (Some(context), Some(point)) = (PluginContext::current(), down.position) else {
                     continue;
                 };
-                let window = ctx.window();
-                let (x, y) = (f64::from(point.x), f64::from(point.y));
-                match down.change.content {
-                    CursorEventContent::Pressed(PressKeyEventType::Right) => {
-                        last = None;
-                        if !ui.with(|s| s.files.loader_running()) {
-                            window.show_window_menu(PhysicalPosition::new(x, y));
-                        }
-                    }
-                    CursorEventContent::Pressed(PressKeyEventType::Left) => {
-                        // Compare screen locations, so clicking again after moving the window is a new drag.
-                        let (x, y) = window
-                            .inner_position()
-                            .map_or((x, y), |p| (x + f64::from(p.x), y + f64::from(p.y)));
-                        if last.take().is_some_and(|(at, px, py)| {
-                            at.elapsed() <= Duration::from_millis(450)
-                                && (x - px).hypot(y - py) <= 5. * window.scale_factor()
-                        }) {
-                            ctx.desktop().toggle_maximize();
-                        } else {
-                            last = Some((Instant::now(), x, y));
-                            down.drag_window();
-                        }
-                    }
-                    _ => continue,
+                if matches!(
+                    down.change.content,
+                    CursorEventContent::Pressed(PressKeyEventType::Right)
+                ) && !ui.with(|s| s.files.loader_running())
+                {
+                    context
+                        .window()
+                        .show_window_menu(PhysicalPosition::new(point.x, point.y));
+                    down.change.consume();
                 }
-                down.block_cursor();
-                down.change.consume();
             }
         })
-    }
-
-    pub fn bar(ui: Ui) {
-        surface()
-            .modifier(wide().height(Dp(HEIGHT)))
-            .shape(rounded(0.))
-            .style(fill(FRAME))
-            .child(move || {
-                row()
-                    .modifier(Modifier::new().fill_max_size())
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .children(move || {
-                        let running = ui.with(|s| s.files.loader_running());
-                        row()
-                            .modifier(caption(ui, Modifier::new().fill_max_height()))
-                            .item_spacing(Dp(GAP))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(|| {
-                                spacer().modifier(size(
-                                    if cfg!(target_os = "macos") {
-                                        72.
-                                    } else {
-                                        GAP_XS
-                                    },
-                                    1.,
-                                ));
-                                symbol(outlined::KEYBOARD_SVG, ACCENT, ICON_L);
-                                line("dittoKEYS", LABEL_TEXT, INK);
-                            });
-                        spacer().modifier(caption(ui, size(GAP, HEIGHT)));
-                        main_menu(ui);
-                        spacer()
-                            .modifier(caption(ui, Modifier::new().weight(1.).fill_max_height()));
-                        history(ui, true);
-                        history(ui, false);
-                        if !cfg!(target_os = "macos") {
-                            spacer().modifier(caption(ui, size(GAP, HEIGHT)));
-                            window_buttons(ui, running);
-                        }
-                    });
-            });
     }
 }
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -393,31 +181,28 @@ mod tests {
             s.edit(|c| c.extra_port = !c.extra_port);
             s
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(scheme()))
-            .child(move || {
-                surface()
-                    .modifier(Modifier::new().fill_max_size())
-                    .style(fill(BG))
-                    .child(move || {
-                        column()
-                            .modifier(Modifier::new().fill_max_size())
-                            .children(move || {
-                                bar(ui);
-                                let (undo, redo, layout) = ui.with(|s| {
-                                    (
-                                        s.history_len(true),
-                                        s.history_len(false),
-                                        s.page == Page::Layout,
-                                    )
-                                });
-                                line(format!("History {undo} {redo}"), BODY, INK);
-                                if layout {
-                                    line("Layout open", BODY, INK);
-                                }
+        ditto_theme(move || {
+            boxed()
+                .modifier(Modifier::new().fill_max_size())
+                .children(move || {
+                    column()
+                        .modifier(Modifier::new().fill_max_size())
+                        .children(move || {
+                            bar(ui);
+                            let (undo, redo, layout) = ui.with(|s| {
+                                (
+                                    s.history_len(true),
+                                    s.history_len(false),
+                                    s.page == Page::Layout,
+                                )
                             });
-                    });
-            });
+                            text(format!("History {undo} {redo}"));
+                            if layout {
+                                text("Layout open");
+                            }
+                        });
+                });
+        });
     }
     #[test]
     #[ignore = "Requires a graphics adapter"]

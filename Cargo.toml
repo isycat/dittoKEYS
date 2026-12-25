@@ -9,3 +9,19 @@ debug = 0
 [profile.release]
 opt-level = "s"
 panic = "abort"
+
+# Until Compost 0.2.0 and the ditto components are on crates.io, their pushed commits stand in for them.
+# Dropping this block is all it takes to use the published crates.
+[patch.crates-io]
+compost-ui = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-build = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-components = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-cosmic-text = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-foundation = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-glyphon = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-i18n = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-macros = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-platform = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ui-windows-glyf = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-winit = { git = "https://github.com/isycat/compost", rev = "14fe35be63d08e6bc6e360c2767e55baa8add87e" }
+compost-ditto-components = { git = "https://github.com/isycat/compost-ditto-components", rev = "ab8763a340cea0fba64c4481ea0d82e183781021" }

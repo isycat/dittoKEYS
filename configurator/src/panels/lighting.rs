@@ -93,36 +93,36 @@ fn thumbnail(effect: u8, width: f64) {
 }
 pub(super) fn toolbar(ui: Ui, width: f64) {
     let e = ui.get();
-    for (name, lights) in [
-        ("Effect", Lights::Effect),
-        ("Paint keys", Lights::Paint),
-        ("Indicators", Lights::Indicators),
-    ] {
-        tab(name, None, e.lights == lights, move || {
-            ui.with_mut(|s| s.show_lights(lights))
-        });
-    }
+    view_switch(
+        vec![
+            Choice::new(Lights::Effect, "Effect"),
+            Choice::new(Lights::Paint, "Paint keys"),
+            Choice::new(Lights::Indicators, "Indicators"),
+        ],
+        e.lights,
+        move |lights: Lights| ui.with_mut(|s| s.show_lights(lights)),
+    );
     stretch();
     let zone = e.config.light.zone;
-    track(
+    segmented_choice(
         isycat::lighting::ZONES
             .into_iter()
             .enumerate()
-            .map(|(i, name)| (name.to_string(), usize::from(zone) == i, true))
+            .map(|(i, name)| Choice::new(i as u8, name))
             .collect(),
-        move |i| ui.with_mut(|s| s.edit(|c| c.light.zone = i as u8)),
+        zone,
+        move |zone: u8| ui.with_mut(|s| s.edit(|c| c.light.zone = zone)),
     );
-    gap(GAP, HAIR);
     let toggle = move || ui.with_mut(|s| s.animate = !s.animate);
     let (label, icon) = if e.animate {
-        ("Pause preview", outlined::PAUSE_SVG)
+        ("Pause preview", DittoIcons::PAUSE)
     } else {
-        ("Play preview", outlined::PLAY_ARROW_SVG)
+        ("Play preview", DittoIcons::PLAY_ARROW)
     };
     if width < board::NARROWEST {
-        icon_button(icon, label, true, toggle);
+        icon_button(icon, label, toggle);
     } else {
-        icon_text(Look::Ground, icon, label, true, toggle);
+        button(label, toggle).icon(icon);
     }
 }
 
@@ -152,8 +152,8 @@ pub(super) fn show(ui: Ui, width: f64) {
 
 fn effects(ui: Ui, w: f64) {
     use isycat::lighting::EFFECTS;
-    card(w, move || {
-        group_title("Effect", Some(&ui.with(|s| s.info().id.clone())));
+    card(move || {
+        titled_from("Effect", Some(&ui.with(|s| s.info().id.clone())));
         let light = ui.with(|s| s.config.light);
         let room = inside(w);
         let cols = ((room + GAP) / (EFFECT_TILE[0] + GAP))
@@ -165,17 +165,18 @@ fn effects(ui: Ui, w: f64) {
             .line_spacing(Dp(GAP))
             .children(move || {
                 for (i, label) in EFFECTS.into_iter().enumerate() {
-                    effect_tile(
-                        width,
-                        label,
-                        light.effect == i as u8,
-                        move || ui.with_mut(|s| s.edit(|c| c.light.effect = i as u8)),
-                        move |w| thumbnail(i as u8, w),
-                    );
+                    card(move || {
+                        thumbnail(i as u8, width - 2. * CARD_GAP);
+                        text(label).style(Ditto::types().label);
+                    })
+                    .kind(CardKind::Item)
+                    .chosen(light.effect == i as u8)
+                    .on_click(move || ui.with_mut(|s| s.edit(|c| c.light.effect = i as u8)))
+                    .modifier(Modifier::new().width(Dp(width)));
                 }
             });
         if matches!(light.effect, 8 | 9) {
-            note("Click the keyboard above to see this effect react.", MUTED);
+            note("Click the keyboard above to see this effect react.");
         }
         // Colour and timing stand beside each other where they fit.
         let half = columns(room, 2);
@@ -197,23 +198,24 @@ fn effects(ui: Ui, w: f64) {
             colour_selector(ui, 0, light.hsv);
             timing(ui);
         }
-    });
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
 fn timing(ui: Ui) {
     let speed = ui.with(|s| s.config.light.speed);
-    range("Speed", speed.into(), 0, 255, 1, "", move |v, id| {
+    amount("Speed", speed.into(), 0, 255, 1, None, move |v, id| {
         ui.with_mut(|s| s.adjust(id, |c| c.light.speed = v as u8))
     });
-    range(
+    amount(
         "LED refresh",
         ui.with(|s| s.config.fps.into()),
         10,
         100,
         1,
-        " fps",
+        Some(Measure::new("fps", ditto::Kind::Frequency, 1.)),
         move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.fps = v as u8)),
     );
-    button("Reset effect", false, true, move || {
+    button("Reset effect", move || {
         ui.with_mut(|s| {
             let d = &s.info().defaults;
             let (effect, hsv, speed, fps) = (d.effect, d.hsv, d.speed, d.fps);
@@ -227,16 +229,16 @@ fn timing(ui: Ui) {
     });
 }
 fn underglow(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
         let d = &e.info().defaults;
-        card_title(&d.under_name);
+        titled(&d.under_name, || {});
         let l = e.config.light;
         let choices = d.under_choices.clone();
         let (under, hsv) = (d.under, d.under_hsv);
         wrap(move || {
             for &i in &choices {
-                chip(descriptor::UNDER[i as usize].1, l.under == i, move || {
+                chip(descriptor::UNDER[i as usize].1, l.under == i, move |_| {
                     ui.with_mut(|s| s.edit(|c| c.light.under = i))
                 });
             }
@@ -244,27 +246,21 @@ fn underglow(ui: Ui, w: f64) {
         if (1..=3).contains(&l.under) {
             colour_selector(ui, 1, l.under_hsv);
         }
-        note(
-            format!(
-                "{} LEDs around the case edge.",
-                LEDS.iter().filter(|l| l.key.is_none()).count()
-            ),
-            MUTED,
-        );
-        button(
-            "Reset underglow",
-            false,
-            l.under != under || l.under_hsv != hsv,
-            move || {
-                ui.with_mut(|s| {
-                    s.edit(|c| {
-                        c.light.under = under;
-                        c.light.under_hsv = hsv
-                    })
+        note(format!(
+            "{} LEDs around the case edge.",
+            LEDS.iter().filter(|l| l.key.is_none()).count()
+        ));
+        button("Reset underglow", move || {
+            ui.with_mut(|s| {
+                s.edit(|c| {
+                    c.light.under = under;
+                    c.light.under_hsv = hsv
                 })
-            },
-        );
-    });
+            })
+        })
+        .enabled(l.under != under || l.under_hsv != hsv);
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
 pub(super) fn set_colour(ui: Ui, which: usize, hsv: [u8; 3], id: std::sync::Arc<()>) {
     ui.with_mut(|s| {
@@ -319,43 +315,29 @@ pub(super) fn tools(ui: Ui) {
                 );
             }
         });
-        rule();
-        chip("Custom", e.brush.is_some() && e.slot.is_none(), move || {
+        chip("Custom", e.brush.is_some() && e.slot.is_none(), move |_| {
             ui.with_mut(|s| {
                 s.brush = Some(s.brush_colour().unwrap_or(s.config.palette[0]));
                 s.slot = None;
             })
         });
-        icon_toggle(
-            ERASER,
-            "Erase",
-            e.brush_colour().is_none(),
-            true,
-            move || {
-                ui.with_mut(|s| {
-                    s.slot = None;
-                    s.brush = None
-                })
-            },
-        );
-        icon_text(
-            Look::Ground,
-            outlined::FORMAT_COLOR_FILL_SVG,
-            "Fill",
-            e.brush_colour().is_some(),
-            move || ui.with_mut(|s| s.paint(None)),
-        );
-        rule();
+        icon_button(icons::INK_ERASER, "Erase", move || {
+            ui.with_mut(|s| {
+                s.slot = None;
+                s.brush = None
+            })
+        })
+        .on(e.brush_colour().is_none());
+        button("Fill", move || ui.with_mut(|s| s.paint(None)))
+            .icon(icons::FORMAT_COLOR_FILL)
+            .enabled(e.brush_colour().is_some());
         let running = e.paint_until.is_some();
-        icon_text(
-            Look::Ground,
-            outlined::KEYBOARD_SVG,
+        button(
             if running {
                 "Stop keyboard painting"
             } else {
                 "Paint on keyboard · 60 s"
             },
-            true,
             move || {
                 ui.with_mut(|s| {
                     s.paint_until = s.paint_until.is_none().then(|| {
@@ -363,83 +345,76 @@ pub(super) fn tools(ui: Ui) {
                     });
                 })
             },
-        );
-        icon_text(Look::Text, outlined::CHECK_SVG, "Done", true, move || {
+        )
+        .icon(DittoIcons::KEYBOARD);
+        button("Done", move || {
             ui.with_mut(|s| s.show_lights(Lights::Effect))
-        });
+        })
+        .kind(ButtonKind::Text)
+        .icon(DittoIcons::CHECK);
     });
 }
 fn brush_card(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
-        card_title(
+        titled(
             e.slot
                 .map_or("Custom colour".into(), |i| format!("Colour {}", i + 1)),
+            || {},
         );
         if let Some(hsv) = e.brush_colour() {
             colour_selector(ui, 2, hsv)
         }
         if e.slot.is_some() {
-            note("Editing changes every key linked to this colour.", MUTED);
+            note("Editing changes every key linked to this colour.");
         }
-    });
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
 fn paint(ui: Ui, w: f64) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
-        card_title("Paint");
-        toggle(
+        switch_row(
             &e.info().defaults.paint_label,
             e.config.light.show_paint,
             move |v| ui.with_mut(|s| s.edit(|c| c.light.show_paint = v)),
         );
         let count = e.config.paint.iter().flatten().count();
-        note(
-            format!(
-                "{count} {} painted. Paint sits above the effect.",
-                if count == 1 { "key" } else { "keys" }
-            ),
-            MUTED,
-        );
+        note(format!(
+            "{count} {} painted. Paint sits above the effect.",
+            if count == 1 { "key" } else { "keys" }
+        ));
         wrap(move || {
-            icon_text(
-                Look::Plain,
-                outlined::UNDO_SVG,
-                "Reset palette",
-                true,
-                move || ui.with_mut(Editor::reset_palette),
-            );
-            icon_text(
-                Look::Plain,
-                outlined::DELETE_OUTLINE_SVG,
-                "Clear all paint",
-                true,
-                move || {
-                    ui.with_mut(|s| {
-                        s.edit(|c| {
-                            c.paint.fill(None);
-                            c.paint_slots.fill(0)
-                        })
+            button("Reset palette", move || ui.with_mut(Editor::reset_palette))
+                .icon(DittoIcons::UNDO);
+            button("Clear all paint", move || {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        c.paint.fill(None);
+                        c.paint_slots.fill(0)
                     })
-                },
-            );
+                })
+            })
+            .icon(DittoIcons::DELETE);
         });
-    });
+    })
+    .title("Paint")
+    .modifier(Modifier::new().width(Dp(w)));
 }
 fn scroll_lock(ui: Ui, w: f64) {
     indicator(ui, w, 1, "Scroll Lock", 4)
 }
 fn caps_lock(ui: Ui, w: f64) {
     indicator(ui, w, 0, "Caps Lock", 2);
-    card(w, move || {
+    card(move || {
         let e = ui.get();
-        toggle(
+        switch_row(
             "Keep indicators visible when lighting is off",
             e.config.light.indicators_over_off,
             move |v| ui.with_mut(|s| s.edit(|c| c.light.indicators_over_off = v)),
         );
         if !e.connected {
-            toggle("Preview with Num Lock on", e.locks & 1 != 0, move |v| {
+            switch_row("Preview with Num Lock on", e.locks & 1 != 0, move |v| {
                 ui.with_mut(|s| {
                     if !s.connected {
                         if v { s.locks |= 1 } else { s.locks &= !1 }
@@ -447,27 +422,28 @@ fn caps_lock(ui: Ui, w: f64) {
                 })
             });
         }
-    });
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
 fn indicator(ui: Ui, w: f64, i: usize, lock: &'static str, bit: u8) {
-    card(w, move || {
+    card(move || {
         let e = ui.get();
         let l = e.config.light;
         let indicator = &e.info().defaults.locks[i];
         let (personal, id) = (indicator.personal, e.info().id.clone());
         titled(&indicator.label, move || {
             if personal {
-                badge("isycat defaults", ACCENT_BG, ON_ACCENT_BG);
+                badge("isycat defaults").tone(Tone::Chosen);
             }
             source_badge(Some(&id));
         });
         let which = i + 3;
         let col = [l.caps, l.scroll][i];
         let default_colour = indicator.colour;
-        toggle(
+        switch_row(
             format!("Light the {lock} key when it’s on"),
             col.is_some(),
-            move |v| {
+            move |v: bool| {
                 ui.with_mut(|s| {
                     s.edit(|c| {
                         if which == 3 {
@@ -483,7 +459,7 @@ fn indicator(ui: Ui, w: f64, i: usize, lock: &'static str, bit: u8) {
             colour_selector(ui, which, hsv)
         }
         if !e.connected {
-            toggle(
+            switch_row(
                 format!("Preview with {lock} on"),
                 e.locks & bit != 0,
                 move |v| {
@@ -495,32 +471,26 @@ fn indicator(ui: Ui, w: f64, i: usize, lock: &'static str, bit: u8) {
                 },
             );
         } else {
-            badge(
-                format!(
-                    "{lock} is {}",
-                    if e.locks & bit != 0 { "on" } else { "off" }
-                ),
-                CHIP,
-                TEAL,
-            );
+            badge(format!(
+                "{lock} is {}",
+                if e.locks & bit != 0 { "on" } else { "off" }
+            ))
+            .tone(Tone::Outside);
         }
         let default = indicator.enabled.then_some(default_colour);
-        button(
-            format!("Reset {}", indicator.label),
-            false,
-            col != default,
-            move || {
-                ui.with_mut(|s| {
-                    s.edit(|c| {
-                        if which == 3 {
-                            c.light.caps = default
-                        } else {
-                            c.light.scroll = default;
-                            c.scroll_hsv = default_colour
-                        }
-                    })
+        button(format!("Reset {}", indicator.label), move || {
+            ui.with_mut(|s| {
+                s.edit(|c| {
+                    if which == 3 {
+                        c.light.caps = default
+                    } else {
+                        c.light.scroll = default;
+                        c.scroll_hsv = default_colour
+                    }
                 })
-            },
-        );
-    });
+            })
+        })
+        .enabled(col != default);
+    })
+    .modifier(Modifier::new().width(Dp(w)));
 }
