@@ -95,13 +95,9 @@ pub fn show(ui: Ui, page: Page, width: f64) {
 pub fn choose(ui: Ui, label: impl Into<String>, target: Target, code: u16) {
     property_row(label, move || {
         let (value, title) = ui.with(|s| (name(&s.config, code), s.target_label(target)));
-        key_field(
-            value,
-            title,
-            code == 0,
-            move || ui.with_mut(|s| s.pick(target)),
-            move || ui.with_mut(|s| s.clear_target(target)),
-        );
+        key_field((code != 0).then_some(value), title, move || {
+            ui.with_mut(|s| s.pick(target))
+        });
     });
 }
 fn texts(ui: Ui, w: f64) {

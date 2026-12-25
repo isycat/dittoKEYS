@@ -446,19 +446,6 @@ impl Editor {
     }
     /// Takes the key out of a field. The two that can't go without one get
     /// back the key they start with.
-    pub fn clear_target(&mut self, target: Target) {
-        self.edit(|c| match target {
-            Target::Tap(i) => c.settings.tap_hold[i].0 = 0,
-            Target::Hold(i) => c.settings.tap_hold[i].1 = 0,
-            Target::Dance(i) => c.settings.dance[i] = 0,
-            Target::Game => c.game.target = 0,
-            Target::Mask => c.settings.mask = Config::default().settings.mask,
-            Target::Key | Target::Macro => {}
-        });
-        if target == Target::Macro {
-            self.sequence.key = crate::macro_editor::Selection::default().key;
-        }
-    }
     pub fn load_text(&mut self, index: usize) {
         self.text_slot = index;
         self.epoch = self.epoch.wrapping_add(1);

@@ -2,8 +2,6 @@
 //! state at the top, one notice at a time over both, and the questions that
 //! must be answered first.
 use super::*;
-use compost_components::modifier::ModifierExt as _;
-use compost_foundation::modifier::InteractionState;
 use ditto::{NavPlace, nav_pages};
 
 fn locks(ui: Ui, enabled: bool) {
@@ -23,7 +21,11 @@ fn locks(ui: Ui, enabled: bool) {
                 })
             };
             if index == 2 && on {
-                muted(enabled, press);
+                // The microphone is off. It has to be seen, so it is red.
+                chip("Mic muted", on, move |_| press())
+                    .icon(icons::MIC_OFF)
+                    .tone(Tone::Failed)
+                    .enabled(enabled);
             } else {
                 chip(label, on, move |_| press())
                     .icon(symbol)
@@ -31,32 +33,6 @@ fn locks(ui: Ui, enabled: bool) {
             }
         }
     });
-}
-/// The microphone is off. It has to be seen, so it is red.
-fn muted(enabled: bool, click: impl Fn() + 'static) {
-    let interaction = remember(InteractionState::new);
-    let ink = Ditto::colors().on_error_container;
-    row()
-        .modifier(
-            press(
-                Modifier::new()
-                    .height(Ditto::sizes().control)
-                    .background_with_shape(Ditto::colors().error_container, rounded(RADIUS)),
-                "Mic muted on",
-                enabled,
-                interaction,
-                click,
-            )
-            .padding_symmetric(Dp(CARD_GAP), Dp(0.)),
-        )
-        .item_spacing(Dp(GAP_S))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || {
-            icon(icons::MIC_OFF)
-                .size(Ditto::sizes().small_icon)
-                .tint(ink);
-            text("Mic muted").style(Ditto::types().label).color(ink);
-        });
 }
 fn device(ui: Ui, enabled: bool) {
     let e = ui.get();

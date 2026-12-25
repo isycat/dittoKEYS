@@ -19,7 +19,6 @@ mod loader_guard;
 mod macro_editor;
 #[cfg(all(windows, debug_assertions, not(test)))]
 mod monitor;
-mod motion;
 mod panels;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod performance;
@@ -45,12 +44,12 @@ use compost_ui::{
 use controls::*;
 use ditto::{
     ButtonKind, CardKind, Choice, Crumb, Ditto, DittoIcons, DropSide, IconSize, LabelColumn,
-    Limits, ListItem, Measure, MenuEntry, MenuItem, Moved, Pickable, Progress, Reference, Shared,
-    Symbol, Tone, badge, breadcrumbs, button, button_group, card, chip, dialog, dialog_layer,
+    Limits, ListItem, Measure, MenuEntry, MenuItem, Moved, Pickable, Progress, Shared, Symbol,
+    Tone, badge, breadcrumbs, button, button_group, card, chip, code_editor, dialog, dialog_layer,
     ditto_theme, empty_state, field, icon, icon_button, item_list, keycaps, menu, notice_bar,
-    number_field, progress_bar, property_row, property_rows, read_value, reference_field,
-    scroll_column, search_field, section, segmented_choice, select_field, state_dot, switch_row,
-    text, text_area, view_switch,
+    number_field, press_pad, progress_bar, property_row, property_rows, read_value, scroll_column,
+    search_field, section, segmented_choice, select_field, single_reference_field, state_dot,
+    switch_row, text, text_area, time_ruler, view_switch,
 };
 use editor::{Editor, Page, Target};
 use isycat::{Config, DEFAULT, KEYS, LEDS};
@@ -551,10 +550,10 @@ fn preview_snapshot() {
                 ]
             } else {
                 &[
-                    ("Pause tap dance", 1, 1, "Tap once or twice"),
-                    ("Tap once or twice", 2, 1, "Double tap"),
-                    ("Tap/Hold keys", 1, 1, "Press and hold"),
-                    ("Press and hold", 1, 16, "Hold   ·"),
+                    ("Pause tap dance", 1, 1, "Tap here like the Pause key"),
+                    ("Tap here like the Pause key", 2, 1, "Double tap"),
+                    ("Tap/Hold keys", 1, 1, "Press and hold the pad"),
+                    ("Press and hold the pad", 1, 16, "Hold   ·"),
                 ]
             };
             for &(name, times, frames, expected) in cases {

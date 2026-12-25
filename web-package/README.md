@@ -13,9 +13,10 @@ Use that exact address because the server validates the Host header. Press
 Ctrl+C to stop the server before rebuilding or replacing assets.
 
 The package uses release optimizations for the WASM app and its renderer.
-Ship the three `*-LICENSE.txt` files alongside `index.html`,
+Ship the four `*-LICENSE.txt` files alongside `index.html`,
 `configurator.js` and `configurator_bg.wasm`. The app embeds Roboto Flex for
-its text, Source Code Pro for source code, and the few symbols of Inter that
+its text, JetBrains Mono for keys, Source Code Pro for source code, and the few
+symbols of Inter that
 keys need and Roboto Flex lacks. All are under the SIL Open Font License.
 To check an existing package without starting a server, set
 `DITTOKEYS_BUNDLE` to the firmware build directory used to package it.
@@ -39,7 +40,7 @@ independently of custom DNS and certificate provisioning.
    Build the web package and run the package and display tests on that build.
 2. Create a [Hosting version](https://firebase.google.com/docs/hosting/api-deploy)
    for `sites/dittokeys`. Include only `index.html`, `configurator.js`,
-   `configurator_bg.wasm` and the three `*-LICENSE.txt` files from `target/web/`.
+   `configurator_bg.wasm` and the four `*-LICENSE.txt` files from `target/web/`.
    A previous build can leave a private development disk in that directory.
 3. Use the preview's isolation headers on every path. Set
    `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`,

@@ -43,6 +43,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_str!("../../configurator/fonts/Inter-LICENSE"),
         ),
         (
+            "JetBrainsMono",
+            include_str!("../../configurator/fonts/JetBrainsMono-LICENSE"),
+        ),
+        (
             "RobotoFlex",
             include_str!("../../configurator/fonts/RobotoFlex-LICENSE"),
         ),

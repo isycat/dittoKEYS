@@ -57,10 +57,16 @@ fn interactions() {
     renderer.render_frames(3);
     for (page, action, expected, clicks, frames) in [
         ("remaps", "", "PC receives", 0, 0),
-        ("dance", "Pause tap dance", "Tap once or twice", 1, 1),
-        ("double", "Tap once or twice", "Double tap", 2, 1),
-        ("hold", "Tap/Hold keys", "Press and hold", 1, 1),
-        ("held", "Press and hold", "Hold   ·", 1, 16),
+        (
+            "dance",
+            "Pause tap dance",
+            "Tap here like the Pause key",
+            1,
+            1,
+        ),
+        ("double", "Tap here like the Pause key", "Double tap", 2, 1),
+        ("hold", "Tap/Hold keys", "Press and hold the pad", 1, 1),
+        ("held", "Press and hold the pad", "Hold   ·", 1, 16),
         ("effects", "Lighting", "Breathing", 1, 1),
         ("picker", "Effect colour", "Hex", 1, 1),
         ("closed", "Effect colour", "Breathing", 1, 1),

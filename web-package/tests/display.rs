@@ -22,7 +22,7 @@ fn run(args: &[&str]) {
     } else {
         "target/web"
     };
-    for font in ["Inter", "RobotoFlex", "SourceCodePro"] {
+    for font in ["Inter", "JetBrainsMono", "RobotoFlex", "SourceCodePro"] {
         let source = root.join("configurator/fonts").join(font);
         assert_eq!(
             fs::read(root.join(dir).join(format!("{font}-LICENSE.txt"))).unwrap(),

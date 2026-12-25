@@ -400,10 +400,7 @@ fn source_field(ui: Ui, height: f64) {
     let b = ui.with(|s| s.files.build.clone());
     compost_ui::key(b.epoch, || {
         code_editor(
-            "game_mode.rs",
             b.source.as_deref().unwrap_or(builder::GAME).to_string(),
-            !b.running,
-            height,
             move |value: String| {
                 ui.with_mut(|s| {
                     let b = &mut s.files.build;
@@ -412,7 +409,11 @@ fn source_field(ui: Ui, height: f64) {
                     s.files.simulation.custom_changed();
                 })
             },
+            "game_mode.rs",
         )
+        .syntax(ditto::rust_syntax)
+        .enabled(!b.running)
+        .modifier(wide().height(Dp(height)));
     });
 }
 fn build_card(ui: Ui, width: f64, full: bool) {

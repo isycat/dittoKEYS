@@ -1,5 +1,4 @@
 use super::*;
-use compost_foundation::modifier::PointerEventContext;
 use keyboard_core::{Keymap, engine::Engine};
 
 #[test]
@@ -223,101 +222,62 @@ pub(super) fn try_remaps(ui: Ui, w: f64) {
 }
 
 fn pad(ui: Ui, slot: Option<usize>) {
-    let start = remember(|| None::<compost_ui::time::Instant>);
-    let measured = remember(|| None::<u32>);
+    let measured = remember(Vec::<i32>::new);
+    // A double tap is spent: the press after it starts anew.
+    let doubled = remember(|| false);
     let result = remember(String::new);
-    let label = if slot.is_some() {
-        "Press and hold"
-    } else {
-        "Tap once or twice"
-    };
     press_pad(
-        label,
         if slot.is_some() {
             "Press and hold the pad"
         } else {
             "Tap here like the Pause key"
         },
-        PadEvents {
-            on_press: Some(
-                (move |p: PointerEventContext| {
-                    let previous = start.get();
-                    start.set(Some(p.timestamp));
-                    if slot.is_none() {
-                        let elapsed =
-                            previous.map(|t| p.timestamp.saturating_duration_since(t).as_millis());
-                        let e = ui.get();
-                        let s = e.config.settings;
-                        let double = elapsed.is_some_and(|delta| delta < s.dance_ms as u128);
-                        measured.set(if double {
-                            elapsed.map(|ms| ms as u32)
-                        } else {
-                            Some(0)
-                        });
-                        if double {
-                            start.set(None)
-                        }
-                        result.set(format!(
-                            "{}   ·   {}",
-                            if double { "Double tap" } else { "Single tap" },
-                            name(&e.config, s.dance[usize::from(double)])
-                        ));
-                    }
-                })
-                .into(),
-            ),
-            on_release: Some(
-                (move |p: PointerEventContext| {
-                    if let (Some(i), Some(t)) = (slot, start.get()) {
-                        let ms = p.timestamp.saturating_duration_since(t).as_millis();
-                        measured.set(Some(ms.min(u32::MAX as u128) as u32));
-                        let e = ui.get();
-                        let s = e.config.settings;
-                        let (tap, hold) = s.tap_hold[i];
-                        let (op, code) = if ms >= s.hold_ms as u128 {
-                            ("Hold", hold)
-                        } else {
-                            ("Tap", tap)
-                        };
-                        result.set(format!(
-                            "{op}   ·   {ms} ms   ·   {}",
-                            name(&e.config, code)
-                        ));
-                    }
-                })
-                .into(),
-            ),
+        move |since: Option<i64>| {
+            if slot.is_some() {
+                return;
+            }
+            let e = ui.get();
+            let s = e.config.settings;
+            let since = since.filter(|&ms| !doubled.get() && ms < i64::from(s.dance_ms));
+            let double = since.is_some();
+            doubled.set(double);
+            measured.set(
+                [Some(0), since.map(|ms| ms as i32)]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            );
+            result.set(format!(
+                "{}   ·   {}",
+                if double { "Double tap" } else { "Single tap" },
+                name(&e.config, s.dance[usize::from(double)])
+            ));
+        },
+        move |held: i64| {
+            let Some(i) = slot else { return };
+            measured.set(vec![held.min(i64::from(i32::MAX)) as i32]);
+            let e = ui.get();
+            let s = e.config.settings;
+            let (tap, hold) = s.tap_hold[i];
+            let (op, code) = if held >= i64::from(s.hold_ms) {
+                ("Hold", hold)
+            } else {
+                ("Tap", tap)
+            };
+            result.set(format!(
+                "{op}   ·   {held} ms   ·   {}",
+                name(&e.config, code)
+            ));
         },
     );
-    let threshold = ui.with(|s| {
+    let (threshold, timed) = ui.with(|s| {
         if slot.is_some() {
-            s.config.settings.hold_ms
+            (s.config.settings.hold_ms, "How long the press lasted")
         } else {
-            s.config.settings.dance_ms
+            (s.config.settings.dance_ms, "Time between the taps")
         }
     });
-    let end = 1200.max(threshold + 250);
-    let point = measured.get();
-    const CELLS: u32 = 32;
-    ruler(
-        (0..CELLS)
-            .map(|i| {
-                let marker = point.is_some_and(|t| {
-                    t.min(end - 1) * CELLS / end == i || (slot.is_none() && i == 0)
-                });
-                if marker {
-                    TEAL
-                } else if i * end < threshold * CELLS {
-                    ACCENT_BG
-                } else {
-                    PIECE
-                }
-            })
-            .collect(),
-        threshold as f32 / end as f32,
-        format!("{threshold} ms"),
-        format!("{:.2} s", end as f64 / 1000.),
-    );
+    time_ruler(threshold as i32, 1200.max(threshold + 250) as i32, timed).marks(measured.get());
     let log = result.get();
     if log.is_empty() {
         note("Local preview only. No keystrokes are sent.");

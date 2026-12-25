@@ -12,9 +12,6 @@ pub use compost_foundation::modifier::Padding;
 use compost_foundation::modifier::{ClickableArgs, InteractionState};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-mod code;
-pub use code::code_editor;
-
 // Grounds, from the window up.
 pub const BG: u32 = 0x111118;
 pub const WELL: u32 = 0x121219;
@@ -88,22 +85,6 @@ pub mod board {
     pub const CAP_LEGEND: f64 = 17.;
 }
 
-/// Source code, in the colours of the ditto code editor.
-mod syntax {
-    pub const GROUND: u32 = 0x131212;
-    pub const PLAIN: u32 = 0xcccccc;
-    pub const KEYWORD: u32 = 0x9a74b1;
-    pub const DECLARATION: u32 = 0xdddddd;
-    pub const FUNCTION: u32 = 0xc0a5dc;
-    pub const FIELD_NAME: u32 = 0xdfd1fa;
-    pub const LOCAL: u32 = 0xc8b9ea;
-    pub const PARAMETER: u32 = 0xe5e5e5;
-    pub const ANNOTATION: u32 = 0xa9a0e2;
-    pub const STRING: u32 = 0x9b8dc6;
-    pub const NUMBER: u32 = 0xaf9bd2;
-    pub const COMMENT: u32 = 0x8a87be;
-}
-
 /// The window around a page.
 pub mod frame {
     /// The rail stands beside the page from this width.
@@ -137,7 +118,6 @@ pub const CARD_PAD: f64 = 20.;
 pub const CARD_ICON_GAP: f64 = 14.;
 pub const BUTTON: f64 = 32.;
 pub const RADIUS: f64 = 8.;
-pub const ICON: f64 = 16.;
 pub const ICON_L: f64 = 18.;
 pub const TILE_RADIUS: f64 = 9.;
 /// A key in the picker, and a lighting effect.
@@ -225,7 +205,6 @@ pub fn columns(width: f64, count: usize) -> f64 {
 }
 
 pub const SANS: &str = "Roboto Flex";
-pub const MONO: &str = "Source Code Pro";
 /// Register the bundled faces once per session, before text is measured.
 pub fn load_fonts() {
     let mut fonts = compost_components::md3::text::write_font_system();
@@ -234,7 +213,6 @@ pub fn load_fonts() {
         &include_bytes!("../fonts/RobotoFlex.ttf")[..],
         // Arrows, Shift, Enter and other key legends absent from Roboto Flex.
         &include_bytes!("../fonts/Inter-Symbols.ttf")[..],
-        &include_bytes!("../fonts/SourceCodePro.ttf")[..],
     ] {
         db.load_font_data(face.to_vec());
     }
@@ -476,27 +454,10 @@ pub fn typed_area(value: &str, name: &'static str, least: usize, set: impl Fn(St
         .on_draft(move |s: Option<String>| types(s));
 }
 /// The field for a key, which the picker on the Keymap page fills.
-pub fn key_field(
-    value: String,
-    name: impl Into<String>,
-    empty: bool,
-    pick: impl Fn() + 'static,
-    clear: impl Fn() + 'static,
-) {
-    let things = if empty {
-        Vec::new()
-    } else {
-        vec![Reference::new(value)]
-    };
-    reference_field(
-        things,
-        false,
-        move |_| pick(),
-        move |_| clear(),
-        name,
-        "Choose a key",
-    )
-    .modifier(weight(1.));
+pub fn key_field(value: Option<String>, name: impl Into<String>, pick: impl Fn() + 'static) {
+    single_reference_field(value, move || pick(), name)
+        .placeholder("Choose a key")
+        .modifier(weight(1.));
 }
 /// A key legend. Lit keys carry a shadow, so that it reads on any colour.
 pub fn legend_at(m: Modifier, s: &str, kind: Type, ink: u32, shadow: bool) {
@@ -654,63 +615,6 @@ pub fn tile(
         });
 }
 
-type PadEvent = Option<compost_ui::CallbackWith<compost_foundation::modifier::PointerEventContext>>;
-pub struct PadEvents {
-    pub on_press: PadEvent,
-    pub on_release: PadEvent,
-}
-/// A main button that answers how it is pressed rather than that it was.
-pub fn press_pad(name: &'static str, words: &'static str, events: PadEvents) {
-    use compost_foundation::modifier::ClickableArgs;
-    let interaction = remember(InteractionState::new);
-    let radius = BUTTON / 2.;
-    let m = motion::squaring(
-        Modifier::new().height(Dp(BUTTON)),
-        interaction,
-        ACCENT,
-        [radius, RADIUS],
-    );
-    row()
-        .modifier(
-            ring(m, interaction, radius)
-                .clickable(ClickableArgs {
-                    label: Some(name.into()),
-                    interaction_state: Some(interaction),
-                    on_press: events.on_press,
-                    on_release: events.on_release,
-                    ..Default::default()
-                })
-                .padding_symmetric(Dp(CARD_ICON_GAP), Dp(0.)),
-        )
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || text(words).style(Ditto::types().label).color(color(DARK)));
-}
-/// A time line in cells, with the limit named where it stands.
-pub fn ruler(cells: Vec<u32>, at: f32, limit: String, end: String) {
-    row()
-        .modifier(wide())
-        .item_spacing(Dp(2.))
-        .children(move || {
-            for &shade in &cells {
-                spacer().modifier(
-                    weight(1.)
-                        .height(Dp(ICON))
-                        .background_with_shape(color(shade), rounded(GAP_XS)),
-                );
-            }
-        });
-    row().modifier(wide()).children(move || {
-        text("0").style(Ditto::types().caption).color(quiet());
-        spacer().modifier(weight(at));
-        text(limit.clone())
-            .style(Ditto::types().heading)
-            .color(Ditto::colors().primary);
-        spacer().modifier(weight(1. - at));
-        text(end.clone())
-            .style(Ditto::types().caption)
-            .color(quiet());
-    });
-}
 /// Cards side by side in these shares of the width, or under each other
 /// where there is no room.
 pub fn beside(width: f64, least: f64, parts: Vec<(f64, Part)>) {
