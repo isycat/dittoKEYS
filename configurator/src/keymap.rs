@@ -474,9 +474,9 @@ fn assignable(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
     };
     let enabled = e.target.accepts(code);
     let bg = match origin(e, id) {
-        Some(board::FROM_BOARD) => TEAL_BG,
-        Some(_) => ACCENT_BG,
-        _ => PIECE,
+        Some(board::FROM_BOARD) => Ditto::colors().tertiary_container,
+        Some(_) => Ditto::colors().secondary_container,
+        _ => Ditto::colors().raised,
     };
     let m = Modifier::new().width(Dp(width));
     let m = if enabled && e.target == Target::Key {

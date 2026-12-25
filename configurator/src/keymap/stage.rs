@@ -383,13 +383,13 @@ fn keycap(
                 .offset(Dp(x - outset), Dp(y - outset))
                 .size(Dp(w + 2. * outset), Dp(h + 2. * outset))
                 .background_with_shape(
-                    color(if e.drop_target == Some(k) {
-                        TEAL
+                    if e.drop_target == Some(k) {
+                        Ditto::colors().tertiary
                     } else if holder && !selected {
-                        WHITE
+                        color(WHITE)
                     } else {
-                        ACCENT
-                    }),
+                        Ditto::colors().primary
+                    },
                     rounded(radius + outset),
                 )
                 .padding_all(Dp(border))

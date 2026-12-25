@@ -13,25 +13,13 @@ use compost_foundation::modifier::{ClickableArgs, InteractionState};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 // Grounds, from the window up.
-pub const BG: u32 = 0x111118;
-pub const WELL: u32 = 0x121219;
 pub const PANEL: u32 = 0x1a1a24;
-pub const PIECE: u32 = 0x252433;
 // Text and accents.
 pub const INK: u32 = 0xecebf5;
 pub const MUTED: u32 = 0xa9a7c1;
-pub const ACCENT: u32 = 0xbcb1f1;
-pub const ACCENT_BG: u32 = 0x37364b;
-pub const DARK: u32 = 0x1f1650;
-pub const TEAL: u32 = 0x9fd0e0;
-pub const TEAL_BG: u32 = 0x1e4652;
-pub const ON_TEAL_BG: u32 = 0xc7ecf9;
 pub const WARN: u32 = 0xf2c14e;
 pub const WHITE: u32 = 0xffffff;
 pub const BLACK: u32 = 0x000000;
-const STATE: u32 = 0x968cd7;
-const HOVER: f32 = 0.11;
-const PRESSED: f32 = 0.18;
 /// The opacity of anything switched off.
 pub const OFF: f32 = 0.38;
 
@@ -49,8 +37,6 @@ pub mod board {
     /// A key whose light is off.
     pub const UNLIT: [u32; 2] = [0x262532, 0x1f1e2a];
     pub const UNLIT_FOOT: u32 = 0x15141d;
-    /// The unlit colour with its stripes, for a brush that puts a key out.
-    pub const STRIPE: [u32; 2] = [0x14131b, 0x3a3847];
     /// How much of a key shows when the page isn't about it.
     pub const FADED: f32 = 0.3;
     /// Which part of the firmware a key action comes from.
@@ -478,62 +464,6 @@ pub fn legend_at(m: Modifier, s: &str, kind: Type, ink: u32, shadow: bool) {
 pub fn swatch(shade: u32, side: f64, radius: f64) {
     spacer().modifier(size(side, side).background_with_shape(color(shade), rounded(radius)));
 }
-/// A colour to paint with. The one in use turns round inside a ring; no
-/// colour is the striped one, which leaves a key dark.
-pub fn brush(shade: Option<u32>, name: String, chosen: bool, click: impl Fn() + 'static) {
-    const SIDE: f64 = 26.;
-    const GROUND: f64 = 2.;
-    const PITCH: f64 = 31.;
-    let interaction = remember(InteractionState::new);
-    boxed()
-        .modifier(press(size(PITCH, BUTTON), name, true, interaction, click))
-        .alignment(Alignment::Center)
-        .children(move || {
-            let radius = if chosen { SIDE / 2. } else { board::RADIUS };
-            if chosen {
-                let outer = SIDE + 4. * GROUND;
-                spacer().modifier(
-                    size(outer, outer)
-                        .background_with_shape(color(ACCENT), rounded(outer / 2.))
-                        .padding_all(Dp(GROUND))
-                        .background_with_shape(color(BG), rounded(outer / 2. - GROUND)),
-                );
-            }
-            let m = size(SIDE, SIDE);
-            let m = if let Some(shade) = shade {
-                m.background_with_shape(color(shade), rounded(radius))
-            } else {
-                stripes(
-                    m.background_with_shape(color(board::STRIPE[0]), rounded(radius)),
-                    radius,
-                )
-            };
-            spacer().modifier(m.border_with_shape(Dp(HAIR), faint(WHITE, 0.14), rounded(radius)));
-        });
-}
-/// Slanted lines over a small ground, inside its rounded corners.
-fn stripes(m: Modifier, radius: f64) -> Modifier {
-    use compost_components::canvas::{DrawScope, draw_behind};
-    draw_behind(m.clip_shape(rounded(radius)), move |scope: DrawScope| {
-        let step = Dp(1.).to_pixels_f32();
-        let rows = (scope.height / step).ceil() as i32;
-        // Four on, four off along the diagonal, a row at a time.
-        let period = 8. * std::f32::consts::SQRT_2 * step;
-        for row in 0..rows {
-            let y = row as f32 * step;
-            let mut x = (y % period) - period;
-            while x < scope.width {
-                let from = x.max(0.);
-                let to = (x + period / 2.).min(scope.width);
-                if to > from {
-                    scope.draw_rect([from, y], [to - from, step], color(board::STRIPE[1]));
-                }
-                x += period;
-            }
-        }
-    })
-}
-
 /// Presses without Material's 48 dp minimum target, which would push the
 /// design's 28 and 32 dp controls apart.
 pub fn press(
@@ -552,23 +482,29 @@ pub fn press(
         ..Default::default()
     })
 }
-/// The ground of a control, with hover and press laid over it.
-pub fn state_ground(ground: Option<u32>, interaction: State<InteractionState>) -> Color {
-    let (pressed, hovered) = interaction.with(|s| (s.is_pressed(), s.is_hovered()));
-    let layer = if pressed {
-        PRESSED
-    } else if hovered {
-        HOVER
-    } else {
-        0.
-    };
-    ground.map_or(faint(STATE, layer), |rgb| {
-        color(rgb).lerp(&color(STATE), layer)
-    })
+/// A ground that answers the pointer, as every control's does.
+pub fn grounded(
+    m: Modifier,
+    ground: Color,
+    interaction: State<InteractionState>,
+    radius: f64,
+) -> Modifier {
+    let colors = Ditto::colors();
+    let layer = interaction.with(|s| {
+        if s.is_pressed() {
+            colors.state_pressed
+        } else if s.is_hovered() {
+            colors.state_hover
+        } else {
+            Color::TRANSPARENT
+        }
+    });
+    m.background_with_shape(ground, rounded(radius))
+        .background_with_shape(layer, rounded(radius))
 }
 fn ring(m: Modifier, interaction: State<InteractionState>, radius: f64) -> Modifier {
     if interaction.with(|s| s.is_focused() && !s.is_hovered() && !s.is_pressed()) {
-        m.border_with_shape(Dp(EDGE), color(ACCENT), rounded(radius))
+        m.border_with_shape(Dp(EDGE), Ditto::colors().primary, rounded(radius))
     } else {
         m
     }
@@ -577,7 +513,7 @@ fn ring(m: Modifier, interaction: State<InteractionState>, radius: f64) -> Modif
 /// An action to choose from a palette, such as a key: what it is, over its name.
 pub fn tile(
     m: Modifier,
-    ground: u32,
+    ground: Color,
     texts: [String; 2],
     name: String,
     current: bool,
@@ -586,13 +522,10 @@ pub fn tile(
 ) {
     const TITLE: Type = Type(14., 17., 600);
     let interaction = remember(InteractionState::new);
-    let shape = rounded(TILE_RADIUS);
-    let m = m
-        .height(Dp(TILE[1]))
-        .alpha(if enabled { 1. } else { OFF })
-        .background_with_shape(state_ground(Some(ground), interaction), shape);
+    let m = m.height(Dp(TILE[1])).alpha(if enabled { 1. } else { OFF });
+    let m = grounded(m, ground, interaction, TILE_RADIUS);
     let m = if current {
-        m.border_with_shape(Dp(EDGE), color(ACCENT), shape)
+        m.border_with_shape(Dp(EDGE), Ditto::colors().primary, rounded(TILE_RADIUS))
     } else {
         m
     };

@@ -1,6 +1,5 @@
 //! Layout files are separate from the HID editor and its undo stack.
 use super::*;
-use compost_components::modifier::ModifierExt as _;
 use compost_foundation::modifier::InteractionState;
 #[path = "layout_data.rs"]
 mod data;
@@ -413,18 +412,19 @@ fn grid(ui: Ui, w: &Arc<Workspace>, room: f64) {
 fn key(ui: Ui, w: &Workspace, i: usize, m: Modifier, radius: f64, lettered: bool) {
     let k = &w.plan.keys[i];
     let active = w.index == Some(i);
+    let colors = Ditto::colors();
     let (ground, ink) = if active {
-        (ACCENT, DARK)
+        (colors.primary, colors.on_primary)
     } else if w.swap {
-        (TEAL_BG, ON_TEAL_BG)
+        (colors.tertiary_container, colors.on_tertiary_container)
     } else if k.fields[8].is_empty() {
         // No light of its own.
-        (WELL, INK)
+        (colors.well, colors.on_surface)
     } else {
-        (PIECE, INK)
+        (colors.raised, colors.on_surface)
     };
     let interaction = remember(InteractionState::new);
-    let m = m.background_with_shape(state_ground(Some(ground), interaction), rounded(radius));
+    let m = grounded(m, ground, interaction, radius);
     let name = k.id.clone();
     boxed()
         .modifier(press(
@@ -437,9 +437,7 @@ fn key(ui: Ui, w: &Workspace, i: usize, m: Modifier, radius: f64, lettered: bool
         .alignment(Alignment::Center)
         .children(move || {
             if lettered {
-                text(name.clone())
-                    .style(Ditto::types().label)
-                    .color(color(ink));
+                text(name.clone()).style(Ditto::types().label).color(ink);
             }
         });
 }

@@ -298,13 +298,12 @@ pub(super) fn tools(ui: Ui) {
     });
     wrap(move || {
         let e = ui.get();
-        row().children(move || {
+        line_of(GAP_XS, move || {
             let e = ui.get();
             for (i, hsv) in e.config.palette.into_iter().enumerate() {
-                let shade = (hsv[2] > 0).then(|| keymap::rgb(isycat::lighting::rgb(hsv)));
-                brush(
-                    shade,
-                    format!("Colour {}", i + 1),
+                let shade = keymap::rgb(isycat::lighting::rgb(hsv));
+                swatch_button(
+                    color(shade),
                     e.slot == Some(i),
                     move || {
                         ui.with_mut(|s| {
@@ -312,6 +311,7 @@ pub(super) fn tools(ui: Ui) {
                             s.brush = Some(hsv)
                         })
                     },
+                    format!("Colour {}", i + 1),
                 );
             }
         });

@@ -49,7 +49,7 @@ use ditto::{
     ditto_theme, empty_state, field, icon, icon_button, item_list, keycaps, menu, notice_bar,
     number_field, press_pad, progress_bar, property_row, property_rows, read_value, scroll_column,
     search_field, section, segmented_choice, select_field, single_reference_field, state_dot,
-    switch_row, text, text_area, time_ruler, view_switch,
+    swatch_button, switch_row, text, text_area, time_ruler, view_switch,
 };
 use editor::{Editor, Page, Target};
 use isycat::{Config, DEFAULT, KEYS, LEDS};
