@@ -407,24 +407,30 @@ pub(super) fn panel(ui: Ui, width: f64) {
         } else {
             Tone::Quiet
         };
-        state_dot(status, tone);
-        if !detail.is_empty() {
-            note(detail.clone());
-        }
-        if running {
-            progress_bar(
-                percent.map_or(Progress::Unknown, |p| Progress::Share(f32::from(p) / 100.)),
-            );
-            return;
-        }
-        if reviewing {
-            return;
-        }
-        let port = port.clone();
+        let detail = detail.clone();
         row()
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .item_spacing(Dp(GAP_S))
             .children(move || {
+                let detail = detail.clone();
+                column()
+                    .modifier(weight(1.))
+                    .item_spacing(Dp(GAP_XS))
+                    .children(move || {
+                        state_dot(status, tone);
+                        if !detail.is_empty() {
+                            note(detail.clone());
+                        }
+                    });
+                if running {
+                    if let Some(percent) = percent {
+                        text(format!("{percent}%")).style(Ditto::types().label);
+                    }
+                    return;
+                }
+                if reviewing {
+                    return;
+                }
                 if dismissible {
                     icon_button(DittoIcons::CLOSE, "Dismiss firmware message", move || {
                         if discovery_error {
@@ -454,6 +460,11 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 .kind(ButtonKind::Main)
                 .enabled(single && idle && ready);
             });
+        if running {
+            progress_bar(
+                percent.map_or(Progress::Unknown, |p| Progress::Share(f32::from(p) / 100.)),
+            );
+        }
     })
     .modifier(Modifier::new().width(Dp(width)));
     if ports.len() > 1 {
@@ -548,6 +559,26 @@ mod tests {
         ditto_theme(move || crate::workspace(ui, 1120.));
     }
 
+    /// Whether pressing what bears this name would do something. The name and
+    /// the press can stand on two nodes, one within the other.
+    #[cfg(feature = "loader-test")]
+    fn acts(r: &compost_ui::headless::HeadlessRenderer, label: &str) -> bool {
+        use compost_ui::accesskit::Action;
+        let tree = r.inspect_components();
+        let named = tree
+            .matching_label(label)
+            .find_map(|n| n.bounds())
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let (x, y) = (named.x + named.width / 2., named.y + named.height / 2.);
+        tree.nodes().iter().any(|n| {
+            n.semantics()
+                .is_some_and(|s| !s.disabled && s.actions.contains(&Action::Click))
+                && n.bounds().is_some_and(|b| {
+                    (b.x..b.x + b.width).contains(&x) && (b.y..b.y + b.height).contains(&y)
+                })
+        })
+    }
+
     #[cfg(feature = "loader-test")]
     #[test]
     #[ignore = "Requires a graphics adapter"]
@@ -567,13 +598,8 @@ mod tests {
         renderer.render_frames(6);
         let tree = renderer.inspect_components();
         assert!(tree.matching_label("Update mode detected").next().is_some());
-        assert!(tree.matching_label("Choose fallback .bin").next().is_some());
-        let flash = tree
-            .matching_label("Flash firmware")
-            .filter_map(|n| n.semantics())
-            .find(|s| !s.actions.is_empty())
-            .expect("Flash firmware must be actionable");
-        assert!(!flash.disabled);
+        assert!(tree.matching_label("Choose fallback").next().is_some());
+        assert!(acts(&renderer, "Flash firmware"));
         write_png_file(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../target/firmware-screen-detected.png"),
@@ -878,24 +904,23 @@ mod tests {
         for label in ["New firmware", "Fallback", "Update firmware", "74%"] {
             assert!(tree.matching_label(label).next().is_some(), "{label}");
         }
+        // The places and the window's cross have no disabled look: pressing
+        // them is refused while an update runs.
+        for label in ["Keymap", "Lighting", "Advanced options", "Close"] {
+            assert!(tree.matching_label(label).next().is_some(), "{label}");
+        }
         for label in [
             "Device settings",
             "Firmware tools",
-            "Keymap",
-            "Lighting",
-            "Advanced options",
-            "Choose new firmware .bin",
-            "Choose fallback .bin",
+            "Choose firmware",
+            "Choose fallback",
             "Connect keyboard",
-            "Main menu",
+            "Menu",
             "Undo",
             "Redo",
-            "Close",
         ] {
             assert!(
-                tree.matching_label(label)
-                    .filter_map(|n| n.semantics())
-                    .any(|s| s.disabled),
+                tree.matching_label(label).next().is_some() && !acts(&renderer, label),
                 "{label} must remain visible and disabled"
             );
         }
