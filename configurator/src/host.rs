@@ -33,11 +33,8 @@ pub fn bar(ui: Ui) {
             .collect::<Vec<_>>()
     };
     let bar = title_bar("dittoKEYS")
-        .mark(|| {
-            icon(DittoIcons::KEYBOARD)
-                .size(Dp(ICON_L))
-                .tint(Ditto::colors().primary);
-        })
+        .mark(DittoIcons::KEYBOARD)
+        .mark_tint(Ditto::colors().primary)
         .menu(move || pages(ui))
         .history(
             History::new(

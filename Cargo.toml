@@ -13,15 +13,15 @@ panic = "abort"
 # Until Compost 0.2.0 and the ditto components are on crates.io, their pushed commits stand in for them.
 # Dropping this block is all it takes to use the published crates.
 [patch.crates-io]
-compost-ui = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-build = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-components = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-cosmic-text = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-foundation = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-glyphon = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-i18n = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-macros = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-platform = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ui-windows-glyf = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-winit = { git = "https://github.com/isycat/compost", rev = "dbe5caa104f8cb9c347fa317515fa1604c7beb4d" }
-compost-ditto-components = { git = "https://github.com/isycat/compost-ditto-components", rev = "ab935562f4d0e44a73e5716e7499d8afc6f99def" }
+compost-ui = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-build = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-components = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-cosmic-text = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-foundation = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-glyphon = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-i18n = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-macros = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-platform = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ui-windows-glyf = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-winit = { git = "https://github.com/isycat/compost", rev = "743cb1e3a787e61268694af02520dcafacdf8cef" }
+compost-ditto-components = { git = "https://github.com/isycat/compost-ditto-components", rev = "d278b60ce24a690464b6da46386f187a87a20525" }
