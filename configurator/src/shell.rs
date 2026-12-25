@@ -76,7 +76,12 @@ fn device(ui: Ui, enabled: bool) {
         .enabled(enabled);
         let name = name.clone();
         column()
-            .modifier(Modifier::new().width(Dp(frame::NAME)))
+            .modifier(Modifier::new().padding(Padding::new(
+                Dp(0.),
+                Dp(0.),
+                Dp(frame::AFTER_NAME),
+                Dp(0.),
+            )))
             .children(move || {
                 text(name.clone()).style(Ditto::types().label);
                 text(detail).style(Ditto::types().caption).color(quiet());
@@ -161,7 +166,7 @@ fn state(ui: Ui) {
     } else if e.changed() {
         ("Unsent edits", Some(icons::UPLOAD))
     } else if e.connected {
-        state_dot("Saved on keyboard", Tone::Good);
+        state_dot("Saved on keyboard", Tone::Quiet);
         return;
     } else {
         ("Connect keyboard", Some(icons::USB))
@@ -249,6 +254,7 @@ pub(super) fn workspace(ui: Ui, width: f64) {
                         .modifier(Modifier::new().width(Dp(space)).fill_max_height())
                         .children(move || {
                             header(ui, space);
+                            gap(0., GAP);
                             compost_ui::key(page as usize, || {
                                 scroll_column(move || body(ui, page, space))
                                     .modifier(wide().weight(1.))

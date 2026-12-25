@@ -238,33 +238,39 @@ fn file(ui: Ui, kind: Kind) {
     } else {
         "Choose fallback"
     };
-    property_row(title, move || {
-        if selected {
-            icon_button(
-                if new {
-                    DittoIcons::UNDO
-                } else {
-                    DittoIcons::CLOSE
-                },
-                if new {
-                    "Return to included firmware"
-                } else {
-                    "Remove fallback"
-                },
-                move || reset_file(ui, kind),
-            )
-            .enabled(enabled);
-        }
-        let click = move || {
-            if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
-                run_file_action(move || platform::open(ui, kind))
+    let symbol = if new {
+        icons::MEMORY
+    } else {
+        DittoIcons::HISTORY
+    };
+    action_row(symbol, quiet(), title, detail, move || {
+        line_of(GAP_S, move || {
+            if selected {
+                icon_button(
+                    if new {
+                        DittoIcons::UNDO
+                    } else {
+                        DittoIcons::CLOSE
+                    },
+                    if new {
+                        "Return to included firmware"
+                    } else {
+                        "Remove fallback"
+                    },
+                    move || reset_file(ui, kind),
+                )
+                .enabled(enabled);
             }
-        };
-        button(label, click)
-            .icon(DittoIcons::FOLDER_OPEN)
-            .enabled(enabled);
-    })
-    .about(detail);
+            let click = move || {
+                if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
+                    run_file_action(move || platform::open(ui, kind))
+                }
+            };
+            button(label, click)
+                .icon(DittoIcons::FOLDER_OPEN)
+                .enabled(enabled);
+        });
+    });
 }
 
 fn reset_file(ui: Ui, kind: Kind) {
@@ -278,7 +284,7 @@ fn reset_file(ui: Ui, kind: Kind) {
     });
 }
 
-pub(super) fn panel(ui: Ui, width: f64) {
+pub(super) fn panel(ui: Ui) {
     #[cfg(windows)]
     port::watch(ui);
     let (state, ready, idle) = ui.with(|s| {
@@ -396,41 +402,35 @@ pub(super) fn panel(ui: Ui, width: f64) {
     let dismissible = error || (!verified && result.is_some());
     let generation = state.generation;
     let reviewing = state.reviewing();
-    card(move || {
+    joined(move || {
         file(ui, Kind::Firmware);
         file(ui, Kind::Recovery);
         let port = port.clone();
-        let tone = if error {
-            Tone::Failed
+        let (symbol, tint) = if error {
+            (DittoIcons::ERROR, Ditto::colors().error)
         } else if verified {
-            Tone::Good
+            (DittoIcons::CHECK_CIRCLE, Ditto::colors().success)
         } else {
-            Tone::Quiet
+            (icons::USB, quiet())
         };
-        let detail = detail.clone();
-        row()
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .item_spacing(Dp(GAP_S))
-            .children(move || {
-                let detail = detail.clone();
-                column()
-                    .modifier(weight(1.))
-                    .item_spacing(Dp(GAP_XS))
-                    .children(move || {
-                        state_dot(status, tone);
-                        if !detail.is_empty() {
-                            note(detail.clone());
-                        }
-                    });
-                if running {
+        action_row(symbol, tint, status, detail.clone(), move || {
+            if running {
+                line_of(GAP_L, move || {
+                    progress_bar(
+                        percent.map_or(Progress::Unknown, |p| Progress::Share(f32::from(p) / 100.)),
+                    )
+                    .modifier(Modifier::new().width(Dp(BAR)));
                     if let Some(percent) = percent {
                         text(format!("{percent}%")).style(Ditto::types().label);
                     }
-                    return;
-                }
-                if reviewing {
-                    return;
-                }
+                });
+                return;
+            }
+            if reviewing {
+                return;
+            }
+            let port = port.clone();
+            line_of(GAP_S, move || {
                 if dismissible {
                     icon_button(DittoIcons::CLOSE, "Dismiss firmware message", move || {
                         if discovery_error {
@@ -460,13 +460,8 @@ pub(super) fn panel(ui: Ui, width: f64) {
                 .kind(ButtonKind::Main)
                 .enabled(single && idle && ready);
             });
-        if running {
-            progress_bar(
-                percent.map_or(Progress::Unknown, |p| Progress::Share(f32::from(p) / 100.)),
-            );
-        }
-    })
-    .modifier(Modifier::new().width(Dp(width)));
+        });
+    });
     if ports.len() > 1 {
         let ports = ports.clone();
         wrap(move || {
@@ -486,8 +481,9 @@ pub(super) fn panel(ui: Ui, width: f64) {
 }
 /// Saving and restoring what is on the keyboard.
 #[cfg(feature = "loader-test")]
-pub(super) fn recovery(ui: Ui, width: f64) {
-    card(move || {
+pub(super) fn recovery(ui: Ui) {
+    part("Recovery");
+    joined(move || {
         let (state, idle, fallback) = ui.with(|s| {
             let f = &s.files;
             (
@@ -513,33 +509,40 @@ pub(super) fn recovery(ui: Ui, width: f64) {
             "Save the installed firmware as a .bin file"
         };
         let name = port.clone();
-        property_row("Back up firmware", move || {
+        action_row(icons::SAVE, quiet(), "Back up firmware", hint, move || {
             let name = name.clone();
             button("Save backup", move || job::export(ui, name.clone())).enabled(enabled);
-        })
-        .about(hint);
+        });
         let name = port.clone();
         let detail = ui
             .with(|s| s.files.selected_name(Kind::Recovery))
             .unwrap_or_else(|| "Choose a fallback file above".into());
-        property_row("Install fallback", move || {
-            let name = name.clone();
-            button("Review fallback", move || job::fallback(ui, name.clone()))
-                .enabled(enabled && fallback);
-        })
-        .about(detail);
+        action_row(
+            DittoIcons::KEYBOARD,
+            quiet(),
+            "Install fallback",
+            detail,
+            move || {
+                let name = name.clone();
+                button("Review fallback", move || job::fallback(ui, name.clone()))
+                    .enabled(enabled && fallback);
+            },
+        );
         let name = port.clone();
-        property_row("Restore last backup", move || {
-            let name = name.clone();
-            button("Review restore", move || {
-                job::review(ui, name.clone(), true)
-            })
-            .enabled(enabled);
-        })
-        .about("Use the copy saved automatically before flashing");
-    })
-    .title("Recovery")
-    .modifier(Modifier::new().width(Dp(width)));
+        action_row(
+            DittoIcons::UNDO,
+            quiet(),
+            "Restore last backup",
+            "Use the copy saved automatically before flashing",
+            move || {
+                let name = name.clone();
+                button("Review restore", move || {
+                    job::review(ui, name.clone(), true)
+                })
+                .enabled(enabled);
+            },
+        );
+    });
 }
 #[cfg(all(test, bundled, windows))]
 mod tests {

@@ -1159,22 +1159,55 @@ fn firmware_content(ui: Ui, width: f64) {
     sync_bundle(ui);
     #[cfg(any(windows, target_family = "wasm"))]
     {
-        text("Update firmware").style(Ditto::types().heads_up);
-        loader::panel(ui, width);
-        // What an ordinary update never needs starts folded.
-        const MORE: &str = "Advanced options";
-        ditto::with_folds(ditto::Folds::remember([MORE.to_owned()]), || {
-            section(MORE, move || advanced(ui, width))
-        });
+        // What an ordinary update never needs starts out of sight.
+        let more = remember(|| false);
+        firmware_heading(ui, more);
+        loader::panel(ui);
+        if more.get() {
+            advanced(ui, width);
+        }
     }
     #[cfg(not(any(windows, target_family = "wasm")))]
     advanced(ui, width);
+}
+#[cfg(any(windows, target_family = "wasm"))]
+fn firmware_heading(ui: Ui, more: State<bool>) {
+    let open = more.get();
+    let locked = move || ui.with(|s| s.files.firmware_locked());
+    row()
+        .modifier(wide())
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            text("Update firmware")
+                .modifier(weight(1.))
+                .style(Ditto::types().heads_up);
+            button(
+                if open {
+                    "Hide advanced options"
+                } else {
+                    "Advanced options"
+                },
+                move || {
+                    if !locked() {
+                        more.set(!more.get())
+                    }
+                },
+            )
+            .kind(ButtonKind::Text)
+            .icon(if open {
+                DittoIcons::KEYBOARD_ARROW_UP
+            } else {
+                DittoIcons::KEYBOARD_ARROW_DOWN
+            })
+            .enabled(!locked());
+        });
 }
 fn advanced(ui: Ui, width: f64) {
     let expanded = remember(|| false);
     let editable = !ui.with(|s| s.files.firmware_locked());
     #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
-    loader::recovery(ui, width);
+    loader::recovery(ui);
+    part("Export firmware");
     card(move || {
         let protocol = ui.with(|s| s.files.protocol);
         select_protocol(ui);
@@ -1216,12 +1249,16 @@ fn advanced(ui: Ui, width: f64) {
             }
         }
     })
-    .title("Export firmware")
     .modifier(Modifier::new().width(Dp(width)));
     #[cfg(not(any(windows, target_family = "wasm")))]
     card(move || file_controls(ui, Kind::Firmware)).modifier(Modifier::new().width(Dp(width)));
-    card(move || {
-        property_row("Offline simulation", move || {
+    part("Tools");
+    action_row(
+        icons::SCIENCE,
+        quiet(),
+        "Offline simulation",
+        "Test an update without changing the keyboard.",
+        move || {
             button(
                 if expanded.get() {
                     "Hide simulation"
@@ -1231,11 +1268,8 @@ fn advanced(ui: Ui, width: f64) {
                 move || expanded.set(!expanded.get()),
             )
             .enabled(editable);
-        })
-        .about("Test an update without changing the keyboard.");
-    })
-    .title("Tools")
-    .modifier(Modifier::new().width(Dp(width)));
+        },
+    );
     if expanded.get() {
         simulation::panel(ui, width);
     }

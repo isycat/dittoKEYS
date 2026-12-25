@@ -8,6 +8,7 @@ use compost_components::{
     modifier::ModifierExt as _,
     shape_def::{RoundedCorner, Shape},
 };
+pub use compost_foundation::modifier::Padding;
 use compost_foundation::modifier::{ClickableArgs, InteractionState};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -115,8 +116,9 @@ pub mod frame {
     /// The least window that has a rail rather than a bar at its foot.
     pub const RAIL_FROM: f64 = 600.;
     pub const HEADER: f64 = 42.;
-    /// The keyboard's name, so the lock lights never move.
-    pub const NAME: f64 = 214.;
+    /// What stands between the keyboard's name and its state, over the row's
+    /// own gap.
+    pub const AFTER_NAME: f64 = 24.;
     pub const NOTICE: f64 = 660.;
 }
 
@@ -156,6 +158,8 @@ pub const LABEL: f64 = 96.;
 /// The same column where the names are longer.
 pub const NAMES_WIDE: f64 = 124.;
 pub const NAMES_LONG: f64 = 176.;
+/// How far a job is, at the end of its row.
+pub const BAR: f64 = 180.;
 /// A page read from top to bottom, such as an update.
 pub const COLUMN: f64 = 840.;
 /// Source code on its own page, and inside a card.
@@ -293,6 +297,53 @@ pub fn outcome(result: Result<String, String>) {
 /// The room inside a card of this width.
 pub fn inside(width: f64) -> f64 {
     width - 2. * CARD_PAD
+}
+/// A step or an action with how it stands: a picture, what it is, and its
+/// button. Rows that belong together stand in [`joined`].
+pub fn action_row(
+    symbol: Symbol,
+    tint: Color,
+    name: &'static str,
+    detail: impl Into<String>,
+    action: impl Fn() + 'static,
+) {
+    const LEAST: f64 = 44.;
+    let (detail, action) = (detail.into(), Rc::new(action));
+    card(move || {
+        let (detail, action) = (detail.clone(), action.clone());
+        row()
+            .modifier(wide().default_min_size(Dp(0.), Dp(LEAST)))
+            .item_spacing(Dp(CARD_ICON_GAP))
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(move || {
+                icon(symbol).size(Dp(ICON_L)).tint(tint);
+                let detail = detail.clone();
+                column()
+                    .modifier(weight(1.))
+                    .item_spacing(Dp(EDGE))
+                    .children(move || {
+                        text(name).style(Ditto::types().label);
+                        if !detail.is_empty() {
+                            note(detail.clone());
+                        }
+                    });
+                action();
+            });
+    })
+    .kind(CardKind::Item);
+}
+/// Rows that belong together, two apart.
+pub fn joined(rows: impl Fn() + 'static) {
+    column()
+        .modifier(wide())
+        .item_spacing(Dp(EDGE))
+        .children(rows);
+}
+/// The name of a part of a page, over its cards.
+pub fn part(name: &'static str) {
+    text(name)
+        .modifier(Modifier::new().padding(Padding::new(Dp(0.), Dp(GAP), Dp(0.), Dp(0.))))
+        .style(Ditto::types().title);
 }
 /// A card's title with something at its end.
 pub fn titled(name: impl Into<String>, end: impl Fn() + 'static) {
