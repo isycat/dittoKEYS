@@ -298,7 +298,9 @@ fn monitor_transition() {
         let diff = fresh
             .chunks_exact(4)
             .zip(pixels.chunks_exact(4))
-            .filter(|(a, b)| a != b)
+            // The fade at the page's edge may round a see-through ground one
+            // step of 255 apart, which nobody can see.
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 1))
             .count();
         println!("{name}: {count} key bounds differ, {diff} pixels differ");
         compost_ui::headless::write_png_file(
