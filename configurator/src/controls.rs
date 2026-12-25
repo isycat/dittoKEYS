@@ -158,6 +158,7 @@ pub const LABEL: f64 = 96.;
 /// The same column where the names are longer.
 pub const NAMES_WIDE: f64 = 124.;
 pub const NAMES_LONG: f64 = 176.;
+pub const NAMES_LONGEST: f64 = 204.;
 /// How far a job is, at the end of its row.
 #[cfg(any(windows, target_family = "wasm"))]
 pub const BAR: f64 = 180.;

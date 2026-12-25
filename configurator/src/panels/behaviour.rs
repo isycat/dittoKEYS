@@ -347,6 +347,10 @@ fn assignments(config: &Config, code: u16) -> String {
 }
 
 pub(super) fn dance(ui: Ui, w: f64) {
+    // The window's name is the board's own and longer than the page's others.
+    property_rows(move || dance_card(ui, w)).names(LabelColumn::remember(Dp(NAMES_LONGEST)));
+}
+fn dance_card(ui: Ui, w: f64) {
     card(move || {
         let s = ui.with(|s| s.config.settings);
         for (i, code) in s.dance.into_iter().enumerate() {
