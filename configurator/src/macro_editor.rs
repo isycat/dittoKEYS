@@ -399,8 +399,11 @@ pub fn actions(ui: Ui, w: f64) {
         let wrong = text.is_none() && !e.sequence.text.is_empty();
         let typed = e.sequence.text.clone();
         property_row("US keyboard text", move || {
-            typed_area(&typed, "US keyboard text", 1, move |v| {
-                ui.with_mut(|s| s.sequence.text = v)
+            let typed = typed.clone();
+            boxed().modifier(weight(1.)).children(move || {
+                typed_area(&typed, "US keyboard text", 1, move |v| {
+                    ui.with_mut(|s| s.sequence.text = v)
+                })
             });
             let text = text.clone();
             let ready = text.is_some();

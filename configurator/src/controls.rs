@@ -61,7 +61,8 @@ pub mod board {
 
     // The drawing at its full size, in dp. It scales with the pitch.
     pub const WIDEST: f64 = 1138.;
-    pub const NARROWEST: f64 = 600.;
+    /// The least window has room for this much.
+    pub const NARROWEST: f64 = 540.;
     pub const PITCH: f64 = 60.;
     pub const PAD: f64 = 14.;
     pub const SPACE: f64 = 5.;
@@ -151,7 +152,10 @@ pub const PARENT: f64 = 96.;
 /// A firmware file and its button.
 pub const TRAY: f64 = 260.;
 /// The label column in front of a field.
-pub const LABEL: f64 = 104.;
+pub const LABEL: f64 = 96.;
+/// The same column where the names are longer.
+pub const NAMES_WIDE: f64 = 124.;
+pub const NAMES_LONG: f64 = 176.;
 /// A page read from top to bottom, such as an update.
 pub const COLUMN: f64 = 840.;
 /// Source code on its own page, and inside a card.

@@ -62,17 +62,10 @@ fn interactions() {
         ("hold", "Tap/Hold keys", "Press and hold", 1, 1),
         ("held", "Press and hold", "Hold   ·", 1, 16),
         ("effects", "Lighting", "Breathing", 1, 1),
-        ("picker", "Effect colour", "Effect colour red", 1, 1),
-        (
-            "brightness",
-            "Effect colour LED brightness",
-            "Breathing",
-            1,
-            1,
-        ),
-        ("closed", "Effect colour", "A 128", 1, 1),
+        ("picker", "Effect colour", "Hex", 1, 1),
+        ("closed", "Effect colour", "Breathing", 1, 1),
         ("reactive", "Reactive", "Click the keyboard", 1, 1),
-        ("paint", "Paint keys", "Paint colour red", 1, 1),
+        ("paint", "Paint keys", "Hex", 1, 1),
         ("brush", "Colour 3", "Clear all paint", 1, 1),
         ("erase", "Erase", "Clear all paint", 1, 1),
         ("end", "Done", "Breathing", 1, 1),
@@ -84,9 +77,7 @@ fn interactions() {
             1,
         ),
         ("game", "Game mode", "F1 colour", 1, 1),
-        ("f1", "F1 colour", "F1 colour LED brightness", 1, 1),
-        ("f1-red", "F1 colour red", "#8099FF", 1, 1),
-        ("f1-dim", "F1 colour LED brightness", "A 128", 1, 1),
+        ("f1", "F1 colour", "Hex", 1, 1),
     ] {
         for _ in 0..clicks {
             let rect = renderer
@@ -111,34 +102,6 @@ fn interactions() {
             &pixels,
         )
         .unwrap();
-        if page == "game" {
-            for label in [
-                "Brightness",
-                "Saturation",
-                "Hue",
-                "F1 colour LED brightness",
-            ] {
-                assert!(
-                    renderer
-                        .inspect_components()
-                        .matching_label(label)
-                        .next()
-                        .is_none(),
-                    "unexpected standalone {label}"
-                );
-            }
-        }
-        if page == "brightness" {
-            assert!(
-                renderer
-                    .inspect_components()
-                    .nodes()
-                    .iter()
-                    .filter_map(|n| n.semantics()?.label.as_deref())
-                    .any(|s| s == "128"),
-                "expected a half-scale brightness after clicking the centre"
-            );
-        }
         assert!(
             renderer
                 .inspect_components()

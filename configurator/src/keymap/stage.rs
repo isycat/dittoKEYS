@@ -767,6 +767,7 @@ pub fn stage(ui: Ui, width: f64) {
                             } else {
                                 MainAxisAlignment::Start
                             })
+                            .item_spacing(Dp(GAP))
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .children(move || toolbar(ui, shown));
                     });

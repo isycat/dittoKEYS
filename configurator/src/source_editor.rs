@@ -1181,17 +1181,23 @@ mod rendering {
             ("Game mode", "Light F1 in game mode"),
             ("Light F1 in game mode", "Discard edit"),
             ("Undo source edit", "Redo source edit"),
-            ("Back to layout", "Edit source files"),
+            ("< Hardware layout", "Edit source files"),
             ("Edit source files", "features.yaml"),
             ("Hardware layout", "hardware_layout.yaml"),
             ("Use in layout preview", "Edit source files"),
         ] {
-            let b = renderer
-                .inspect_components()
-                .matching_label(action)
-                .filter_map(|n| n.bounds())
-                .last()
-                .unwrap_or_else(|| panic!("Missing {action}"));
+            // The way back stands first on the page, over a file of that name.
+            let back = action.strip_prefix("< ");
+            let tree = renderer.inspect_components();
+            let mut found = tree
+                .matching_label(back.unwrap_or(action))
+                .filter_map(|n| n.bounds());
+            let b = if back.is_some() {
+                found.next()
+            } else {
+                found.last()
+            }
+            .unwrap_or_else(|| panic!("Missing {action}"));
             let x = if action == "Light F1 in game mode" {
                 width as f32 - 44.
             } else {

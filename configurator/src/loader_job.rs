@@ -430,15 +430,17 @@ pub(in super::super) fn controls(ui: Ui, state: &Check) {
     }
     #[cfg(test)]
     if state.review_example {
-        review_details(
-            ui,
-            shown,
-            "Install bundled Native HID + VIA with stock defaults".into(),
-            0x12345678,
-            false,
-            false,
-            || panic!("fixture only"),
-        );
+        compost_ui::key(shown, || {
+            review_details(
+                ui,
+                shown,
+                "Install bundled Native HID + VIA with stock defaults".into(),
+                0x12345678,
+                false,
+                false,
+                || panic!("fixture only"),
+            )
+        });
         return;
     }
     if let Some(a) = &state.approval {
@@ -468,15 +470,17 @@ pub(in super::super) fn controls(ui: Ui, state: &Check) {
                 )
             })
         };
-        review_details(
-            ui,
-            shown,
-            label,
-            u32::from_be_bytes(a.id.uid[12..].try_into().unwrap()),
-            a.id.hardware_boot_protected(),
-            mode == Mode::Restore,
-            move || start(ui, mode, name.clone(), Some(shown)),
-        );
+        compost_ui::key(shown, || {
+            review_details(
+                ui,
+                shown,
+                label,
+                u32::from_be_bytes(a.id.uid[12..].try_into().unwrap()),
+                a.id.hardware_boot_protected(),
+                mode == Mode::Restore,
+                move || start(ui, mode, name.clone(), Some(shown)),
+            )
+        });
     }
 }
 

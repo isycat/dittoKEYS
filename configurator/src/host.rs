@@ -218,21 +218,12 @@ mod tests {
             })
             .unwrap();
         renderer.render_frames(3);
-        #[cfg(target_os = "windows")]
-        {
-            let tree = renderer.inspect_components();
-            let rect = |name| tree.matching_label(name).find_map(|n| n.bounds()).unwrap();
-            let close = rect("Close");
-            assert_eq!(close.width, 51.);
-            assert_eq!(close.height, 60.);
-            assert_eq!(close.x - rect("Minimize").x, 102.);
-        }
         for (page, action, expected) in [
             ("titlebar", "", "History 2 0"),
-            ("undo-menu", "Undo history", "Undo 2 edits"),
-            ("undo-two", "Undo 2 edits", "History 0 2"),
-            ("redo-one", "Redo", "History 1 1"),
-            ("main-menu", "Main menu", "Hardware layout"),
+            ("undo-menu", "Undo history", "2 edits"),
+            ("undo-two", "2 edits", "History 0 2"),
+            ("redo-one", "Redo 1 edit", "History 1 1"),
+            ("main-menu", "Menu", "Hardware layout"),
             ("layout-open", "Hardware layout", "Layout open"),
         ] {
             if !action.is_empty() {

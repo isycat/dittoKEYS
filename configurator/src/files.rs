@@ -1342,6 +1342,7 @@ fn advanced(ui: Ui, width: f64) {
             }
         }
     })
+    .title("Export firmware")
     .modifier(Modifier::new().width(Dp(width)));
     #[cfg(not(any(windows, target_family = "wasm")))]
     card(move || file_controls(ui, Kind::Firmware)).modifier(Modifier::new().width(Dp(width)));

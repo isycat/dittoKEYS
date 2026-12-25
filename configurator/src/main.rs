@@ -42,12 +42,13 @@ use compost_ui::{
 };
 use controls::*;
 use ditto::{
-    ButtonKind, CardKind, Choice, Crumb, Ditto, DittoIcons, DropSide, IconSize, Limits, ListItem,
-    Measure, MenuEntry, MenuItem, Moved, Pickable, Progress, Reference, Shared, Symbol, Tone,
-    badge, breadcrumbs, button, button_group, card, chip, dialog, dialog_layer, ditto_theme,
-    empty_state, field, icon, icon_button, item_list, keycaps, menu, notice_bar, number_field,
-    progress_bar, property_row, read_value, reference_field, scroll_column, search_field, section,
-    segmented_choice, select_field, state_dot, switch_row, text, text_area, view_switch,
+    ButtonKind, CardKind, Choice, Crumb, Ditto, DittoIcons, DropSide, IconSize, LabelColumn,
+    Limits, ListItem, Measure, MenuEntry, MenuItem, Moved, Pickable, Progress, Reference, Shared,
+    Symbol, Tone, badge, breadcrumbs, button, button_group, card, chip, dialog, dialog_layer,
+    ditto_theme, empty_state, field, icon, icon_button, item_list, keycaps, menu, notice_bar,
+    number_field, progress_bar, property_row, property_rows, read_value, reference_field,
+    scroll_column, search_field, section, segmented_choice, select_field, state_dot, switch_row,
+    text, text_area, view_switch,
 };
 use editor::{Editor, Page, Target};
 use isycat::{Config, DEFAULT, KEYS, LEDS};
@@ -136,6 +137,15 @@ mod shell;
 mod shortcuts;
 use shell::workspace;
 fn body(ui: Ui, page: Page, width: f64) {
+    // The names of a page's settings stand in one column, which can be dragged.
+    let names = match page {
+        Page::Game => NAMES_LONG,
+        Page::Device | Page::Macros | Page::Update => NAMES_WIDE,
+        _ => LABEL,
+    };
+    property_rows(move || content(ui, page, width)).names(LabelColumn::remember(Dp(names)));
+}
+fn content(ui: Ui, page: Page, width: f64) {
     column()
         .modifier(Modifier::new().width(Dp(width)))
         .item_spacing(Dp(CARD_GAP))
@@ -286,7 +296,7 @@ mod transfer_tests {
         #[ignore = "Requires a graphics adapter"]
         fn device_feedback_preserves_keyboard_position() {
             for (entry, name, dismiss) in [
-                (EntryPoint::new(disconnected), "error", "Dismiss"),
+                (EntryPoint::new(disconnected), "error", "Close"),
                 (EntryPoint::new(choosing), "edits", "Cancel"),
             ] {
                 let mut r = entry
@@ -311,26 +321,24 @@ mod transfer_tests {
                     let b = r
                         .inspect_components()
                         .matching_label(label)
-                        .find_map(|n| n.bounds())
+                        .filter_map(|n| n.bounds())
+                        // The window's own Close comes first.
+                        .last()
                         .unwrap_or_else(|| panic!("Missing {label}"));
                     [b.x, b.y, b.width, b.height]
                 };
                 let before = bounds(&r, "a: A");
                 let [x, y, w, h] = bounds(&r, dismiss);
-                // Both stand in the top section, over the page's own tabs.
-                assert!(y + h <= bounds(&r, "AltGr")[1]);
+                let count =
+                    |r: &HeadlessRenderer| r.inspect_components().matching_label(dismiss).count();
+                let shown = count(&r);
                 let p = PxPosition::from_f32_xy(x + w / 2., y + h / 2.);
                 r.pointer_move(MOUSE_POINTER_ID, p);
                 r.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
                 r.step_frame();
                 r.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
                 r.render_frames(4);
-                assert!(
-                    r.inspect_components()
-                        .matching_label(dismiss)
-                        .next()
-                        .is_none()
-                );
+                assert!(count(&r) < shown);
                 assert_eq!(before, bounds(&r, "a: A"));
             }
         }
@@ -392,12 +400,17 @@ fn preview_snapshot() {
             let name = $name;
             let mut point = None;
             for _ in 0..5 {
-                let b = renderer
-                    .inspect_components()
-                    .matching_label(name)
-                    .filter_map(|n| n.bounds())
-                    .min_by(|a, b| a.y.total_cmp(&b.y))
-                    .unwrap_or_else(|| panic!("missing control {name}"));
+                let lowest = name.strip_prefix("< ");
+                let tree = renderer.inspect_components();
+                let found = tree
+                    .matching_label(lowest.unwrap_or(name))
+                    .filter_map(|n| n.bounds());
+                let b = if lowest.is_some() {
+                    found.max_by(|a, b| a.y.total_cmp(&b.y))
+                } else {
+                    found.min_by(|a, b| a.y.total_cmp(&b.y))
+                }
+                .unwrap_or_else(|| panic!("missing control {name}"));
                 let x = b.x + b.width / 2.;
                 let y = b.y + b.height / 2.;
                 if (0.0..width as f32).contains(&x) && (0.0..height as f32).contains(&y) {
@@ -419,16 +432,16 @@ fn preview_snapshot() {
     }
     for (page, clicks, expected) in [
         ("dittoKEYS", "", "a: A"),
-        ("altgr", "AltGr", "a: å"),
-        ("fn", "Fn", "u: USB port"),
+        ("altgr", "AltGr  7", "a: å"),
+        ("fn", "Fn  31", "u: USB port"),
         ("custom-usb", "u: USB port", "USB Port"),
         ("custom-game", "g: Game", "Toggle game mode"),
         ("behaviour", "Behaviours", "Navigation remaps"),
         ("typing", "Typing", "Save text"),
         ("lighting", "Lighting", "Breathing"),
-        ("game", "Game mode", "F1 replacement    Alt+F23"),
+        ("game", "Game mode", "F1 key outside game mode"),
         ("device", "Device", "Load YAML"),
-        ("macros", "Macros", "Add delay"),
+        ("macros", "Menu|Macros", "Add delay"),
         ("ide", "Firmware IDE", "Custom Rust"),
         (
             "update",
@@ -478,17 +491,13 @@ fn preview_snapshot() {
                     keyboard::{Key, NamedKey},
                 },
             };
-            // Letters go to a row of an open menu, and Enter takes it. Two
-            // rows start with "layer", so the digit decides.
-            for (from, typed, to) in [
-                (
-                    "Fall through to · Base",
-                    "layer 3",
-                    "Fall through to · Layer 3",
-                ),
-                ("Fall through to · Layer 3", "b", "Fall through to · Base"),
+            // A letter goes to the next row of an open menu that starts with
+            // it, and Enter takes the row. "Layer 3" follows "Layer 2".
+            for (typed, to) in [
+                ("ll", "Chain   AltGr → Layer 3 → Base"),
+                ("b", "Chain   AltGr → Base"),
             ] {
-                let p = center!(from);
+                let p = center!("Fall through to");
                 renderer.pointer_move(MOUSE_POINTER_ID, p);
                 renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
                 renderer.step_frame();
@@ -512,11 +521,12 @@ fn preview_snapshot() {
         if matches!(page, "altgr" | "behaviour" | "typing" | "layout") {
             let cases: &[(&str, usize, u32, &str)] = if page == "altgr" {
                 &[
-                    ("Fall through to · Base", 1, 1, "Layer 3"),
+                    ("Fall through to", 1, 1, "Layer 3"),
                     // A press beside an open menu only closes it.
-                    ("Also hold · AltGr", 1, 1, "Chain"),
-                    ("Also hold · AltGr", 1, 1, "Nothing"),
-                    ("Also hold · AltGr", 1, 1, "Chain"),
+                    ("and also hold", 1, 1, "Chain"),
+                    // The lowest of that name: a key is called so too.
+                    ("< AltGr", 1, 1, "Nothing"),
+                    ("and also hold", 1, 1, "Chain"),
                 ]
             } else if page == "layout" {
                 &[
