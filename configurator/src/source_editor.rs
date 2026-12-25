@@ -822,13 +822,6 @@ fn files_card(ui: Ui, width: f64) {
         })
         .modifier(wide());
         let dirty = p.draft().is_some_and(|d| !d.edits.is_empty());
-        #[cfg(not(any(windows, target_family = "wasm")))]
-        for (kind, label) in [
-            (Kind::Board, "Open from full path"),
-            (Kind::Profile, "New export path"),
-        ] {
-            path_row(ui, kind as usize, label);
-        }
         wrap(move || {
             button("Open YAML", move || {
                 edit(ui, |w| w.project.message = None);

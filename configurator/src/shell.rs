@@ -92,6 +92,9 @@ fn dismiss(ui: Ui) {
 
 /// The questions that must be answered before going on.
 pub(super) fn dialogs(ui: Ui) {
+    if files::picker(ui) {
+        return;
+    }
     let running = ui.with(|s| s.files.loader_running());
     if ui.with(|s| s.request_read && !s.busy) && !running {
         // Connecting while edits wait.

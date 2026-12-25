@@ -21,16 +21,6 @@ enum Kind {
     Layout,
     Board,
 }
-/// Every kind, where its number says.
-#[cfg(not(any(windows, target_family = "wasm")))]
-const KINDS: [Kind; 6] = [
-    Kind::Profile,
-    Kind::Firmware,
-    Kind::Recovery,
-    Kind::ViaLayout,
-    Kind::Layout,
-    Kind::Board,
-];
 impl Kind {
     fn limit(self) -> usize {
         match self {
@@ -50,9 +40,22 @@ pub struct Files {
     protocol: Protocol,
     defaults: Option<Prepared>,
     exported: Option<Result<String>>,
-    #[cfg(not(any(windows, target_family = "wasm")))]
-    paths: [String; 6],
+    /// What the file picker is up for, and the directory each kind was last
+    /// found in.
+    #[cfg(not(target_family = "wasm"))]
+    asking: Option<Ask>,
+    #[cfg(not(target_family = "wasm"))]
+    last: [Option<String>; 6],
     result: [Option<Result<String>>; 6],
+}
+/// A file that a worker waits for. Nothing in reply means none was chosen.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+struct Ask {
+    kind: Kind,
+    /// The name to save as, or none to open one.
+    save: Option<String>,
+    reply: std::sync::mpsc::Sender<Option<std::path::PathBuf>>,
 }
 /// Retain the exact (possibly failed) preparation for this editor revision.
 /// A failed preparation must never turn into an export of the stock image.
@@ -253,7 +256,9 @@ impl Protocol {
 }
 pub fn protocol_picker(ui: Ui) {
     sync_bundle(ui);
-    property_row("Protocol", move || protocol_choice(ui));
+    // The three names need more room than a column of names leaves them.
+    text("Protocol").color(quiet());
+    protocol_choice(ui);
     protocol_warning(ui);
 }
 fn select_protocol(ui: Ui) {
@@ -440,10 +445,6 @@ fn build_card(ui: Ui, width: f64, full: bool) {
                     s.files.simulation.custom_changed();
                 })
             }).enabled(!b.running);
-        #[cfg(not(any(windows, target_family = "wasm")))]
-        if full {
-            path_row(ui, 1, "Full path to new .bin file");
-        }
         let ready = matches!(b.outcome, Some(Ok(_)));
         let edited = b.source.is_some();
         wrap(move || {
@@ -722,228 +723,112 @@ mod platform {
         io::{Read, Write},
         path::PathBuf,
     };
-    #[cfg(not(windows))]
-    fn path(ui: Ui, kind: Kind, _filename: Option<&str>) -> Result<Option<PathBuf>> {
-        let path =
-            ui.with(|s| PathBuf::from(s.files.paths[kind as usize].trim().trim_matches('"')));
-        if !path.is_absolute() {
-            return Err("Enter the full path to a file.".into());
-        }
-        Ok(Some(path))
-    }
-    #[cfg(windows)]
-    mod firmware_picker {
-        use super::*;
-        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-        use windows::{
-            Win32::{
-                Foundation::ERROR_CANCELLED,
-                System::Com::*,
-                UI::Shell::{Common::COMDLG_FILTERSPEC, *},
-            },
-            core::{GUID, HRESULT, PCWSTR, w},
-        };
-
-        struct Picker {
-            id: GUID,
-            title: PCWSTR,
-            filter: PCWSTR,
-            all_files: bool,
-        }
-
-        // Stable shell identities isolate Windows' last visited folder for
-        // each picker. No path, file handle or filename in app preferences.
-        fn picker(kind: Kind) -> Option<Picker> {
-            match kind {
-                Kind::Firmware => Some(Picker {
-                    id: GUID::from_u128(0xa652eb94_4ca8_46cf_9b6c_2749283e8779),
-                    title: w!("New firmware"),
-                    filter: w!("*.bin;*.elf"),
-                    all_files: true,
-                }),
-                Kind::Recovery => Some(Picker {
-                    id: GUID::from_u128(0xdcd4d324_adf2_4ae4_8728_c2b75e1e4d73),
-                    title: w!("Fallback"),
-                    filter: w!("*.bin"),
-                    all_files: false,
-                }),
-                _ => None,
-            }
-        }
-
-        struct Apartment;
-        impl Drop for Apartment {
-            fn drop(&mut self) {
-                // SAFETY: constructed only after successful STA initialization.
-                unsafe { CoUninitialize() };
-            }
-        }
-
-        fn accepted(result: windows::core::Result<()>) -> windows::core::Result<bool> {
-            match result {
-                Ok(()) => Ok(true),
-                Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(false),
-                Err(e) => Err(e),
-            }
-        }
-
-        fn choose(picker: Picker) -> windows::core::Result<Option<PathBuf>> {
-            // SAFETY: this synchronous dialog runs in a dedicated file-action
-            // worker. All COM objects drop before the apartment, string inputs
-            // are static and the shell-allocated result is copied then freed.
-            unsafe {
-                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
-                let _apartment = Apartment;
-                let dialog: IFileOpenDialog =
-                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-                dialog.SetClientGuid(&picker.id)?;
-                dialog.SetTitle(picker.title)?;
-                dialog.SetOptions(
-                    dialog.GetOptions()?
-                        | FOS_DONTADDTORECENT
-                        | FOS_FORCEFILESYSTEM
-                        | FOS_FILEMUSTEXIST
-                        | FOS_PATHMUSTEXIST
-                        | FOS_NOCHANGEDIR,
-                )?;
-                let filters = [
-                    COMDLG_FILTERSPEC {
-                        pszName: picker.title,
-                        pszSpec: picker.filter,
-                    },
-                    COMDLG_FILTERSPEC {
-                        pszName: w!("All files"),
-                        pszSpec: w!("*.*"),
-                    },
-                ];
-                dialog.SetFileTypes(&filters[..if picker.all_files { 2 } else { 1 }])?;
-                if !accepted(dialog.Show(None))? {
-                    return Ok(None);
-                }
-                let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-                let path = OsString::from_wide(name.as_wide());
-                CoTaskMemFree(Some(name.0.cast()));
-                Ok(Some(PathBuf::from(path)))
-            }
-        }
-
-        pub(super) fn open(kind: Kind) -> Option<Result<Option<PathBuf>>> {
-            picker(kind).map(|p| {
-                choose(p).map_err(|e| format!("Windows dialog failed ({:#010X}).", e.code().0))
+    /// Puts the file picker up and waits for its answer, off the interface's
+    /// thread.
+    fn path(ui: Ui, kind: Kind, save: Option<&str>) -> Option<PathBuf> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        ui.with_mut(|s| {
+            s.files.asking = Some(Ask {
+                kind,
+                save: save.map(str::to_owned),
+                reply,
             })
-        }
-
-        #[cfg(test)]
-        mod tests {
-            use super::*;
-            #[test]
-            fn separate_folder_history_for_firmware_and_fallback() {
-                assert_ne!(
-                    picker(Kind::Firmware).unwrap().id,
-                    picker(Kind::Recovery).unwrap().id
-                );
-                assert!(picker(Kind::Profile).is_none());
-            }
-            #[test]
-            fn cancellation_is_distinct_from_picker_failure() {
-                use windows::core::Error;
-                assert!(accepted(Ok(())).unwrap());
-                assert!(
-                    !accepted(Err(Error::from_hresult(HRESULT::from_win32(
-                        ERROR_CANCELLED.0
-                    ))))
-                    .unwrap()
-                );
-                assert!(accepted(Err(Error::from_hresult(HRESULT::from_win32(5)))).is_err());
-            }
-        }
+        });
+        answer.recv().ok().flatten()
     }
-
-    #[cfg(windows)]
-    fn path(_: Ui, kind: Kind, filename: Option<&str>) -> Result<Option<PathBuf>> {
-        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-        use windows_sys::Win32::UI::Controls::Dialogs::*;
-        if filename.is_none()
-            && let Some(result) = firmware_picker::open(kind)
-        {
-            return result;
-        }
-        let mut path = vec![0u16; 32768];
-        let save = filename.is_some();
-        let extension = filename
-            .and_then(|s| s.rsplit_once('.'))
-            .map(|(_, ext)| ext);
-        if let Some(name) = filename {
-            for (p, c) in path.iter_mut().zip(name.encode_utf16()) {
-                *p = c
-            }
-        }
-        let filter = match (kind, extension) {
-            (Kind::Profile, _) => "dittoKEYS profile (*.yaml)\0*.yaml\0\0",
-            (Kind::Layout | Kind::Board, _) => "Board YAML (*.yaml)\0*.yaml\0\0",
-            (Kind::ViaLayout, _) => {
-                "VIA layout (*.layout.json)\0*.layout.json\0JSON files (*.json)\0*.json\0\0"
-            }
-            (Kind::Recovery, _) => "Fallback (*.bin)\0*.bin\0\0",
-            (_, Some("json")) => "VIA definition (*.json)\0*.json\0\0",
-            (_, Some("bin")) => "Firmware (*.bin)\0*.bin\0\0",
-            _ => "Firmware (*.bin, *.elf)\0*.bin;*.elf\0All files\0*.*\0\0",
-        }
-        .encode_utf16()
-        .collect::<Vec<_>>();
-        let suffix = extension
-            .unwrap_or_default()
-            .encode_utf16()
-            .chain([0])
-            .collect::<Vec<_>>();
-        let mut dialog = OPENFILENAMEW {
-            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            lpstrFile: path.as_mut_ptr(),
-            nMaxFile: path.len() as u32,
-            lpstrFilter: filter.as_ptr(),
-            nFilterIndex: 1,
-            lpstrDefExt: if save {
-                suffix.as_ptr()
-            } else {
-                std::ptr::null()
-            },
-            Flags: OFN_EXPLORER
-                | OFN_NOCHANGEDIR
-                | OFN_DONTADDTORECENT
-                | OFN_HIDEREADONLY
-                | OFN_PATHMUSTEXIST
-                | if save { 0 } else { OFN_FILEMUSTEXIST },
-            ..Default::default()
-        };
-        // SAFETY: the UTF-16 strings are NUL-terminated, the filter is double-terminated,
-        // and all buffers outlive this synchronous call. nMaxFile is in UTF-16 units.
-        let chosen = unsafe {
-            if save {
-                GetSaveFileNameW(&mut dialog)
-            } else {
-                GetOpenFileNameW(&mut dialog)
-            }
-        };
-        if chosen == 0 {
-            // SAFETY: no preconditions, reads this thread's most recent common-dialog error.
-            let code = unsafe { CommDlgExtendedError() };
-            return if code == 0 {
-                Ok(None)
-            } else {
-                Err(format!("Windows dialog failed (0x{code:X})."))
+    fn answer(ui: Ui, path: Option<PathBuf>) {
+        ui.with_mut(|s| {
+            let Some(ask) = s.files.asking.take() else {
+                return;
             };
-        }
-        let len = path
-            .iter()
-            .position(|&v| v == 0)
-            .ok_or("Path is too long.")?;
-        Ok(Some(PathBuf::from(OsString::from_wide(&path[..len]))))
+            if let Some(directory) = path.as_ref().and_then(|p| p.parent()) {
+                s.files.last[ask.kind as usize] = Some(directory.to_string_lossy().into_owned());
+            }
+            let _ = ask.reply.send(path);
+        });
+    }
+    /// The file picker, while a file is asked for.
+    pub fn picker(ui: Ui) -> bool {
+        use ditto::{FileBrowser, FileChoice, FileKind, FileWork, file_picker};
+        let Some(ask) = ui.with(|s| s.files.asking.clone()) else {
+            return false;
+        };
+        let ending = ask
+            .save
+            .as_deref()
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, ending)| ending);
+        let (title, kinds) = match (ask.kind, ending) {
+            (Kind::Profile, None) => (
+                "Load YAML",
+                vec![FileKind::new("dittoKEYS profile", [".yaml"])],
+            ),
+            (Kind::Profile, _) => (
+                "Export YAML",
+                vec![FileKind::new("dittoKEYS profile", [".yaml"])],
+            ),
+            (Kind::Layout, None) => (
+                "Open hardware layout",
+                vec![FileKind::new("Board YAML", [".yaml"])],
+            ),
+            (Kind::Layout, _) => (
+                "Export layout YAML",
+                vec![FileKind::new("Board YAML", [".yaml"])],
+            ),
+            (Kind::Board, _) => ("Open YAML", vec![FileKind::new("Board YAML", [".yaml"])]),
+            (Kind::ViaLayout, _) => (
+                "Import VIA layout",
+                vec![
+                    FileKind::new("VIA layout", [".layout.json"]),
+                    FileKind::new("JSON files", [".json"]),
+                ],
+            ),
+            (Kind::Recovery, _) => ("Fallback", vec![FileKind::new("Fallback", [".bin"])]),
+            (Kind::Firmware, None) => (
+                "New firmware",
+                vec![FileKind::new("Firmware", [".bin", ".elf"])],
+            ),
+            (Kind::Firmware, Some("json")) => (
+                "Save VIA definition",
+                vec![FileKind::new("VIA definition", [".json"])],
+            ),
+            (Kind::Firmware, Some(_)) => (
+                "Save firmware .bin",
+                vec![FileKind::new("Firmware", [".bin"])],
+            ),
+        };
+        let disk =
+            remember(|| std::rc::Rc::new(disk::System) as std::rc::Rc<dyn ditto::Disk>).get();
+        let start = remember(|| {
+            ui.with(|s| s.files.last[ask.kind as usize].clone())
+                .or_else(disk::start)
+        })
+        .get();
+        let browser = FileBrowser::remember(
+            disk.clone(),
+            start.as_deref(),
+            FileChoice::new().kinds(kinds),
+        );
+        file_picker(
+            title,
+            if ask.save.is_some() {
+                FileWork::Save
+            } else {
+                FileWork::Open
+            },
+            disk,
+            browser,
+            move |chosen: Vec<String>| answer(ui, chosen.first().map(PathBuf::from)),
+            move || answer(ui, None),
+        )
+        .name(ask.save.unwrap_or_default());
+        true
     }
     pub fn open(ui: Ui, kind: Kind) {
-        let Some(selection) = path(ui, kind, None).transpose() else {
+        let Some(path) = path(ui, kind, None) else {
             return;
         };
-        let data = selection.and_then(|path| {
+        let data = (|| {
             let file = File::open(&path).map_err(|e| e.to_string())?;
             if !file.metadata().is_ok_and(|m| m.is_file()) {
                 return Err("Select a regular file.".into());
@@ -959,7 +844,7 @@ mod platform {
                     .into_owned(),
                 data,
             ))
-        });
+        })();
         stage(ui, kind, data);
     }
     pub fn save(ui: Ui, filename: &str, data: &[u8]) -> Result<String> {
@@ -974,7 +859,7 @@ mod platform {
                 Kind::Firmware
             },
             Some(filename),
-        )?
+        )
         .ok_or("No file selected.")?;
         if path
             .extension()
@@ -982,10 +867,25 @@ mod platform {
         {
             return Err(format!("Choose a new file ending in .{ext}."));
         }
-        let mut f = File::create_new(&path).map_err(|e| e.to_string())?;
-        f.write_all(data)
-            .and_then(|_| f.sync_all())
-            .map_err(|e| e.to_string())?;
+        // The picker has asked before it gives a file that is there already.
+        // Such a file stays whole until the new one is.
+        let part = path.with_extension(format!("{ext}.part"));
+        let write = |to: &std::path::Path| {
+            let mut f = File::create_new(to)?;
+            f.write_all(data).and_then(|_| f.sync_all())
+        };
+        if path.exists() {
+            write(&part)
+                .and_then(|_| std::fs::rename(&part, &path))
+                .inspect_err(|e| {
+                    if e.kind() != std::io::ErrorKind::AlreadyExists {
+                        let _ = std::fs::remove_file(&part);
+                    }
+                })
+        } else {
+            write(&path)
+        }
+        .map_err(|e| e.to_string())?;
         Ok(format!("Saved {}", path.display()))
     }
 }
@@ -1148,24 +1048,6 @@ mod platform {
 
 fn file_controls(ui: Ui, kind: Kind) {
     let i = kind as usize;
-    #[cfg(not(any(windows, target_family = "wasm")))]
-    path_row(
-        ui,
-        i,
-        if kind == Kind::Layout {
-            "Full path to layout or new export .yaml"
-        } else if kind == Kind::Board {
-            "Full path to board.yaml"
-        } else if kind == Kind::Profile {
-            "Full path to .yaml file"
-        } else if kind == Kind::ViaLayout {
-            "Full path to VIA .layout.json export"
-        } else if kind == Kind::Recovery {
-            "Full path to recovery .bin"
-        } else {
-            "Full path to firmware or export file"
-        },
-    );
     wrap(move || {
         button(
             if kind == Kind::Layout {
@@ -1227,23 +1109,15 @@ pub fn review(ui: Ui) {
         loader::job::controls(ui, &state)
     }
 }
-/// Where a file is, typed in full.
-#[cfg(not(any(windows, target_family = "wasm")))]
-fn path_row(ui: Ui, i: usize, name: &'static str) {
-    ditto::path_field(
-        ui.with(|s| s.files.paths[i].clone()),
-        move |v: String| {
-            ui.with_mut(|s| {
-                s.files.paths[i] = v;
-                s.files.result[i] = None;
-                s.files.simulation.clear(KINDS[i]);
-            })
-        },
-        || {},
-        name,
-    )
-    .modifier(wide())
-    .placeholder(name);
+/// The file picker, while a file is asked for. A browser puts up its own.
+pub fn picker(ui: Ui) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    return platform::picker(ui);
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = ui;
+        false
+    }
 }
 fn run_file_action(action: impl FnOnce() + Send + 'static) {
     // Keep the Compost event loop responsive while the native picker is open.
@@ -1258,7 +1132,7 @@ pub fn profile(ui: Ui, width: f64) {
     card(move || {
         note("Load settings into the editor or export your current edits. Profiles include typed text and exclude live lock states.");
         #[cfg(not(target_family = "wasm"))]
-        note("Use a new filename to export. Existing files are kept.");
+        note("Exporting over an existing file asks first.");
         file_controls(ui, Kind::Profile);
     }).title("Keyboard profile").modifier(Modifier::new().width(Dp(width)));
     card(move || {

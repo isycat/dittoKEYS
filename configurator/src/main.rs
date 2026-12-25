@@ -6,6 +6,8 @@ mod connection;
 mod controls;
 mod descriptor;
 mod device;
+#[cfg(not(target_family = "wasm"))]
+mod disk;
 mod editor;
 mod files;
 #[cfg(all(test, not(target_family = "wasm")))]
