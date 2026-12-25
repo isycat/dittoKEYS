@@ -904,9 +904,9 @@ mod tests {
         for label in ["New firmware", "Fallback", "Update firmware", "74%"] {
             assert!(tree.matching_label(label).next().is_some(), "{label}");
         }
-        // The places and the window's cross have no disabled look: pressing
-        // them is refused while an update runs.
-        for label in ["Keymap", "Lighting", "Advanced options", "Close"] {
+        // These have no disabled look. Changing the page and closing are
+        // refused while an update runs, as is all that the menu holds.
+        for label in ["Menu", "Keymap", "Lighting", "Advanced options", "Close"] {
             assert!(tree.matching_label(label).next().is_some(), "{label}");
         }
         for label in [
@@ -915,7 +915,6 @@ mod tests {
             "Choose firmware",
             "Choose fallback",
             "Connect keyboard",
-            "Menu",
             "Undo",
             "Redo",
         ] {
