@@ -159,7 +159,10 @@ pub const LABEL: f64 = 96.;
 pub const NAMES_WIDE: f64 = 124.;
 pub const NAMES_LONG: f64 = 176.;
 /// How far a job is, at the end of its row.
+#[cfg(any(windows, target_family = "wasm"))]
 pub const BAR: f64 = 180.;
+/// A saved text's first letters, in front of how they are typed.
+pub const LETTERS: f64 = 56.;
 /// A page read from top to bottom, such as an update.
 pub const COLUMN: f64 = 840.;
 /// Source code on its own page, and inside a card.
@@ -333,6 +336,7 @@ pub fn action_row(
     .kind(CardKind::Item);
 }
 /// Rows that belong together, two apart.
+#[cfg(any(windows, target_family = "wasm"))]
 pub fn joined(rows: impl Fn() + 'static) {
     column()
         .modifier(wide())

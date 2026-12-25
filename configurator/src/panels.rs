@@ -161,16 +161,13 @@ fn texts(ui: Ui, w: f64) {
         ));
         text(format!("Edit text · slot {}", e.text_slot + 1)).style(Ditto::types().heading);
         compost_ui::key(e.epoch, || {
-            for (label, value, least) in [("Text", &e.draft, 3), ("With Shift", &e.shift, 1)] {
+            for (label, value, shift) in [("Text", &e.draft, false), ("With Shift", &e.shift, true)]
+            {
                 let value = value.clone();
                 property_row(label, move || {
-                    typed_area(&value, label, least, move |v| {
+                    typed_area(&value, label, 1, move |v| {
                         ui.with_mut(|s| {
-                            *if least > 1 {
-                                &mut s.draft
-                            } else {
-                                &mut s.shift
-                            } = v;
+                            *if shift { &mut s.shift } else { &mut s.draft } = v;
                         })
                     });
                 });
@@ -230,19 +227,21 @@ fn saved_text(e: &Editor, i: usize, t: &isycat::Text, locations: &[String]) -> L
     } else {
         format!("Shift {} · {at}", t.shift())
     };
-    let config = e.config.clone();
-    let plain = t.plain().to_owned();
-    ListItem::new(i, keymap::text_label(t, false))
-        .about(caption)
-        .field(move || {
-            let (config, plain) = (config.clone(), plain.clone());
-            line_of(GAP_XS, move || {
-                for ch in plain.chars().take(6) {
-                    let (label, tone) = method_label(&config, config.timing.host.method(ch), ch);
-                    badge(label).tone(tone);
-                }
-            });
-        })
+    const SHOWN: usize = 6;
+    let how = t
+        .plain()
+        .chars()
+        .take(SHOWN)
+        .map(|ch| method_label(&e.config, e.config.timing.host.method(ch), ch).0)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let letters = keymap::text_label(t, false);
+    ListItem::new(i, how).about(caption).picture(move || {
+        text(letters.clone())
+            .modifier(Modifier::new().width(Dp(LETTERS)))
+            .style(Ditto::types().title)
+            .lines(1);
+    })
 }
 fn host_and_trial(ui: Ui, w: f64) {
     host(ui, w);
