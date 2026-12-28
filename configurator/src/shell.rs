@@ -257,11 +257,15 @@ pub(super) fn workspace(ui: Ui, width: f64) {
                                         .children(move || header(ui, header_width));
                                 });
                             compost_ui::key(page as usize, || {
+                                // The page's fade would dim the bottom of the independently
+                                // scrolling key picker, even when its last row fits.
+                                let bar = page == Page::Keymap && width >= frame::DESKTOP_FROM;
                                 scroll_column(move || {
                                     boxed()
                                         .modifier(wide().padding_symmetric(gutter, Dp::ZERO))
                                         .children(move || body(ui, page, space));
                                 })
+                                .kind_optional(bar.then_some(ditto::ScrollKind::Bar))
                                 .modifier(wide().weight(1.))
                             });
                         });

@@ -14,6 +14,23 @@ fn named(r: &HeadlessRenderer, label: &str) -> Vec<[f32; 4]> {
         .collect()
 }
 
+// A label can be on the inner text. Measure the press target that contains it.
+fn assert_compact(r: &HeadlessRenderer, label: &str, scale: f64) {
+    let tree = r.inspect_components();
+    let target = tree
+        .matching_label(label)
+        .find_map(|node| {
+            std::iter::successors(Some(node), |n| tree.parent(n))
+                .find(|n| {
+                    n.semantics()
+                        .is_some_and(|s| s.actions.contains(&compost_ui::accesskit::Action::Click))
+                })
+                .and_then(|n| n.bounds())
+        })
+        .unwrap_or_else(|| panic!("missing control for {label}"));
+    assert_eq!(target.height, (32. * scale) as f32, "{label} at {scale}");
+}
+
 fn click(r: &mut HeadlessRenderer, label: &str, width: u32, height: u32) {
     let [x, y, w, h] = named(r, label)
         .into_iter()
@@ -174,6 +191,10 @@ fn picker_pages_keep_one_full_row() {
         let [x, bottom, w, last_h] = named(&r, "Assign Esc")[0];
         let [lane, _, _, _] = named(&r, "Next key rows")[0];
         assert!(x + w <= lane);
+        assert_eq!(h, (28. * scale_factor) as f32);
+        for label in ["Keys", "Controls", "Text", "Firmware", "Right side"] {
+            assert_compact(&r, label, scale_factor);
+        }
         assert_eq!(h, last_h);
         let pitch = h + (6. * scale_factor).round() as f32;
         assert!(
@@ -246,9 +267,15 @@ fn assigned_key_can_be_reset_or_inherited() {
     r.render_frames(6);
     click(&mut r, "Assign A", width, height);
     assert!(!named(&r, "Your default · Esc").is_empty());
+    assert_compact(&r, "Reset", 1.);
     click(&mut r, "Reset", width, height);
     assert!(named(&r, "Reset").is_empty());
     assert!(!named(&r, "esc: Esc").is_empty());
+    click(&mut r, "lgui: Tap/hold 1", width, height);
+    for label in ["Tap/Hold 1: tap", "Tap/Hold 1: hold", "Edit tap/hold"] {
+        assert_compact(&r, label, 1.);
+    }
+    click(&mut r, "esc: Esc", width, height);
     click(&mut r, "Fn", width, height);
     click(&mut r, "Same as Base", width, height);
     assert!(!named(&r, "Fn layer · same as Base").is_empty());

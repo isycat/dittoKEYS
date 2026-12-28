@@ -874,18 +874,18 @@ fn key_context(e: &Editor, label: &str, inherited: bool) -> String {
     }
 }
 fn binding_chip(label: String, inherited: bool) {
-    const HEIGHT: f64 = 28.;
     const FONT: f64 = 15.;
+    let height = Ditto::sizes().row;
     let colors = Ditto::colors();
     let mut style = Ditto::types().key;
     style.font_size = Dp(FONT);
     style.line_height = Ditto::types().panel_title.line_height;
-    let shape = rounded(GAP_S);
+    let shape = rounded(GAP);
     boxed()
         .modifier(
             Modifier::new()
-                .size_in(Some(Dp(HEIGHT)), None, None, None)
-                .height(Dp(HEIGHT))
+                .size_in(Some(height), None, None, None)
+                .height(height)
                 .background_with_shape(colors.surface_highest, shape)
                 .border_with_shape(Dp(HAIR), colors.edge, shape)
                 .padding_symmetric(Dp(CARD_GAP), Dp::ZERO),

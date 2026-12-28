@@ -144,8 +144,8 @@ try {
             width, height,
             // Esc starts on the last row of the narrow picker. Check both
             // horizontal edges of its outline and ink on all five rows.
-            rows: narrow && [656,690,724,758,792].every(y => ink(118,y-8,20,16) > 4),
-            esc: narrow && [642,778].map(y => [0,27].every(dy =>
+            rows: narrow && [664,698,732,766,800].every(y => ink(118,y-8,20,16) > 4),
+            esc: narrow && [650,786].map(y => [0,27].every(dy =>
                 ink(122,y+dy-1,24,3) >= 20 * scale)),
             base:underline(25),
             alt:underline(85),
@@ -219,9 +219,9 @@ try {
         const y = narrow ? 157 : 117;
         if (narrow) {
             await capture("first-", p => p.rows && p.esc[1]);
-            await click(620,792);
+            await click(618,798);
             await capture("next-", p => p.rows && p.esc[0] && !p.esc[1]);
-            await click(620,656);
+            await click(618,666);
             await capture("previous-", p => p.rows && !p.esc[0] && p.esc[1]);
             await click(165,308); // A key
         }
