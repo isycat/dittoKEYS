@@ -116,6 +116,17 @@ foreach ($build in "1", "0") {
 Browser scheduling and queued GPU work affect these numbers. Submission
 intervals do not measure physical display latency or count distinct images.
 
+## Preview site
+
+Every push to `main` builds the verified firmware and this package, then
+publishes them with [`deploy.mjs`](deploy.mjs) to the Firebase Hosting site
+named in the Actions variable `PREVIEW_SITE`. The
+[workflow](../.github/workflows/preview.yaml) signs in to Google without a
+stored key. Google accepts only pushes to `main` from that workflow, never pull
+requests or forks. The preview has its own address, so its saved recovery
+records and device permissions stay apart from the live site. It can still
+flash a real keyboard.
+
 ## Optional browser compiler
 
 Prepare the [32-bit Linux guest](../docs/build-guest/README.md) separately.
