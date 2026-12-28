@@ -203,7 +203,15 @@ async fn upload(link: &mut impl Control, size: usize, bytes: &mut [u8]) -> Resul
     address(link).await?;
     for (index, block) in bytes.chunks_exact_mut(size).enumerate() {
         let count = link.input(2, 2 + index as u16, block).await?;
-        exact(count, size)?;
+        if count != size {
+            // A short transfer may have ended the upload on the device.
+            // Abort only a confirmed upload so a fresh read can set its
+            // address again. Never acknowledge a pending download here.
+            if state(link, 9).await.is_ok() {
+                idle(link).await?;
+            }
+            return Err(Error::ShortReply);
+        }
         state(link, 9).await?;
     }
     idle(link).await

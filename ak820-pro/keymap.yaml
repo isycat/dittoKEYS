@@ -5,7 +5,6 @@ keycodes:
   MissionControl: 0x00C1
   GuiE: 0x0808
   GuiTab: 0x082B
-  GuiShift4: 0x0A21
   GuiToggle: 0x700B
   MatrixToggle: 0x7842
   MatrixNext: 0x7843
@@ -24,10 +23,6 @@ keycodes:
   Dongle: 0x7E04
   Pair: 0x7E05
   AnimationToggle: 0x7E11
-  PlayNext: 0x7E13
-  SwedishAltGr: 0x7E14
-  TapHold1: 0x7E16
-  GameMode: 0x7E1A
 layers:
   base:
     encoder: [Consumer.VolumeDown, Consumer.VolumeUp]
@@ -45,8 +40,8 @@ layers:
       'f10': 'F10'
       'f11': 'F11'
       'f12': 'F12'
-      'printscreen': 'PrintScreen'
-      'knob': 'PlayNext'
+      'printscreen': 'Delete'
+      'knob': 'Consumer.Mute'
       'grave': 'Grave'
       '1': '1'
       '2': '2'
@@ -61,7 +56,7 @@ layers:
       'minus': 'Minus'
       'equal': 'Equal'
       'backspace': 'Backspace'
-      'delete': 'Delete'
+      'delete': 'Home'
       'tab': 'Tab'
       'q': 'Q'
       'w': 'W'
@@ -77,7 +72,7 @@ layers:
       'rbracket': 'RBracket'
       'backslash': 'Backslash'
       'pgup': 'PgUp'
-      'capslock': 'F24'
+      'capslock': 'CapsLock'
       'a': 'A'
       's': 'S'
       'd': 'D'
@@ -105,10 +100,10 @@ layers:
       'rshift': 'RShift'
       'up': 'Up'
       'lctrl': 'LCtrl'
-      'lgui': 'TapHold1'
+      'lgui': 'LGui'
       'lalt': 'LAlt'
       'space': 'Space'
-      'ralt': 'SwedishAltGr'
+      'ralt': 'RAlt'
       'fn': 'Layer(fn)'
       'rctrl': 'RCtrl'
       'left': 'Left'
@@ -118,10 +113,7 @@ layers:
     parent: base
     unlisted_keys: with_right_alt
     encoder: [Transparent, Transparent]
-    keys:
-      a: { type: å, shift: Å }
-      o: { type: ö, shift: Ö }
-      e: { type: ä, shift: Ä }
+    keys: {}
   fn:
     parent: base
     encoder: [Consumer.VolumeDown, Consumer.VolumeUp]
@@ -137,26 +129,20 @@ layers:
       'f10': 'Consumer.Mute'
       'f11': 'Consumer.VolumeDown'
       'f12': 'Consumer.VolumeUp'
-      'printscreen': 'ScreenToggle'
+      'printscreen': 'AnimationToggle'
       'knob': 'Consumer.Mute'
       '6': 'MatrixSaturationUp'
       '7': 'MatrixSaturationDown'
       'minus': 'MatrixSpeedDown'
       'equal': 'MatrixSpeedUp'
-      'backspace': 'Insert'
-      'delete': 'ScrollLock'
+      'delete': 'ScreenToggle'
       'q': 'Bluetooth1'
       'w': 'Bluetooth2'
       'e': 'Bluetooth3'
       'r': 'Dongle'
       'p': 'Pair'
       'backslash': 'MatrixNext'
-      'pgup': 'PrintScreen'
-      'g': 'GameMode'
-      'enter': 'AnimationToggle'
-      'pgdn': 'End'
       'x': 'MatrixToggle'
-      'n': 'NkroToggle'
       'up': 'MatrixBrightnessUp'
       'lgui': 'GuiToggle'
       'left': 'MatrixHueDown'
@@ -179,7 +165,7 @@ layers:
       'f10': 'Consumer.Mute'
       'f11': 'Consumer.VolumeDown'
       'f12': 'Consumer.VolumeUp'
-      'printscreen': 'GuiShift4'
+      'printscreen': 'Delete'
       'knob': 'Consumer.Mute'
       'grave': 'Grave'
       '1': '1'
@@ -195,7 +181,7 @@ layers:
       'minus': 'Minus'
       'equal': 'Equal'
       'backspace': 'Backspace'
-      'delete': 'Delete'
+      'delete': 'Home'
       'tab': 'Tab'
       'q': 'Q'
       'w': 'W'

@@ -5,6 +5,11 @@ include!(concat!(env!("OUT_DIR"), "/map.rs"));
 pub const FEATURES: &str = include_str!("../features.yaml");
 pub mod power;
 pub mod wake;
+
+/// The 32 edge LEDs are evenly indexed around the 256-step effect cycle.
+pub const fn edge_index(perimeter: u8) -> usize {
+    perimeter as usize / 8
+}
 #[cfg(any(test, target_os = "none"))]
 mod frame_timer;
 #[cfg(target_os = "none")]

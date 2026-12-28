@@ -330,6 +330,24 @@ impl<const N: usize> Engine<N> {
         let Some(mut action) = self.settings.resolve(map, self.layer, i) else {
             return;
         };
+        // A key bound on AltGr itself sends just that key. An earlier chord in
+        // the same hold may have pressed Right Alt, so let go of it first.
+        if self.layer == 1
+            && action.source == 1
+            && action.mods == 0
+            && matches!(action.binding.code, 4..=0xdf | 0x100..=0x1fff)
+        {
+            let mut sent = false;
+            for held in &mut self.held {
+                if held.down && held.code == 0x5221 {
+                    sent |= held.mods & 64 != 0;
+                    held.mods &= !64;
+                }
+            }
+            if sent {
+                self.refresh(out);
+            }
+        }
         // v12 keeps physical Right Alt pressed after the first ordinary
         // chord. Remaining letters in that hold must stay ordinary chords.
         if action.source == 1

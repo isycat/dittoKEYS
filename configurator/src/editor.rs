@@ -1,5 +1,6 @@
-use isycat::{Config, KEYS, binding};
+use isycat::{Binding, Config, KEYS, binding};
 use std::sync::Arc;
+pub const SPACE: u16 = 0x2c;
 /// Respect the system setting for the continuous LED preview. The preview
 /// switch can override the initial choice without changing board settings.
 #[cfg(target_family = "wasm")]
@@ -75,7 +76,7 @@ impl Target {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Keymap,
     Behaviour,
@@ -89,10 +90,12 @@ pub enum Page {
     #[cfg(not(target_family = "wasm"))]
     Ide,
 }
+/// The tabs of the Lighting page.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LayerMenu {
-    Parent,
-    Modifiers,
+pub enum Lights {
+    Effect,
+    Paint,
+    Indicators,
 }
 type PointerStart = Option<(compost_ui::PointerId, compost_ui::PxPosition)>;
 
@@ -117,11 +120,14 @@ pub struct Editor {
     pub behaviour: u8,
     pub target: Target,
     pub query: String,
-    pub category: usize,
+    /// One bit per key group. A zero mask includes every group.
+    pub key_groups: u16,
     pub mods: u16,
     pub status: String,
     pub busy: bool,
     pub connected: bool,
+    pub paired: Option<String>,
+    pub live: crate::connection::Live,
     pub link: Option<crate::connection::Link>,
     pub locks: u8,
     pub voltage: u16,
@@ -131,14 +137,13 @@ pub struct Editor {
     pub draft: String,
     pub shift: String,
     pub trial: String,
-    pub painting: bool,
+    pub lights: Lights,
     pub paint_until: Option<compost_ui::time::Instant>,
     pub animate: bool,
     pub hit: u32,
     pub brush: Option<[u8; 3]>,
     pub slot: Option<usize>,
 
-    pub layer_menu: Option<LayerMenu>,
     pub request_read: bool,
     pub epoch: u32,
 }
@@ -164,6 +169,8 @@ impl Default for Editor {
             drop_target: None,
             drag: Default::default(),
             saved: config.clone(),
+            draft: config.texts[0].plain().into(),
+            shift: config.texts[0].shift().into(),
             config,
             undo: vec![],
             adjusting: None,
@@ -174,28 +181,27 @@ impl Default for Editor {
             behaviour: 0,
             target: Target::Key,
             query: String::new(),
-            category: 0,
+            key_groups: 0,
             mods: 0,
             status: String::new(),
             busy: false,
             connected: false,
+            paired: None,
+            live: Default::default(),
             link: None,
             locks: 0,
             voltage: 0,
             telemetry: Default::default(),
             calibration: String::new(),
             text_slot: 0,
-            draft: String::new(),
-            shift: String::new(),
             trial,
-            painting: false,
+            lights: Lights::Effect,
             paint_until: None,
             animate: motion_enabled(),
             hit: 0,
             brush: Some(isycat::PALETTE[initial]),
             slot: Some(initial),
 
-            layer_menu: None,
             request_read: false,
             epoch: 0,
         }
@@ -212,7 +218,6 @@ impl Editor {
     pub fn changed(&self) -> bool {
         self.config != self.saved
     }
-    #[cfg(not(target_family = "wasm"))]
     pub fn history_len(&self, undo: bool) -> usize {
         if undo {
             self.undo.len()
@@ -221,6 +226,7 @@ impl Editor {
         }
     }
     #[cfg(any(test, target_family = "wasm"))]
+    #[cfg(test)]
     pub fn has(&self, undo: bool) -> bool {
         if undo {
             !self.undo.is_empty()
@@ -243,14 +249,43 @@ impl Editor {
         }
         let before = self.config.clone();
         change(Arc::make_mut(&mut self.config));
+        if self.config.edge_paint != before.edge_paint
+            && self.config.macros.bytes().len() > self.config.macro_capacity()
+        {
+            self.config = before;
+            self.status =
+                "No space for more edge colours. Shorten text or macros, or use palette colours."
+                    .into();
+            return;
+        }
         if self.config != before {
+            // A new branch from the keyboard baseline drops any redoable
+            // import. Redo itself must still wait for explicit approval.
+            if before == self.saved && !self.live.active() {
+                self.live = Default::default();
+            }
             if self.undo.len() >= 64 {
                 self.undo.remove(0);
             }
             self.undo.push(before);
+            self.edited();
             self.redo.clear();
             self.status.clear();
             self.request_read = false;
+        }
+    }
+    fn edited(&mut self) {
+        if self.connected && self.link.is_some() && !self.telemetry.read_only {
+            self.live.edited();
+        }
+    }
+
+    /// A file or an offline draft requires explicit approval before going live.
+    pub fn stage(&mut self, change: impl FnOnce(&mut Config)) {
+        let before = self.config.clone();
+        self.edit(change);
+        if self.config != before && self.connected && self.changed() {
+            self.live.stage();
         }
     }
     /// Keep a slider drag live without consuming the undo history per pixel.
@@ -263,7 +298,16 @@ impl Editor {
             .as_ref()
             .is_some_and(|id| Arc::ptr_eq(id, &gesture))
         {
+            let previous = self.config.edge_paint;
             change(Arc::make_mut(&mut self.config));
+            if self.config.edge_paint != previous
+                && self.config.macros.bytes().len() > self.config.macro_capacity()
+            {
+                Arc::make_mut(&mut self.config).edge_paint = previous;
+                self.status = "No space for more edge colours. Shorten text or macros, or use palette colours.".into();
+                return;
+            }
+            self.edited();
             if self.undo.last() == Some(&self.config) {
                 self.undo.pop();
                 self.adjusting = None;
@@ -288,6 +332,7 @@ impl Editor {
         };
         if let Some(old) = from.pop() {
             to.push(std::mem::replace(&mut self.config, old));
+            self.edited();
             self.status.clear();
             self.load_text(self.text_slot)
         }
@@ -296,6 +341,7 @@ impl Editor {
         self.adjusting = None;
         self.config = Arc::new(c);
         self.saved = self.config.clone();
+        self.live = Default::default();
         self.connected = true;
         self.locks = locks;
         self.voltage = voltage;
@@ -305,19 +351,58 @@ impl Editor {
         self.request_read = false;
         self.load_text(self.text_slot);
     }
+    /// Whether a key takes the brush's colour rather than being selected.
+    pub fn painting(&self) -> bool {
+        self.page == Page::Lighting && self.lights == Lights::Paint
+    }
+    pub fn show_lights(&mut self, tab: Lights) {
+        self.lights = tab;
+        if tab != Lights::Paint {
+            self.paint_until = None
+        }
+    }
     pub fn select(&mut self, key: usize) {
         self.key = key;
-        if self.page == Page::Lighting && self.painting {
+        if self.painting() {
             self.paint(Some(key))
         }
     }
     pub fn brush_colour(&self) -> Option<[u8; 3]> {
         self.slot.map(|i| self.config.palette[i]).or(self.brush)
     }
+    pub fn edge_brush(&self) -> isycat::EdgePaint {
+        use isycat::EdgePaint;
+        match (self.slot, self.brush) {
+            (Some(i), _) => EdgePaint::Palette(i as u8 + 1),
+            (_, Some(hsv)) => EdgePaint::Custom(hsv),
+            _ => EdgePaint::Empty,
+        }
+    }
+
+    /// Adding light to a hidden edge enables only the missing zone.
+    pub fn reveal_edge(c: &mut Config) {
+        c.light.zone &= !1;
+        if c.light.under == 4 {
+            c.light.under = 0;
+        }
+    }
+
+    pub fn fill_edge(&mut self, paint: isycat::EdgePaint) {
+        self.edit(|c| {
+            if paint != isycat::EdgePaint::Empty {
+                Self::reveal_edge(c);
+                c.light.show_paint = true;
+            }
+            c.edge_paint.fill(paint);
+        });
+    }
     pub fn paint(&mut self, key: Option<usize>) {
         let brush = self.brush_colour();
         let slot = self.slot.map_or(0, |i| i as u8 + 1);
         self.edit(|c| {
+            if brush.is_some() {
+                c.light.show_paint = true;
+            }
             for position in KEYS {
                 if key.is_none_or(|k| k == position.index) {
                     c.paint[position.index] = brush;
@@ -365,14 +450,13 @@ impl Editor {
         self.set_drag(None);
         self.drop_target = None;
         self.page = page;
-        self.layer_menu = None;
         self.target = Target::Key;
         if page == Page::Typing {
             self.load_text(self.text_slot)
         }
         if page != Page::Lighting {
             self.paint_until = None;
-            self.painting = false
+            self.lights = Lights::Effect
         }
         self.status.clear();
     }
@@ -388,7 +472,7 @@ impl Editor {
         self.navigate(Page::Keymap);
         self.target = target;
         self.query.clear();
-        self.category = 0;
+        self.key_groups = 0;
         self.mods = 0;
         self.epoch += 1;
     }
@@ -435,6 +519,31 @@ impl Editor {
             _ => self.navigate(Page::Behaviour),
         }
     }
+    /// Whether every key that is Space on Base also sends a plain Space on AltGr.
+    pub fn plain_space(&self) -> bool {
+        let keys = &self.config.map.keys;
+        let mut spaces = keys[0]
+            .iter()
+            .zip(&keys[1])
+            .filter(|(base, _)| base.code == SPACE)
+            .peekable();
+        spaces.peek().is_some() && spaces.all(|(_, altgr)| altgr.code == SPACE)
+    }
+    pub fn set_plain_space(&mut self, on: bool) {
+        self.edit(|c| {
+            for k in 0..c.map.keys[0].len() {
+                if c.map.keys[0][k].code == SPACE {
+                    c.map.keys[1][k] = if on {
+                        binding(SPACE)
+                    } else {
+                        Binding::TRANSPARENT
+                    };
+                }
+            }
+        })
+    }
+    /// Takes the key out of a field. The two that can't go without one get
+    /// back the key they start with.
     pub fn load_text(&mut self, index: usize) {
         self.text_slot = index;
         self.epoch = self.epoch.wrapping_add(1);
@@ -493,11 +602,8 @@ impl Editor {
             String::new()
         };
         if self.trial.len() > 255
-            || self.trial.len()
-                + shift.len()
-                + self.config.text_bytes()
-                + self.config.macros.bytes().len()
-                > crate::macro_editor::SHARED
+            || self.trial.len() + shift.len() + self.config.text_bytes()
+                > self.config.text_capacity()
         {
             self.status = "This text will not fit alongside the other texts and macros.".into();
             return;
@@ -627,6 +733,21 @@ mod tests {
         assert_eq!(e.config.map.keys[0][25].code, 0x7e1f);
         e.history(true);
         assert!(!e.changed())
+    }
+    #[test]
+    fn plain_space_switch_binds_only_space_on_altgr() {
+        let mut e = Editor::default();
+        let space = KEYS.iter().find(|k| k.id == "spc").unwrap().index;
+        let before = e.config.map.clone();
+        assert!(e.plain_space());
+        e.set_plain_space(false);
+        assert!(!e.plain_space());
+        assert_eq!(e.config.map.resolve(1, space).unwrap().mods, 64);
+        e.set_plain_space(true);
+        assert!(e.plain_space());
+        assert_eq!(e.config.map, before);
+        e.edit(|c| c.map.keys[0][space] = Binding::NONE);
+        assert!(!e.plain_space(), "no Space key on Base");
     }
     #[test]
     fn pack_adds_only_missing_letters() {

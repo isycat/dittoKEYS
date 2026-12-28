@@ -1,0 +1,78 @@
+---
+# The original VIA map includes the ANSI and ISO switches together.
+# Base keys inherit the board defaults. The other layers are defined here.
+# Slots 7–13 are the input engine's internal codes, translated at the VIA boundary.
+custom_keycodes:
+  - null
+  - null
+  - null
+  - null
+  - null
+  - null
+  - null
+  - TapDance(pause)
+  - null
+  - null
+  - TapHold(1)
+  - TapHold(2)
+  - TapHold(3)
+  - TapHold(4)
+layers:
+  base:
+    encoder: [Consumer.VolumeDown, Consumer.VolumeUp]
+    keys:
+      capslock: F24
+      lgui: TapHold(1)
+      ralt: Layer(altgr)
+      fn: Layer(fn)
+      knob: Consumer.Mute
+  altgr:
+    parent: base
+    unlisted_keys: with_right_alt
+    tap_alone: nothing
+    plain_right_alt: true
+    extra_keys: [LBracket, Semicolon, Quote]
+    encoder: [Transparent, Transparent]
+    keys:
+      a: { type: å, shift: Å }
+      o: { type: ö, shift: Ö }
+      e: { type: ä, shift: Ä }
+      lbracket: { type: å, shift: Å }
+      semicolon: { type: ö, shift: Ö }
+      quote: { type: ä, shift: Ä }
+      minus: { type: —, shift: – }
+  fn:
+    parent: base
+    encoder: [Consumer.PreviousTrack, Consumer.NextTrack]
+    keys:
+      knob: TapDance(pause)
+      q: Rgb.SpeedDown
+      w: Rgb.BrightnessUp
+      e: Rgb.SpeedUp
+      r: Rgb.HueUp
+      t: Rgb.SaturationUp
+      a: Rgb.Previous
+      s: Rgb.BrightnessDown
+      d: Rgb.Next
+      f: Rgb.HueDown
+      g: Rgb.SaturationDown
+      z: Lighting.NextZone
+      n: NkroToggle
+      printscreen: ScrollLock
+      delete: Insert
+      pgup: Home
+      backslash: Bootloader
+      esc: Bootloader
+  layer2:
+    parent: base
+    encoder: [Transparent, Transparent]
+    keys: {}
+  layer3:
+    parent: base
+    encoder: [Transparent, Transparent]
+    keys: {}
+# The four earlier images predate the dash preset and Fn+Esc.
+original:
+  altgr: [minus]
+  fn: [esc]
+...

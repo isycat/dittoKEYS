@@ -7,8 +7,8 @@ use yaml_rust::{
     yaml::Hash,
 };
 
-pub type Fields = [String; 13];
-pub const LABELS: [&str; 13] = [
+pub type Fields = [String; 18];
+pub const LABELS: [&str; 18] = [
     "Key ID",
     "Matrix row",
     "Matrix column",
@@ -22,16 +22,42 @@ pub const LABELS: [&str; 13] = [
     "SW red",
     "SW green",
     "SW blue",
+    "Height (u)",
+    "Second X offset (u)",
+    "Second Y offset (u)",
+    "Second width (u)",
+    "Second height (u)",
 ];
+const SHAPE: [&str; 5] = ["h", "x2", "y2", "w2", "h2"];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+impl Rect {
+    fn overlaps(self, other: Self) -> bool {
+        // CTRL v12 places left Alt's right edge at 3.755u and space at 3.75u.
+        const TOLERANCE: f64 = 0.005 + 1e-9;
+        (self.x + self.w).min(other.x + other.w) - self.x.max(other.x) > TOLERANCE
+            && (self.y + self.h).min(other.y + other.h) - self.y.max(other.y) > TOLERANCE
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Key {
     pub id: String,
     pub row: usize,
     pub col: usize,
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
+    pub primary: Rect,
+    pub secondary: Option<Rect>,
     pub fields: Fields,
+}
+impl Key {
+    fn rectangles(&self) -> impl Iterator<Item = Rect> {
+        std::iter::once(self.primary).chain(self.secondary)
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Board {
@@ -230,7 +256,7 @@ impl Plan {
         self.board.as_ref().is_some_and(|b| b.driver == "aw20216s")
     }
     pub fn label(&self, index: usize) -> &'static str {
-        if self.aw() && index >= 9 {
+        if self.aw() && (9..=12).contains(&index) {
             ["SW", "CS red", "CS green", "CS blue"][index - 9]
         } else {
             LABELS[index]
@@ -289,15 +315,39 @@ impl Plan {
                 }
                 let at = array(&node["at"], 2)?;
                 let (x, y) = (number(&at[0])?, number(&at[1])?);
-                let w = if node["w"].is_badvalue() {
-                    1.
-                } else {
-                    number(&node["w"])?
+                let dim = |field: &str, fallback: f64| {
+                    if node[field].is_badvalue() {
+                        Ok(fallback)
+                    } else {
+                        number(&node[field])
+                    }
                 };
-                if !(0.25..=32.).contains(&w) {
-                    return Err("Width must be between 0.25 and 32 key units.".into());
-                }
+                let size = |field: &str, fallback, label: &str| {
+                    let value = dim(field, fallback)?;
+                    if !(0.25..=32.).contains(&value) {
+                        return Err(format!("{label} must be between 0.25 and 32 key units."));
+                    }
+                    Ok(value)
+                };
+                let w = size("w", 1., "Width")?;
+                let h = size("h", 1., "Height")?;
+                let secondary = if SHAPE[1..].iter().any(|&s| !node[s].is_badvalue()) {
+                    Some(Rect {
+                        x: x + dim("x2", 0.)?,
+                        y: y + dim("y2", 0.)?,
+                        w: size("w2", w, "Second width")?,
+                        h: size("h2", h, "Second height")?,
+                    })
+                } else {
+                    None
+                };
                 let mut fields = Fields::default();
+                fields[13] = h.to_string();
+                for (field, &name) in fields[14..].iter_mut().zip(&SHAPE[1..]) {
+                    if !node[name].is_badvalue() {
+                        *field = number(&node[name])?.to_string();
+                    }
+                }
                 fields[..6].clone_from_slice(&[
                     name.into(),
                     row.to_string(),
@@ -310,9 +360,8 @@ impl Plan {
                     id: name.into(),
                     row,
                     col,
-                    x,
-                    y,
-                    w,
+                    primary: Rect { x, y, w, h },
+                    secondary,
                     fields,
                 })
             };
@@ -324,10 +373,8 @@ impl Plan {
                         other.id, k.row, k.col
                     ));
                 }
-                // CTRL v12 places left Alt's right edge at 3.755u and space at 3.75u.
-                const TOLERANCE: f64 = 0.005 + 1e-9;
-                if (k.y - other.y).abs() < 1. - TOLERANCE
-                    && (k.x + k.w).min(other.x + other.w) - k.x.max(other.x) > TOLERANCE
+                if k.rectangles()
+                    .any(|a| other.rectangles().any(|b| a.overlaps(b)))
                 {
                     return Err(format!("{name} overlaps {}.", other.id));
                 }
@@ -350,10 +397,12 @@ impl Plan {
                     return Err(format!("{name} needs a pixel position."));
                 }
             }
-            left = left.min(k.x);
-            top = top.min(k.y);
-            right = right.max(k.x + k.w);
-            bottom = bottom.max(k.y + 1.);
+            for r in k.rectangles() {
+                left = left.min(r.x);
+                top = top.min(r.y);
+                right = right.max(r.x + r.w);
+                bottom = bottom.max(r.y + r.h);
+            }
             rows = rows.max(k.row + 1);
             cols = cols.max(k.col + 1);
             keys.push(k);
@@ -477,6 +526,15 @@ impl Plan {
         } else {
             props.insert(scalar("w"), real(5)?);
         }
+        for (i, name) in (13..).zip(SHAPE) {
+            if (i == 13 && f[i].trim() == "1" && !props.contains_key(&scalar(name)))
+                || (i > 13 && f[i].trim().is_empty())
+            {
+                props.remove(&scalar(name));
+            } else {
+                props.insert(scalar(name), real(i)?);
+            }
+        }
         if f[6..8].iter().all(String::is_empty) {
             props.remove(&scalar("pixel"));
         } else {
@@ -484,7 +542,7 @@ impl Plan {
         }
         if self.matrix_leds && !f[6].is_empty() {
             props.insert(scalar("led"), Yaml::Array(vec![int(1)?, int(2)?]));
-        } else if self.matrix_leds || f[8..].iter().all(String::is_empty) {
+        } else if self.matrix_leds || f[8..13].iter().all(String::is_empty) {
             if self.aw() || props.get(&scalar("led")).is_some_and(Yaml::is_null) {
                 props.insert(scalar("led"), Yaml::Null);
             } else {

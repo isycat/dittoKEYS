@@ -1,0 +1,36 @@
+---
+keycodes:
+  GuiShift4: 0x0A21
+  PlayNext: 0x7E13
+  SwedishAltGr: 0x7E14
+  TapHold1: 0x7E16
+  GameMode: 0x7E1A
+layers:
+  base:
+    keys:
+      printscreen: PrintScreen
+      knob: PlayNext
+      delete: Delete
+      capslock: F24
+      lgui: TapHold1
+      ralt: SwedishAltGr
+  altgr:
+    keys:
+      a: { type: å, shift: Å }
+      o: { type: ö, shift: Ö }
+      e: { type: ä, shift: Ä }
+  fn:
+    keys:
+      printscreen: ScreenToggle
+      backspace: Insert
+      delete: ScrollLock
+      pgup: PrintScreen
+      g: GameMode
+      enter: AnimationToggle
+      pgdn: End
+      n: NkroToggle
+  mac:
+    keys:
+      printscreen: GuiShift4
+      delete: Delete
+...

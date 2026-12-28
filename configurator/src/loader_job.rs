@@ -96,8 +96,7 @@ pub(super) struct Job {
     image_protocol: Option<Protocol>,
 }
 
-use super::ram::{Ram, Wire};
-#[cfg(windows)]
+use super::ram::{Ram, UPLOAD_MISMATCH, Wire};
 use firmware_image::update::Error;
 #[cfg(windows)]
 impl Wire for Serial {
@@ -157,11 +156,22 @@ impl Link for Serial {
 
 fn activity(ui: Ui, label: &'static str, percent: Option<u8>) {
     // An update spans hundreds of pages. Recompose only on visible changes.
-    if ui.with(|s| (s.files.loader.activity, s.files.loader.percent) != (label, percent)) {
+    if ui.try_with(|s| (s.files.loader.activity, s.files.loader.percent) != (label, percent))
+        == Some(true)
+    {
         ui.with_mut(|s| {
             s.files.loader.activity = label;
             s.files.loader.percent = percent;
         });
+    }
+}
+
+fn preflight_error(error: Error) -> String {
+    match error {
+        UPLOAD_MISMATCH => {
+            "USB transfer failed. Firmware unchanged. Reconnect and try again.".into()
+        }
+        _ => error.to_string(),
     }
 }
 
@@ -194,7 +204,7 @@ pub(super) async fn execute(
                 .collect::<Vec<_>>();
             let bytes = device::backup_matching(link, id, &bundled)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(preflight_error)?;
             ui.with_mut(|s| s.files.loader.export = Some(Arc::from(bytes)));
             return Ok("Firmware read and verified.".into());
         }
@@ -203,30 +213,32 @@ pub(super) async fn execute(
         } else {
             device::prepare_auto(link, id, &job.target.candidate).await
         }
-        .map_err(|e| e.to_string())?,
+        .map_err(preflight_error)?,
         Mode::Restore => {
             let bytes = backup::load(id.uid).await?;
             device::prepare_recovery(link, id, &bytes)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(preflight_error)?
         }
     };
     let Some(approval) = job.approved else {
         let snapshot = plan.snapshot_digest();
-        return ui.with_mut(|s| {
-            if s.files.loader.generation != job.generation {
-                return Err("Selection changed. Check again.".into());
-            }
-            s.files.loader.approval = Some(Approval {
-                id,
-                target: job.target,
-                record: Arc::from(plan.record()),
-                snapshot,
-                #[cfg(target_family = "wasm")]
-                selection,
-            });
-            Ok("Checked. No flash writes yet.".into())
-        });
+        return ui
+            .try_with_mut(|s| {
+                if s.files.loader.generation != job.generation {
+                    return Err("Selection changed. Check again.".into());
+                }
+                s.files.loader.approval = Some(Approval {
+                    id,
+                    target: job.target,
+                    record: Arc::from(plan.record()),
+                    snapshot,
+                    #[cfg(target_family = "wasm")]
+                    selection,
+                });
+                Ok("Checked. No flash writes yet.".into())
+            })
+            .unwrap_or_else(closed);
     };
     if !plan.matches_review(approval.id, &approval.record, approval.snapshot) {
         return Err("Flash or recovery data changed. Check again.".into());
@@ -244,9 +256,9 @@ pub(super) async fn execute(
         activity(ui, phase, Some(percent));
     };
     let current = || {
-        ui.with(|s| {
+        ui.try_with(|s| {
             s.files.loader.generation == job.generation && s.files.protocol == job.target.protocol
-        })
+        }) == Some(true)
     };
     if !current() {
         return Err("Selection changed. Check again.".into());
@@ -354,7 +366,7 @@ fn start(ui: Ui, mode: Mode, port_name: String, confirm: Option<u64>) {
     let Some(job) = job else { return };
     let finish = move |result: Result<String>| {
         // The serial session is closed before showing a save dialog.
-        let export = ui.with_mut(|s| s.files.loader.export.take());
+        let export = ui.try_with_mut(|s| s.files.loader.export.take()).flatten();
         let result = match (result, export) {
             (Ok(_), Some(bytes)) => platform::save(ui, "Drop-CTRL-v1-backup.bin", &bytes),
             (r, _) => r,
@@ -407,23 +419,32 @@ pub(super) fn export(ui: Ui, port: String) {
     start(ui, Mode::Backup, port, None)
 }
 
-pub(super) fn controls(ui: Ui, state: &Check) {
+pub(in super::super) fn controls(ui: Ui, state: &Check) {
     let shown = state.generation;
     if ui.with(|s| s.connected || s.busy) {
-        note("Waiting for the keyboard session to end.", MUTED);
+        dialog(
+            "Review update",
+            "Flash and restart",
+            || {},
+            move || cancel(ui, shown),
+        )
+        .about("Waiting for the keyboard session to end.")
+        .enabled(false);
         return;
     }
     #[cfg(test)]
     if state.review_example {
-        review_details(
-            ui,
-            shown,
-            "Install bundled Native HID + VIA with stock defaults".into(),
-            0x12345678,
-            false,
-            false,
-            || panic!("fixture only"),
-        );
+        compost_ui::key(shown, || {
+            review_details(
+                ui,
+                shown,
+                "Install bundled Native HID + VIA with stock defaults".into(),
+                0x12345678,
+                false,
+                false,
+                || panic!("fixture only"),
+            )
+        });
         return;
     }
     if let Some(a) = &state.approval {
@@ -453,15 +474,17 @@ pub(super) fn controls(ui: Ui, state: &Check) {
                 )
             })
         };
-        review_details(
-            ui,
-            shown,
-            label,
-            u32::from_be_bytes(a.id.uid[12..].try_into().unwrap()),
-            a.id.hardware_boot_protected(),
-            mode == Mode::Restore,
-            move || start(ui, mode, name.clone(), Some(shown)),
-        );
+        compost_ui::key(shown, || {
+            review_details(
+                ui,
+                shown,
+                label,
+                u32::from_be_bytes(a.id.uid[12..].try_into().unwrap()),
+                a.id.hardware_boot_protected(),
+                mode == Mode::Restore,
+                move || start(ui, mode, name.clone(), Some(shown)),
+            )
+        });
     }
 }
 
@@ -472,44 +495,46 @@ fn review_details(
     suffix: u32,
     protected: bool,
     restoring: bool,
-    confirm: impl Fn() + Send + Sync + 'static,
+    confirm: impl Fn() + 'static,
 ) {
-    weighted(
+    // A key that is still held from the press before it must not answer it.
+    let stands = remember(|| false);
+    compost_ui::launch_once(async move {
+        compost_ui::time::sleep_until(
+            compost_ui::time::Instant::now() + std::time::Duration::from_millis(600),
+        )
+        .await;
+        stands.set(true);
+    });
+    dialog(
         format!("Review update · Drop CTRL · {suffix:08X}"),
-        18.,
-        INK,
-        500,
-    );
-    note(
-        if restoring {
-            label
+        "Flash and restart",
+        confirm,
+        move || cancel(ui, shown),
+    )
+    .enabled(stands.get())
+    .content(move || {
+        note(if restoring {
+            label.clone()
         } else {
             format!("{label}. The current firmware will be backed up first.")
-        },
-        INK,
-    );
-    #[cfg(target_family = "wasm")]
-    note("Recovery needs this site and browser profile.", MUTED);
-    if !protected {
-        note(
-            "The bootloader has no hardware write protection. dittoKEYS writes only to the firmware area.",
-            INK,
-        );
-    }
-    note(
-        "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
-        INK,
-    );
-    let confirm = Arc::new(confirm);
-    wrap(move || {
-        let confirm = confirm.clone();
-        button("Cancel", false, true, move || {
-            ui.with_mut(|s| {
-                if review_active(&s.files.loader, shown) {
-                    s.files.loader.invalidate()
-                }
-            })
         });
-        button("Flash and restart", true, true, move || confirm());
+        #[cfg(target_family = "wasm")]
+        note("Recovery needs this site and browser profile.");
+        if !protected {
+            note(
+                "The bootloader has no hardware write protection. dittoKEYS writes only to the firmware area.",
+            );
+        }
+        note(
+            "Experimental update. Keep the keyboard plugged in. An interruption can prevent startup.",
+        );
     });
+}
+fn cancel(ui: Ui, shown: u64) {
+    ui.with_mut(|s| {
+        if review_active(&s.files.loader, shown) {
+            s.files.loader.invalidate()
+        }
+    })
 }

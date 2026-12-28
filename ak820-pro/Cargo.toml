@@ -4,19 +4,25 @@
 name = "ak820-pro"
 version = "0.1.0"
 edition = "2024"
-publish = false
-description = "AK820 Pro keyboard-side UART interface for the CH582F radio"
+keywords = ["dittokeys", "keyboard", "ak820", "sonix"]
+description = "AJAZZ AK820 Pro board wiring, CH582F radio transport and GC9107 display"
 
 [dependencies]
-keyboard-core = { path = "../keyboard-core" }
+keyboard-core = "0.1.0"
+sn32f290 = "0.1.0"
 
 [build-dependencies]
-keyboard-config = { path = "../keyboard-config" }
+keyboard-config = "0.1.0"
 yaml-rust = "0.4.5"
 
-[dev-dependencies]
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
 serde_json = "1"
 yaml-rust = "0.4.5"
 
 [features]
 via = ["keyboard-core/via", "keyboard-config/via"]
+
+[patch.crates-io]
+keyboard-core = { path = "../keyboard-core" }
+keyboard-config = { path = "../keyboard-config" }
+sn32f290 = { path = "../sn32f290" }

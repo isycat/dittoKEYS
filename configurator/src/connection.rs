@@ -7,6 +7,9 @@ const RAW_USAGE_PAGE: u16 = 0xff60;
 const RAW_USAGE: u16 = 0x61;
 type Result<T> = std::result::Result<T, String>;
 type Snapshot = (Config, u8, u16);
+#[path = "live.rs"]
+mod live;
+pub(crate) use live::Live;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Telemetry {
     pub adc: u16,
@@ -115,6 +118,9 @@ async fn transfer(
                 .into(),
         );
     }
+    if features & isycat::EDGE_PAINT == 0 && apply.as_ref().is_some_and(Config::has_edge_paint) {
+        return Err(live::EDGE_UPDATE.into());
+    }
     let mut payload = [0; SIZE];
     for write in [true, false] {
         if write {
@@ -123,7 +129,7 @@ async fn transfer(
             };
             payload = config
                 .encode()
-                .ok_or("Text or timing settings exceed keyboard capacity.")?;
+                .ok_or("Check timing and available space for text, macros and underglow.")?;
         }
         let mut start = [0; 32];
         start[0] = 0xd2;
@@ -189,6 +195,7 @@ async fn transfer(
     Ok((c, locks, voltage))
 }
 pub struct Read {
+    pub identity: String,
     pub snapshot: Snapshot,
     pub device: std::sync::Arc<crate::descriptor::Device>,
     pub link: Option<Link>,
@@ -200,7 +207,7 @@ pub struct Link(std::sync::mpsc::Sender<Request>);
 
 /// One owner per HID interface. Serialize telemetry and snapshot traffic so a
 /// reply cannot be consumed by the wrong reader, including on WebHID.
-async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
+async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request, identity: String) {
     use std::sync::{Arc, mpsc};
     let device = match documents(&mut transport)
         .await
@@ -218,11 +225,31 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
     let mut new_link = Some(Link(tx));
     let mut request = Some(first);
     let mut previous = None;
+    let mut poll_at = 0.;
+    let mut capabilities = 0;
+    let disconnected = |reason: String| {
+        ui.with_mut(|e| {
+            e.link = None;
+            e.connected = false;
+            e.live = Live::default();
+            e.status = reason.clone();
+        });
+        while let Ok((_, done)) = rx.try_recv() {
+            done(Err(reason.clone()))
+        }
+    };
     loop {
         if let Some((apply, done)) = request.take() {
-            let expected = apply
-                .as_ref()
-                .and_then(|_| ui.with(|e| e.saved.encode().map(|bytes| digest(&bytes))));
+            // The window may have closed. Never send settings without the
+            // digest that guards them.
+            let expected = if apply.is_some() {
+                let Some(saved) = ui.try_with(|e| e.saved.encode()) else {
+                    return;
+                };
+                saved.map(|bytes| digest(&bytes))
+            } else {
+                None
+            };
             let snapshot = match transfer(&mut transport, apply.map(|value| *value), expected).await
             {
                 Ok(snapshot) => snapshot,
@@ -233,13 +260,14 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
             };
             previous = None;
             done(Ok(Read {
+                identity: identity.clone(),
                 snapshot,
                 device: device.clone(),
                 link: new_link.take(),
             }));
         }
         #[cfg(not(target_family = "wasm"))]
-        match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+        match rx.recv_timeout(std::time::Duration::from_millis(12)) {
             Ok(msg) => {
                 request = Some(msg);
                 continue;
@@ -249,7 +277,7 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
         }
         #[cfg(target_family = "wasm")]
         {
-            web::delay().await;
+            web::delay(16).await;
             match rx.try_recv() {
                 Ok(msg) => {
                     request = Some(msg);
@@ -259,11 +287,28 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        if previous.is_some() {
+            if let Err(reason) = live::sync(ui, &mut transport, capabilities).await {
+                return disconnected(reason);
+            }
+            if live::now() < poll_at {
+                continue;
+            }
+        }
+        poll_at = live::now() + 250.;
         match status(&mut transport, 0xd6)
             .await
-            .map(|(locks, mv, game, _, info)| (locks, mv, game, info))
-        {
-            Ok(current) if previous != Some(current) => {
+            .map(|(locks, mv, game, features, info)| {
+                capabilities = features;
+                (locks, mv, game, info)
+            }) {
+            Ok(current) => {
+                let Some(stale) = ui.try_with(|e| e.telemetry != current.3) else {
+                    return;
+                };
+                if previous == Some(current) && !stale {
+                    continue;
+                }
                 previous = Some(current);
                 let (locks, mv, active, info) = current;
                 ui.with_mut(|e| {
@@ -276,18 +321,7 @@ async fn serve(ui: crate::Ui, mut transport: impl Transport, first: Request) {
                     Arc::make_mut(&mut e.saved).game.active = active;
                 })
             }
-            Ok(_) => {}
-            Err(reason) => {
-                ui.with_mut(|e| {
-                    e.link = None;
-                    e.connected = false;
-                    e.status = reason.clone();
-                });
-                while let Ok((_, done)) = rx.try_recv() {
-                    done(Err(reason.clone()))
-                }
-                return;
-            }
+            Err(reason) => return disconnected(reason),
         }
     }
 }
@@ -314,27 +348,48 @@ pub fn start(
         first.1(Err("Read the keyboard before applying edits.".into()));
         return;
     }
+    connect(ui, first, None);
+}
+
+/// Recheck the selection when opening. Discovery may race an unplug, a
+/// second CTRL appearing, or a browser permission being revoked.
+pub fn reconnect(
+    ui: crate::Ui,
+    identity: String,
+    complete: impl FnOnce(Result<Read>) + Send + 'static,
+) {
+    connect(ui, (None, Box::new(complete)), Some(identity));
+}
+
+fn connect(ui: crate::Ui, first: Request, expected: Option<String>) {
     #[cfg(not(target_family = "wasm"))]
-    std::thread::spawn(move || match desktop::open() {
-        Ok(device) => pollster::block_on(serve(ui, device, first)),
+    std::thread::spawn(move || match desktop::open(expected.as_deref()) {
+        Ok((device, id)) => pollster::block_on(serve(ui, device, first, id)),
         Err(error) => first.1(Err(error)),
     });
     #[cfg(target_family = "wasm")]
     {
         // Invoke the chooser in the Connect click, before yielding to the
         // executor. Opening and reading can wait for the user's permission.
-        let selection = match web::request() {
+        let selection = match if expected.is_some() {
+            web::granted()
+        } else {
+            web::request()
+        } {
             Ok(selection) => selection,
             Err(error) => return first.1(Err(error)),
         };
-        ui.with_mut(|e| {
-            e.status = "Choose your Drop CTRL in the browser and select Connect.".into()
-        });
+        if expected.is_none() {
+            ui.with_mut(|e| {
+                e.status = "Choose your Drop CTRL in the browser and select Connect.".into()
+            });
+        }
         wasm_bindgen_futures::spawn_local(async move {
-            match web::open(selection).await {
+            match web::open(selection, expected.as_deref()).await {
                 Ok(mut device) => {
                     ui.with_mut(|e| e.status = "Reading keyboard…".into());
-                    serve(ui, &mut device, first).await;
+                    let id = device.identity();
+                    serve(ui, &mut device, first, id).await;
                     device.close().await;
                 }
                 Err(error) => first.1(Err(error)),
@@ -343,11 +398,15 @@ pub fn start(
     }
 }
 #[cfg(not(target_family = "wasm"))]
+pub use desktop::available;
+#[cfg(target_family = "wasm")]
+pub use web::available;
+
+#[cfg(not(target_family = "wasm"))]
 mod desktop {
     use super::*;
-    use hidapi::{HidApi, HidDevice};
-    pub fn open() -> Result<HidDevice> {
-        let api = HidApi::new().map_err(|e| e.to_string())?;
+    use hidapi::{DeviceInfo, HidApi, HidDevice};
+    fn select(api: &HidApi) -> Result<&DeviceInfo> {
         let mut matches = api.device_list().filter(|d| {
             d.vendor_id() == isycat::board::VID
                 && d.product_id() == isycat::board::PID
@@ -360,7 +419,32 @@ mod desktop {
         if matches.next().is_some() {
             return Err("Multiple CTRL keyboards detected. Connect one at a time.".into());
         }
-        info.open_device(&api).map_err(|e| e.to_string())
+        Ok(info)
+    }
+
+    fn identity(info: &DeviceInfo) -> String {
+        // Firmware without a USB serial is tied to this interface path.
+        // Moving it to another port can require an explicit Connect.
+        match info.serial_number().filter(|s| !s.is_empty()) {
+            Some(serial) => format!("serial:{serial}"),
+            None => format!("path:{:?}", info.path()),
+        }
+    }
+
+    pub fn available() -> Option<String> {
+        let api = HidApi::new().ok()?;
+        Some(identity(select(&api).ok()?))
+    }
+
+    pub fn open(expected: Option<&str>) -> Result<(HidDevice, String)> {
+        let api = HidApi::new().map_err(|e| e.to_string())?;
+        let info = select(&api)?;
+        let id = identity(info);
+        if expected.is_some_and(|s| s != id) {
+            return Err("The paired keyboard is no longer available.".into());
+        }
+        let device = info.open_device(&api).map_err(|e| e.to_string())?;
+        Ok((device, id))
     }
     impl Transport for HidDevice {
         async fn exchange(&mut self, p: Packet) -> Result<Packet> {
@@ -516,6 +600,117 @@ mod tests {
         assert_eq!(link.config, original);
         let (actual, ..) = pollster::block_on(transfer(&mut link, None, None)).unwrap();
         assert_eq!(actual, original);
+    }
+
+    #[test]
+    fn polling_stops_once_the_window_has_closed() {
+        use compost_ui::testing::UiTest;
+        let view = UiTest::new();
+        let mut editor = crate::Editor::default();
+        let config = Config::default();
+        editor.read(config.clone(), 0, 0);
+        editor.edit(|c| c.nkro = !c.nkro);
+        let ui = view.state(editor);
+        // Keep the link, so only the closed window can end the polling.
+        let (read, first) = std::sync::mpsc::channel();
+        let polling = std::thread::spawn(move || {
+            let done = Box::new(move |result| read.send(result).unwrap());
+            pollster::block_on(serve(ui, Sim::default(), (None, done), String::new()))
+        });
+        let link = first.recv().unwrap().unwrap().link.unwrap();
+        drop(view);
+        polling.join().expect("polling used a closed window");
+        assert!(link.0.send((None, Box::new(|_| ()))).is_err());
+
+        // Settings are not sent without the digest of those they replace.
+        let apply: Request = (
+            Some(Box::new(config)),
+            Box::new(|_: Result<Read>| {
+                panic!("settings were sent");
+            }),
+        );
+        pollster::block_on(serve(ui, Sim::default(), apply, String::new()));
+        let mut peer = Sim::default();
+        pollster::block_on(live::sync(ui, &mut peer, 7)).unwrap();
+        assert_eq!(peer.writes, 0);
+    }
+    #[test]
+    fn edge_paint_requires_firmware_support_and_syncs_live() {
+        use compost_ui::testing::UiTest;
+        let view = UiTest::new();
+        let mut editor = crate::Editor::default();
+        let mut peer = Sim::default();
+        let (sender, _owner) = std::sync::mpsc::channel();
+        editor.link = Some(Link(sender));
+        editor.read(peer.config.clone(), 0, 0);
+        let ui = view.state(editor);
+        let paint = isycat::EdgePaint::Custom([7, 191, 211]);
+        view.run(|| ui.with_mut(|s| s.fill_edge(paint)));
+        view.run(|| pollster::block_on(live::sync(ui, &mut peer, 7)))
+            .unwrap();
+        assert!(!peer.config.has_edge_paint());
+        assert_eq!(
+            view.run(|| ui.with(|s| s.status.clone())),
+            live::EDGE_UPDATE
+        );
+        view.run(|| ui.with_mut(|s| s.live.edited()));
+        view.run(|| pollster::block_on(live::sync(ui, &mut peer, 7 | isycat::EDGE_PAINT)))
+            .unwrap();
+        assert_eq!(peer.config.edge_paint, [paint; 32]);
+        view.run(|| ui.with_mut(|s| s.history(true)));
+        view.run(|| pollster::block_on(live::sync(ui, &mut peer, 7 | isycat::EDGE_PAINT)))
+            .unwrap();
+        assert!(!peer.config.has_edge_paint());
+    }
+    #[test]
+    fn connected_strokes_and_undo_sync_but_imports_wait_for_approval() {
+        use compost_ui::testing::UiTest;
+        use std::sync::Arc;
+        let view = UiTest::new();
+        let mut editor = crate::Editor::default();
+        let mut peer = Sim::default();
+        let (sender, _owner) = std::sync::mpsc::channel();
+        editor.link = Some(Link(sender));
+        editor.read(peer.config.clone(), 0, 0);
+        let ui = view.state(editor);
+        let mut send = || {
+            view.run(|| pollster::block_on(live::sync(ui, &mut peer, 7 | isycat::EDGE_PAINT)))
+                .unwrap()
+        };
+        let stroke = Arc::new(());
+        for key in [1, 2, 3] {
+            view.run(|| {
+                ui.with_mut(|e| e.adjust(stroke.clone(), |c| c.paint[key] = Some([70, 255, 190])))
+            });
+            send();
+        }
+        view.run(|| {
+            ui.with_mut(|e| {
+                assert!(!e.changed() && !e.busy);
+                assert_eq!(e.history_len(true), 1);
+                e.history(true);
+                assert!(e.live.active());
+            })
+        });
+        send();
+        view.run(|| {
+            ui.with_mut(|e| {
+                assert!(!e.changed());
+                e.stage(|c| c.nkro = !c.nkro);
+                assert!(e.changed() && !e.live.active());
+                e.history(true);
+                e.history(false);
+                assert!(e.changed() && !e.live.active());
+                e.history(true);
+                e.edit(|c| c.light.under = 2);
+                assert!(e.live.active());
+            })
+        });
+        send();
+        let mut expected = Config::default();
+        expected.light.under = 2;
+        assert_eq!(peer.config, expected);
+        assert_eq!(peer.writes, 0);
     }
 
     #[test]

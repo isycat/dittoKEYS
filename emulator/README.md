@@ -1,8 +1,8 @@
 # Drop CTRL v1 ARM comparison
 
-This separate developer tool executes the two application images in Unicorn. All peripheral state lives in process memory. It never uses physical HID, USB, a debugger or a flash tool.
+This separate developer tool executes the two application images in its own [Cortex-M4 interpreter](src/cpu/mod.rs). All peripheral state lives in process memory. It never uses physical HID, USB, a debugger or a flash tool.
 
-From the repository root in PowerShell, with the ARM target installed and the host C toolchain, CMake and Ninja available for Unicorn, run
+From the repository root in PowerShell, with the ARM target installed, run
 
 ```powershell
 cargo build --locked --release --target thumbv7em-none-eabihf -p isycat
@@ -16,7 +16,7 @@ Get-FileHash $qmk
 
 The v12 reference has SHA-256 `114113B7976BADF759CDF2B97841AA05DC3FF5CCA75CA3179FF0FF7263CC78E3`. The timer, lock output and keyboard submission hooks depend on that binary. The Rust argument is the **linked ARM ELF**, which supplies the static RAM extent. An image alone runs the checks without the differential comparison.
 
-If MSVC reports C1902 during the initial Unicorn build, set `$env:_CL_ = "/Z7"` in the build shell and retry. This embeds C debug information in each object and avoids the compiler's program database service.
+The interpreter covers the integer and DSP instructions of ARMv7E-M in Thread mode. It has no exceptions, floating point or cycle timing. An unsupported instruction, an unmapped address or a write to read-only memory stops the run with an error. `cargo test --locked --manifest-path emulator/Cargo.toml` checks the instruction semantics.
 
 ### Replay modes
 
@@ -333,6 +333,6 @@ The remap comparison also checks that each driver on both images stays within 5%
 
 `CTRL_REBOOT_ELF` selects a second ARM image and switches protocols after a keymap save. The host checks both the physical A switch and its new B binding through VIA or a fresh native snapshot with verified digest. No write is allowed on the second boot.
 
-Startup runs at an accelerated rate until the LED shutdown line is released and the scanner has strobed row zero at least 24 times. Each subsequent emulated instruction costs two assumed core cycles at 120 MHz for Rust and 48 MHz for v12. LED bus transactions use a 580 kHz clock model. The scanner sees the same active-low inputs. The benchmark reports instruction counts between row-zero strobes, time to firmware submission, then time to the next modeled 1 ms host poll. The minimum stack pointer covers the executed paths only.
+Startup runs at an accelerated rate until the LED shutdown line is released and the scanner has strobed row zero at least 24 times. Each subsequent emulated instruction costs two assumed core cycles at 120 MHz for Rust and 48 MHz for v12. An instruction skipped by its IT block costs nothing in this model. LED bus transactions use a 580 kHz clock model. The scanner sees the same active-low inputs. The benchmark reports instruction counts between row-zero strobes, time to firmware submission, then time to the next modeled 1 ms host poll. The minimum stack pointer covers the executed paths only.
 
 These measurements guide optimization. Actual flash and bus stalls, USB interrupt latency, switch bounce, power integrity, oscillator startup and flash programming behavior require board-level validation.

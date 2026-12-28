@@ -12,16 +12,16 @@ pub(super) fn qmk_exchange(cpu: &mut Cpu, request: [u8; 32], expected: [u8; 32])
     );
     assert_eq!(crate::word(cpu, 0xd05c), 0x200023a0);
     cpu.mem_write(0x200023a0, &request).unwrap();
-    let ctx = cpu.context_init().unwrap();
+    let ctx = cpu.context();
     cpu.get_data_mut().irq_deadline = cpu.get_data().count + 100_000;
-    cpu.reg_write(Reg::R0, 0).unwrap();
-    cpu.reg_write(Reg::R1, 32).unwrap();
-    cpu.reg_write(Reg::R2, 0).unwrap();
-    cpu.reg_write(Reg::LR, 0x1001).unwrap();
-    cpu.emu_start(0xd04d, 0x1000, 0, 0).unwrap();
-    assert_eq!(cpu.reg_read(Reg::PC).unwrap(), 0x1000);
+    cpu.set_reg(Reg::R0, 0);
+    cpu.set_reg(Reg::R1, 32);
+    cpu.set_reg(Reg::R2, 0);
+    cpu.set_reg(Reg::Lr, 0x1001);
+    cpu.run(0xd04d, 0x1000, None).unwrap();
+    assert_eq!(cpu.reg(Reg::Pc), 0x1000);
     assert_eq!(cpu.mem_read_as_vec(0x200023a0, 32).unwrap(), expected);
-    cpu.context_restore(&ctx).unwrap();
+    cpu.restore(ctx);
     cpu.get_data_mut().irq_deadline = 0;
 }
 
@@ -32,6 +32,7 @@ const DEVICE: [[u8; 8]; 5] = [
     [0, 9, 1, 0, 0, 0, 0, 0],         // SET_CONFIGURATION
     [0x81, 6, 0, 0x22, 0, 0, 255, 0], // GET_DESCRIPTOR(Keyboard report)
 ];
+const SERIAL: [u8; 8] = [0x80, 6, 3, 3, 9, 4, 255, 0]; // String 3, en-US
 #[derive(Clone, Copy, Debug, Default)]
 enum Phase {
     #[default]
@@ -73,6 +74,7 @@ pub(super) struct Host {
     remote: bool,
     pub(super) requests: Vec<u64>,
     reconnected: bool,
+    serial: bool,
     pub(super) via: bool,
     pub(super) native: bool,
     expected: Option<(bool, bool)>,
@@ -130,8 +132,15 @@ impl Host {
         if let Some(packet) = DEVICE.get(n) {
             return Some((0, *packet, &[]));
         }
+        let mut i = n - DEVICE.len();
+        if self.serial {
+            if i == 0 {
+                return Some((0, SERIAL, &[]));
+            }
+            i -= 1;
+        }
         if self.remote {
-            return remote::REQUESTS.get(n - DEVICE.len()).copied();
+            return remote::REQUESTS.get(i).copied();
         }
         if !self.hid {
             return None;
@@ -141,7 +150,7 @@ impl Host {
         } else {
             hid::BEFORE
         };
-        script.get(n - DEVICE.len()).copied()
+        script.get(i).copied()
     }
     pub(super) fn start(&mut self, epoch: u64) {
         // Keep the frame phase identical relative to the first stimulus,
@@ -279,9 +288,31 @@ fn input(cpu: &mut Cpu, ep: usize) {
                             0 => {
                                 assert_eq!(h.data.len(), 18);
                                 assert_eq!(&h.data[8..12], &[0xd8, 4, 0xd2, 0xee]);
+                                assert!(matches!(h.data[16], 0 | 3));
+                                if h.reconnected {
+                                    assert_eq!(h.serial, h.data[16] != 0, "iSerialNumber changed");
+                                }
+                                h.serial = h.data[16] != 0;
+                                if let Some((_, native)) = h.expected {
+                                    assert_eq!(h.serial, native, "unexpected iSerialNumber");
+                                }
                             }
                             2 => config(h),
                             4 => assert_eq!(&h.data[..4], &[5, 1, 9, 6]),
+                            _ if setup == SERIAL => {
+                                // Pin both board identities across resets and firmware variants.
+                                let serial = if h.hid {
+                                    b"2CB4192AC1185732"
+                                } else {
+                                    b"2CB42C2AC118777B"
+                                };
+                                assert_eq!(h.data.len(), 34);
+                                assert_eq!(h.data[..2], [34, 3]);
+                                for (&digit, pair) in serial.iter().zip(h.data[2..].chunks_exact(2))
+                                {
+                                    assert_eq!(pair, [digit, 0], "USB serial changed");
+                                }
+                            }
                             _ => assert_eq!(h.data, expected, "control response {setup:02x?}"),
                         }
                         h.phase = Phase::StatusOut(n);
@@ -363,7 +394,7 @@ fn input(cpu: &mut Cpu, ep: usize) {
                 assert_eq!(bytes[13], isycat::VERSION);
                 assert_eq!(bytes[18..20], (isycat::SIZE as u16).to_le_bytes());
                 assert_eq!(bytes[20..24], isycat::protocol::LAYOUT_ID.to_le_bytes());
-                assert_eq!(bytes[28] & 3, 3);
+                assert_eq!(bytes[28] & 7, 7);
             }
             4 | 5 => assert_eq!(bytes[0], 0xff, "disabled protocol accepted a request"),
             _ => panic!("extra raw HID reply"),

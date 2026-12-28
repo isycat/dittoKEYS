@@ -10,6 +10,9 @@ cargo run --offline --locked --manifest-path windows-package/Cargo.toml
 cargo run --offline --locked --manifest-path windows-package/Cargo.toml -- --verify-gui
 ```
 
+Distribute only `dittoKEYS.exe`. Connecting a keyboard creates a private
+`dittoKEYS.paired` beside the executable. Rebuilding preserves it.
+
 The first command builds the GUI into `dist/windows`. The second reads the PE
 without launching it. It checks the architecture, static C runtime imports
 and current game mode source. When `DITTOKEYS_BUNDLE` is set, all three raw

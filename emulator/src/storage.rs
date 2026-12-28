@@ -1,7 +1,7 @@
 //! RAM-only NVM controller for the linked ARM image. Enable precisely the
 //! accessible 16 KiB journal or the 8 KiB virtual SmartEEPROM window.
 mod busy;
-use crate::{Cpu, HookType, Permission, word};
+use crate::{Cpu, On, Rights, word};
 const CTRL: u64 = 0x41004000;
 const SEE: u64 = 0x44000000;
 
@@ -42,16 +42,16 @@ pub(super) fn configure(cpu: &mut Cpu, layout: &str, initial: &[u8]) {
         "see" => (SEE, 0x2000, 0x40200),
         _ => panic!("CTRL_STORAGE must be flash, shared or see"),
     };
-    let rw = Permission::READ | Permission::WRITE;
+    let rw = Rights::READ_WRITE;
     if stat != 0 {
         // Reserved SEE backing blocks cannot be used as ordinary flash.
         let base = if start == SEE { 0x38000 } else { 0x3c000 };
-        cpu.mem_unmap(base, (0x40000 - base) as usize).unwrap();
+        cpu.mem_unmap(base, (0x40000 - base) as usize);
     }
     if start == SEE {
-        cpu.mem_map(start, bytes, rw).unwrap();
+        cpu.mem_map(start, bytes, rw);
     } else {
-        cpu.mem_protect(start, bytes, rw).unwrap();
+        cpu.mem_protect(start, bytes, rw);
     }
     cpu.get_data_mut().nvm = Nvm {
         start,
@@ -74,11 +74,11 @@ pub(super) fn configure(cpu: &mut Cpu, layout: &str, initial: &[u8]) {
     if initial.is_empty() {
         busy::configure(cpu, start, bytes, stat);
     }
-    cpu.add_mem_hook(
-        HookType::MEM_WRITE,
-        start,
-        start + bytes as u64 - 1,
-        move |cpu, _, address, size, _| {
+    cpu.hook_memory(
+        On::Write,
+        start..=start + bytes as u64 - 1,
+        move |cpu, access| {
+            let (address, size) = (access.address, access.size);
             assert_eq!(size, 4);
             assert_eq!(address % 4, 0);
             if start == SEE {
@@ -106,55 +106,47 @@ pub(super) fn configure(cpu: &mut Cpu, layout: &str, initial: &[u8]) {
                 cpu.mem_write(CTRL + 0x14, &(address as u32).to_le_bytes())
                     .unwrap();
             }
-            true
         },
-    )
-    .unwrap();
-    cpu.add_mem_hook(
-        HookType::MEM_WRITE,
-        CTRL + 4,
-        CTRL + 5,
-        move |cpu, _, _, size, v| {
-            assert_eq!(size, 2);
-            let us = cpu.get_data().elapsed_us();
-            if start == SEE {
-                assert_eq!(v, 0xa533, "expected SEE flush");
-                cpu.mem_write(CTRL + 0x2c, &stat.to_le_bytes()).unwrap();
+    );
+    cpu.hook_memory(On::Write, CTRL + 4..=CTRL + 5, move |cpu, access| {
+        assert_eq!(access.size, 2);
+        let v = access.value;
+        let us = cpu.get_data().elapsed_us();
+        if start == SEE {
+            assert_eq!(v, 0xa533, "expected SEE flush");
+            cpu.mem_write(CTRL + 0x2c, &stat.to_le_bytes()).unwrap();
+            let n = &mut cpu.get_data_mut().nvm;
+            n.commits += 1;
+            n.busy.flushing = true;
+            n.busy.start(us, n.busy.delays.flush);
+            return;
+        }
+        assert_eq!(
+            word(cpu, CTRL) & 0xc030,
+            0xc000,
+            "manual mode with both caches disabled"
+        );
+        match v {
+            0xa515 => {
                 let n = &mut cpu.get_data_mut().nvm;
+                n.busy.start(us, 0);
+                assert_eq!(n.words.replace(0), None);
+            }
+            0xa503 => {
+                let n = &mut cpu.get_data_mut().nvm;
+                assert_eq!(n.words.take(), Some(128));
+                n.busy.start(us, n.busy.delays.page);
                 n.commits += 1;
-                n.busy.flushing = true;
-                n.busy.start(us, n.busy.delays.flush);
-                return true;
             }
-            assert_eq!(
-                word(cpu, CTRL) & 0xc030,
-                0xc000,
-                "manual mode with both caches disabled"
-            );
-            match v {
-                0xa515 => {
-                    let n = &mut cpu.get_data_mut().nvm;
-                    n.busy.start(us, 0);
-                    assert_eq!(n.words.replace(0), None);
-                }
-                0xa503 => {
-                    let n = &mut cpu.get_data_mut().nvm;
-                    assert_eq!(n.words.take(), Some(128));
-                    n.busy.start(us, n.busy.delays.page);
-                    n.commits += 1;
-                }
-                0xa501 => {
-                    let block = u64::from(word(cpu, CTRL + 0x14));
-                    assert!(block == start || block == start + 8192);
-                    cpu.get_data_mut().nvm.busy.erase(us);
-                    cpu.mem_write(block, &[0xff; 8192]).unwrap();
-                }
-                _ => panic!("unexpected NVM command {v:x}"),
+            0xa501 => {
+                let block = u64::from(word(cpu, CTRL + 0x14));
+                assert!(block == start || block == start + 8192);
+                cpu.get_data_mut().nvm.busy.erase(us);
+                cpu.mem_write(block, &[0xff; 8192]).unwrap();
             }
-            true
-        },
-    )
-    .unwrap();
+            _ => panic!("unexpected NVM command {v:x}"),
+        }
+    });
 }
 pub(super) fn snapshot(cpu: &Cpu, first: bool) -> Vec<u8> {
     let n = &cpu.get_data().nvm;

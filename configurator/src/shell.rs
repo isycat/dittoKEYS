@@ -1,123 +1,78 @@
+//! What stands round every page: the places at the left, the keyboard and its
+//! state at the top, one notice at a time over both, and the questions that
+//! must be answered first.
 use super::*;
-use compost_components::alignment::MainAxisAlignment;
-use compost_foundation::modifier::InteractionState;
-const SECONDARY: u32 = 0x37364b;
-const ON_SECONDARY: u32 = 0xe4ddff;
-const HEADER_INSET: f64 = if cfg!(target_family = "wasm") {
-    12.
-} else {
-    8.
-};
+use ditto::{NavPlace, nav_pages};
+
 fn locks(ui: Ui, enabled: bool) {
-    let e = ui.get();
-    row()
-        .item_spacing(Dp(4.))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || {
-            for (index, label, asset) in [
-                (0, "Num", round::DIALPAD_SVG),
-                (1, "Caps", round::KEYBOARD_CAPSLOCK_SVG),
-                if e.locks & 4 != 0 {
-                    (2, "Mic muted", round::MIC_OFF_SVG)
+    row().item_spacing(Dp(GAP_XS)).children(move || {
+        let e = ui.get();
+        for (index, label, symbol) in [
+            (0, "Num", icons::DIALPAD),
+            (1, "Caps", icons::KEYBOARD_CAPSLOCK),
+            (2, "Scroll", DittoIcons::LOCK),
+        ] {
+            let on = e.locks & (1 << index) != 0;
+            if e.connected {
+                if index == 2 && on {
+                    badge("Mic muted").icon(icons::MIC_OFF).tone(Tone::Failed);
                 } else {
-                    (2, "Scroll", round::LOCK_SVG)
-                },
-            ] {
-                let on = e.locks & (1 << index) != 0;
-                let (bg, ink) = match (on, index) {
-                    (true, 2) => (0x5c1a24, 0xffd9de),
-                    (true, _) => (SECONDARY, ON_SECONDARY),
-                    _ => (HIGH, MUTED),
-                };
-                surface()
-                    .style(fill(bg))
-                    .shape(rounded(18.))
-                    .modifier(Modifier::new().height(Dp(36.)))
-                    .accessibility_label(format!("{label} {}", if on { "on" } else { "off" }))
-                    .enabled(enabled)
-                    .content_alignment(Alignment::Center)
-                    .on_click(move || {
-                        ui.with_mut(|s| {
-                            if !s.connected && !s.busy && !s.files.loader_running() {
-                                s.locks ^= 1 << index;
-                            }
-                        })
-                    })
-                    .child(move || {
-                        row()
-                            .modifier(Modifier::new().padding_symmetric(Dp(10.), Dp(0.)))
-                            .item_spacing(Dp(4.))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(move || {
-                                symbol(asset, ink, 18.);
-                                weighted(label, 13., ink, 600);
-                            })
-                    });
+                    badge(label)
+                        .icon(symbol)
+                        .tone(if on { Tone::Chosen } else { Tone::Quiet });
+                }
+                continue;
             }
-        });
+            let press = move || {
+                ui.with_mut(|s| {
+                    if !s.connected && !s.busy && !s.files.loader_running() {
+                        s.locks ^= 1 << index;
+                    }
+                })
+            };
+            if index == 2 && on {
+                // The microphone is off. It has to be seen, so it is red.
+                chip("Mic muted", on, move |_| press())
+                    .icon(icons::MIC_OFF)
+                    .tone(Tone::Failed)
+                    .enabled(enabled);
+            } else {
+                chip(label, on, move |_| press())
+                    .icon(symbol)
+                    .enabled(enabled);
+            }
+        }
+    });
 }
-fn device_details(ui: Ui, small: bool, enabled: bool) {
+fn device(ui: Ui, enabled: bool) {
     let e = ui.get();
     let name = e
         .device
         .as_ref()
         .map_or_else(|| isycat::NAME.to_string(), |d| d.name.clone());
-    surface()
-        .shape(rounded(24.))
-        .style(fill(HIGH))
-        .child(move || {
-            let name = name.clone();
-            let connected = e.connected;
-            column()
-                .item_spacing(Dp(6.))
-                .modifier(Modifier::new().padding_symmetric(Dp(8.), Dp(6.)))
-                .children(move || {
-                    let name = name.clone();
-                    row()
-                        .item_spacing(Dp(10.))
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .children(move || {
-                            surface()
-                                .modifier(size(36., 36.))
-                                .shape(rounded(18.))
-                                .style(fill(ACCENT_BG))
-                                .content_alignment(Alignment::Center)
-                                .accessibility_label("Device settings")
-                                .enabled(enabled)
-                                .on_click(move || ui.with_mut(|s| s.navigate(Page::Device)))
-                                .child(|| symbol(round::KEYBOARD_ALT_SVG, ON_SECONDARY, 22.));
-                            let name = name.clone();
-                            column()
-                                .modifier(Modifier::new().width(Dp(if small {
-                                    208.
-                                } else {
-                                    232.
-                                })))
-                                .children(move || {
-                                    weighted(name.clone(), 15., INK, 700);
-                                    title(
-                                        if connected {
-                                            "USB · firmware “isycat” · native protocol"
-                                        } else {
-                                            "Offline · firmware “isycat”"
-                                        },
-                                        13.,
-                                        MUTED,
-                                    );
-                                });
-                            if !small {
-                                surface()
-                                    .style(fill(0x363545))
-                                    .modifier(size(1., 28.))
-                                    .child(|| {});
-                                locks(ui, enabled);
-                            }
-                        });
-                    if small {
-                        locks(ui, enabled);
-                    }
-                });
-        });
+    let detail = if e.connected {
+        "USB · firmware “isycat” · native protocol"
+    } else {
+        "Offline · firmware “isycat”"
+    };
+    line_of(CARD_GAP, move || {
+        icon_button(DittoIcons::KEYBOARD, "Device settings", move || {
+            ui.with_mut(|s| s.navigate(Page::Device))
+        })
+        .enabled(enabled);
+        let name = name.clone();
+        column()
+            .modifier(Modifier::new().padding(Padding::new(
+                Dp(0.),
+                Dp(0.),
+                Dp(frame::AFTER_NAME),
+                Dp(0.),
+            )))
+            .children(move || {
+                text(name.clone()).style(Ditto::types().label);
+                text(detail).style(Ditto::types().caption).color(quiet());
+            });
+    });
 }
 fn dismiss(ui: Ui) {
     ui.with_mut(|s| {
@@ -126,365 +81,200 @@ fn dismiss(ui: Ui) {
     });
 }
 
-fn read_choice(ui: Ui, small: bool) {
-    let prompt = move || {
-        row()
-            .item_spacing(Dp(8.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(|| {
-                symbol(round::KEYBOARD_SVG, ACCENT, 20.);
-                weighted("Unsent edits", 14., INK, 600);
-            });
-    };
-    let actions = move || {
-        row()
-            .item_spacing(Dp(6.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                for (keep, label, name, w) in [
-                    (
-                        true,
-                        if small {
-                            "Keep edits"
-                        } else {
-                            "Keep local edits"
-                        },
-                        "Keep local edits",
-                        if small { 92. } else { 124. },
-                    ),
-                    (
-                        false,
-                        "Use keyboard",
-                        "Replace with keyboard settings",
-                        110.,
-                    ),
-                ] {
-                    surface()
-                        .modifier(size(w, 36.))
-                        .shape(rounded(18.))
-                        .style(fill(if keep { ACCENT } else { SECONDARY }))
-                        .content_alignment(Alignment::Center)
-                        .accessibility_label(name)
-                        .on_click(move || transfer(ui, false, keep))
-                        .child(move || weighted(label, 13., if keep { DARK } else { INK }, 600));
-                }
-                icon_button(round::CLOSE_SVG, "Cancel", true, move || dismiss(ui));
-            });
-    };
-    if small {
-        column()
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                prompt();
-                actions();
-            });
-    } else {
-        row()
-            .item_spacing(Dp(20.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                prompt();
-                actions();
-            });
+/// The questions that must be answered before going on.
+pub(super) fn dialogs(ui: Ui) {
+    if files::picker(ui) {
+        return;
     }
+    let running = ui.with(|s| s.files.loader_running());
+    if ui.with(|s| s.request_read && !s.busy) && !running {
+        // Connecting while edits wait.
+        dialog(
+            "Unsent edits",
+            "Keep local edits",
+            move || transfer(ui, false, true),
+            move || dismiss(ui),
+        )
+        .about(ui.with(|s| s.status.clone()))
+        .aside(move || {
+            button("Use keyboard", move || transfer(ui, false, false));
+        });
+        return;
+    }
+    #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
+    files::review(ui);
 }
 
-fn device(ui: Ui, small: bool) {
+/// One notice at a time, centred, just under the title bar.
+pub(super) fn notice(ui: Ui, width: f64) {
     let e = ui.get();
-    let running = e.files.loader_running();
-    let feedback = !running && (!e.status.is_empty() || e.request_read);
-    // Measure the normal capsule even during feedback. Its locked controls
-    // are replaced in place, without changing header wrapping or key bounds.
-    boxed().children(move || {
-        device_details(ui, small, !running && !feedback);
-        if !feedback {
-            return;
-        }
-        let busy = e.busy;
-        let choosing = e.request_read && !busy;
-        let message = e.status.clone();
-        surface()
-            .modifier(Modifier::new().match_parent_size())
-            .shape(rounded(24.))
-            .style(fill(if busy || choosing { HIGH } else { 0x412835 }))
-            .content_alignment(Alignment::Center)
-            .child(move || {
-                if choosing {
-                    read_choice(ui, small);
-                    return;
-                }
-                let message = message.clone();
-                let scroll = remember(ScrollableController::new);
-                row()
-                    .modifier(
-                        Modifier::new()
-                            .fill_max_size()
-                            .padding_symmetric(Dp(10.), Dp(2.)),
-                    )
-                    .item_spacing(Dp(10.))
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .children(move || {
-                        symbol(
-                            if busy {
-                                round::KEYBOARD_SVG
-                            } else {
-                                round::ERROR_OUTLINE_SVG
-                            },
-                            if busy { ACCENT } else { 0xffb4ab },
-                            22.,
-                        );
-                        let message = message.clone();
-                        boxed()
-                            .modifier(Modifier::new().weight(1.).vertical_scroll(scroll))
-                            .children(move || note(message.clone(), INK));
-                        if !busy {
-                            icon_button(round::CLOSE_SVG, "Dismiss", true, move || dismiss(ui));
-                        }
-                    });
-            });
-    });
-}
-fn update(ui: Ui, wide: bool) {
-    surface()
-        .modifier(if wide {
-            size(48., 48.)
-        } else {
-            size(194., 48.)
-        })
-        .shape(rounded(24.))
-        .style(if wide {
-            SurfaceStyle::default()
-        } else {
-            fill(ACCENT)
-        })
-        .accessibility_label("Firmware tools")
-        .enabled(!ui.with(|s| s.files.loader_running()))
-        .content_alignment(Alignment::Center)
-        .on_click(move || ui.with_mut(|s| s.navigate(Page::Update)))
-        .child(move || {
-            if wide {
-                surface()
-                    .modifier(size(36., 36.))
-                    .shape(rounded(12.))
-                    .style(fill(ACCENT_BG))
-                    .content_alignment(Alignment::Center)
-                    .child(|| symbol(round::MEMORY_SVG, ON_SECONDARY, 20.));
-                return;
+    if e.files.loader_running() || e.status.is_empty() || e.request_read && !e.busy {
+        return;
+    }
+    let busy = e.busy;
+    let message = e.status.clone();
+    let room = (width - 2. * CARD_PAD).min(frame::NOTICE);
+    boxed()
+        .modifier(wide().padding_symmetric(Dp(0.), Dp(GAP)))
+        .alignment(Alignment::TopCenter)
+        .children(move || {
+            let bar = notice_bar(message.clone()).modifier(Modifier::new().size_in(
+                None,
+                Some(Dp(room)),
+                None,
+                None,
+            ));
+            if busy {
+                bar.progress(Progress::Unknown);
+            } else {
+                bar.tone(Tone::Failed).on_close(move || dismiss(ui));
             }
-            row()
-                .item_spacing(Dp(8.))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children(move || {
-                    symbol(round::MEMORY_SVG, DARK, 22.);
-                    weighted("Firmware tools", 15., DARK, 600);
-                });
         });
 }
-pub(super) fn header(ui: Ui, width: f64, wide: bool) {
+
+/// Something to do is the main button. Something that is simply so is said.
+fn state(ui: Ui) {
     let e = ui.get();
-    let margin = (width * 0.015).max(16.);
     let running = e.files.loader_running();
     let ready = !e.busy && !e.request_read && !running;
-    let layout = e.page == Page::Layout;
-    let (label, ink) = if e.busy && !running {
-        ("Working…", TEAL)
+    let (label, symbol) = if e.busy && !running {
+        state_dot("Working…", Tone::Quiet);
+        return;
     } else if e.connected && e.telemetry.save_failed {
-        ("Save failed", WARN)
+        ("Save failed", None)
     } else if e.connected && e.telemetry.read_only {
-        ("Read-only", WARN)
-    } else if e.connected && e.telemetry.pending {
-        ("Saving…", MUTED)
+        ("Read-only", None)
+    } else if e.connected && (e.live.active() || e.telemetry.pending && !e.changed()) {
+        state_dot("Saving…", Tone::Quiet);
+        return;
     } else if e.changed() && e.connected {
-        ("Apply edits", ACCENT)
+        ("Send to keyboard", Some(icons::UPLOAD))
     } else if e.changed() {
-        ("Unsent edits", WARN)
+        ("Unsent edits", Some(icons::UPLOAD))
     } else if e.connected {
-        ("Saved on keyboard", MUTED)
+        state_dot("Saved on keyboard", Tone::Quiet);
+        return;
     } else {
-        ("Connect keyboard", MUTED)
+        ("Connect keyboard", Some(icons::USB))
     };
-    flow_row()
-        .modifier(
-            Modifier::new()
-                .fill_max_width()
-                .padding_symmetric(Dp(margin), Dp(HEADER_INSET)),
-        )
-        .item_spacing(Dp(12.))
-        .line_spacing(Dp(10.))
-        .main_axis_alignment(if wide && !layout && !cfg!(target_family = "wasm") {
-            MainAxisAlignment::Center
+    button(label, move || {
+        if ui.with(|s| s.connected && (!s.changed() || s.telemetry.read_only)) {
+            ui.with_mut(|s| s.navigate(Page::Device));
         } else {
-            MainAxisAlignment::Start
-        })
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .children(move || {
-            #[cfg(target_family = "wasm")]
-            let area = width - 2. * margin;
-            #[cfg(target_family = "wasm")]
-            row()
-                .modifier(Modifier::new().width(Dp(if !layout && area > 1030. {
-                    (area - 860.).max(196.)
-                } else {
-                    196.
-                })))
-                .item_spacing(Dp(10.))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children(|| {
-                    symbol(round::KEYBOARD_SVG, ACCENT, 30.);
-                    weighted("dittoKEYS", 22., INK, 700);
-                });
-            if layout {
-                files::layout::header(ui);
-                return;
-            }
-            device(ui, width <= 600.);
-            row()
-                .item_spacing(Dp(12.))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children(move || {
-                    surface()
-                        .style(fill(BG))
-                        .modifier(size(148., 44.))
-                        .shape(rounded(22.))
-                        .enabled(ready)
-                        .content_alignment(Alignment::Center)
-                        .accessibility_label(label)
-                        .on_click(move || {
-                            if ui.with(|s| s.connected && (!s.changed() || s.telemetry.read_only)) {
-                                ui.with_mut(|s| s.navigate(Page::Device));
-                            } else {
-                                transfer(ui, ui.with(|s| s.connected), false);
-                            }
-                        })
-                        .child(move || {
-                            row()
-                                .modifier(Modifier::new().padding_symmetric(Dp(6.), Dp(0.)))
-                                .item_spacing(Dp(6.))
-                                .cross_axis_alignment(CrossAxisAlignment::Center)
-                                .children(move || {
-                                    surface()
-                                        .modifier(size(10., 10.))
-                                        .shape(rounded(5.))
-                                        .style(fill(if ink == WARN { WARN } else { ACCENT }))
-                                        .child(|| {});
-                                    title(label, 13., ink);
-                                })
-                        });
-                    #[cfg(target_family = "wasm")]
-                    for undo in [true, false] {
-                        icon_button(
-                            if undo {
-                                round::UNDO_SVG
-                            } else {
-                                round::REDO_SVG
-                            },
-                            if undo { "Undo" } else { "Redo" },
-                            ui.with(|s| s.has(undo) && !s.busy && !s.files.loader_running()),
-                            move || ui.with_mut(|s| s.history(undo)),
-                        );
-                    }
-                });
-            if !wide {
-                update(ui, false);
-            }
-        });
+            transfer(ui, ui.with(|s| s.connected), false);
+        }
+    })
+    .kind(ButtonKind::Main)
+    .icon_optional(symbol)
+    .enabled(ready);
 }
-pub(super) fn nav(ui: Ui, wide: bool) {
-    let enabled = !ui.with(|s| s.files.loader_running());
-    const ITEM_HEIGHT: f64 = 54.;
-    const IDE_INSET: f64 = 8.;
-    let active = ui.with(|s| s.page);
-    let pages = [
-        (Page::Keymap, "Keymap", round::KEYBOARD_SVG),
-        (Page::Behaviour, "Behaviours", round::BOLT_SVG),
-        (Page::Typing, "Typing", round::TEXT_FIELDS_SVG),
-        (Page::Lighting, "Lighting", round::PALETTE_SVG),
-        (Page::Game, "Game mode", round::SPORTS_ESPORTS_SVG),
-        (Page::Device, "Device", round::USB_SVG),
+
+fn header(ui: Ui, width: f64) {
+    let ready = ui.with(|s| !s.busy && !s.request_read) && !ui.with(|s| s.files.loader_running());
+    // Room for the names, the state and the locks on one line.
+    if width >= frame::ONE_LINE {
+        band(frame::HEADER, move || {
+            device(ui, ready);
+            state(ui);
+            stretch();
+            locks(ui, ready);
+        });
+        return;
+    }
+    // Two rows: what the keyboard is and does, then its locks.
+    band(frame::HEADER, move || {
+        device(ui, ready);
+        stretch();
+        state(ui);
+    });
+    band(frame::LOCK_ROW, move || locks(ui, ready));
+    gap(0., GAP);
+}
+/// One row of the top section.
+fn band(height: f64, content: impl Fn() + 'static) {
+    row()
+        .modifier(wide().height(Dp(height)))
+        .item_spacing(Dp(GAP_L))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(content);
+}
+
+/// The places, and the page of the one that shows.
+pub(super) fn workspace(ui: Ui, width: f64) {
+    #[cfg(all(target_family = "wasm", feature = "loader-test"))]
+    loader_guard::set(ui.with(|s| s.files.loader_running()));
+    let page = ui.with(|s| s.page);
+    // Macros and the hardware layout are opened from the Device page.
+    let at = match page {
+        Page::Macros | Page::Layout => Page::Device,
+        page => page,
+    };
+    let places = [
+        (Page::Keymap, "Keymap", DittoIcons::KEYBOARD),
+        (Page::Behaviour, "Behaviours", icons::BOLT),
+        (Page::Typing, "Typing", icons::TITLE),
+        (Page::Lighting, "Lighting", icons::PALETTE),
+        (Page::Game, "Game mode", icons::SPORTS_ESPORTS),
+        (Page::Device, "Device", icons::USB),
         #[cfg(not(target_family = "wasm"))]
-        (Page::Ide, "Firmware IDE", round::CODE_SVG),
-    ];
-    let count = pages.len() as f64;
-    let items = move || {
-        if wide {
-            update(ui, true);
-        }
-        for (page, name, asset) in pages {
-            let selected = active == page;
-            let ink = if selected { ON_SECONDARY } else { MUTED };
-            #[cfg(not(target_family = "wasm"))]
-            if wide && page == Page::Ide {
-                spacer().modifier(size(1., IDE_INSET));
-            }
-            let interaction = remember(InteractionState::new);
-            // Seven 84 dp destinations and six 4 dp gaps fit the 660 dp
-            // desktop minimum. Keep scrolling available for smaller browsers.
-            surface()
-                .modifier(size(84., ITEM_HEIGHT))
-                .interaction_state(interaction)
-                .shape(rounded(22.))
-                .style(SurfaceStyle::default())
-                .accessibility_label(name)
-                .enabled(enabled)
-                .content_alignment(Alignment::Center)
-                .on_click(move || ui.with_mut(|s| s.navigate(page)))
-                .child(move || {
+        (Page::Ide, "Firmware IDE", DittoIcons::CODE),
+    ]
+    .map(|(page, name, symbol)| NavPlace::new(page, name, symbol));
+    let rail = width >= frame::DESKTOP_FROM;
+    let room = width - if rail { frame::RAIL } else { 0. };
+    let left = if rail { 0. } else { CARD_PAD };
+    let space = (room - left - CARD_PAD).min(PAGE_MAX);
+    nav_pages(
+        places.into(),
+        at,
+        move |to: Page| ui.with_mut(|s| s.navigate(to)),
+        move |at: Page| {
+            let page = match ui.with(|s| s.page) {
+                page @ (Page::Macros | Page::Layout) if at == Page::Device => page,
+                _ => at,
+            };
+            // The first tab's hit area extends into the page gutter. Keep
+            // the gutter inside the viewport so its hover state isn't clipped.
+            let gutter = ditto::VIEW_TAB_INSET;
+            boxed()
+                .modifier(Modifier::new().fill_max_size())
+                .alignment(Alignment::TopCenter)
+                .children(move || {
                     column()
-                        .item_spacing(Dp(4.))
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .modifier(
+                            Modifier::new()
+                                .width(Dp(space + 2. * gutter.0))
+                                .fill_max_height(),
+                        )
                         .children(move || {
-                            surface()
-                                .modifier(motion::indicator(
-                                    size(56., 32.),
-                                    selected,
-                                    interaction,
-                                    SECONDARY,
-                                    BG,
-                                    16.,
-                                ))
-                                .shape(rounded(16.))
-                                .style(SurfaceStyle::default())
-                                .content_alignment(Alignment::Center)
-                                .child(move || symbol(asset, ink, 22.));
-                            weighted(name, 12., if selected { INK } else { MUTED }, 600);
+                            let header_width = space.min(board::WIDEST);
+                            boxed()
+                                .modifier(wide())
+                                .alignment(Alignment::TopCenter)
+                                .children(move || {
+                                    column()
+                                        .modifier(Modifier::new().width(Dp(header_width)))
+                                        .children(move || header(ui, header_width));
+                                });
+                            compost_ui::key(page as usize, || {
+                                scroll_column(move || {
+                                    boxed()
+                                        .modifier(wide().padding_symmetric(gutter, Dp::ZERO))
+                                        .children(move || body(ui, page, space));
+                                })
+                                .modifier(wide().weight(1.))
+                            });
                         });
                 });
-        }
-    };
-    let scroll = remember(ScrollableController::new);
-    if wide {
-        box_with_constraints(move |c: compost_ui::Constraint| {
-            // Preserve full hit targets at the desktop minimum height.
-            // The update button precedes all pages. The extra desktop
-            // spacer before the IDE contributes one additional gap.
-            let spacer = if cfg!(target_family = "wasm") { 0. } else { 1. };
-            let fixed = count * ITEM_HEIGHT + 48. + spacer * IDE_INSET;
-            let gap = c.height.max.map_or(10., |height| {
-                ((Dp::from(height).0 - fixed - 2. * HEADER_INSET) / (count + spacer))
-                    .floor()
-                    .clamp(4., 10.)
-            });
-            column()
-                .modifier(
-                    Modifier::new()
-                        .width(Dp(96.))
-                        .padding_symmetric(Dp(0.), Dp(HEADER_INSET))
-                        .vertical_scroll(scroll),
-                )
-                .item_spacing(Dp(gap))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children(items);
+        },
+    )
+    .modifier(Modifier::new().width(Dp(width)))
+    .top(move || {
+        icon_button(icons::MEMORY, "Firmware tools", move || {
+            ui.with_mut(|s| s.navigate(Page::Update))
         })
-        .modifier(Modifier::new().width(Dp(96.)).fill_max_height());
-    } else {
-        boxed()
-            .modifier(Modifier::new().fill_max_width())
-            .alignment(Alignment::Center)
-            .children(move || {
-                row()
-                    .modifier(Modifier::new().horizontal_scroll(scroll))
-                    .item_spacing(Dp(4.))
-                    .children(items);
-            });
-    }
+        .size(IconSize::Tool)
+        .on(ui.with(|s| s.page == Page::Update))
+        .enabled(!ui.with(|s| s.files.loader_running()));
+    });
 }

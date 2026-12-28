@@ -315,7 +315,7 @@ fn title_or(v: &Yaml, fallback: &str) -> String {
 }
 pub const UNDER: [(&str, &str); 5] = [
     ("same_as_keys", "Follow keys"),
-    ("own_colour", "Solid"),
+    ("own_colour", "Own colour"),
     ("own_colour_breathing", "Breathing"),
     ("rainbow", "Rainbow"),
     ("off", "Off"),

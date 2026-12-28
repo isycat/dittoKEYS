@@ -819,6 +819,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "compost-ditto-components"
+version = "0.4.0"
+source = "git+https://github.com/isycat/compost-ditto-components.git?rev=39362169c7ad473fedf123f996510e136d3f814a#39362169c7ad473fedf123f996510e136d3f814a"
+dependencies = [
+ "compost-ui",
+ "compost-ui-components",
+ "compost-ui-foundation",
+ "compost-ui-platform",
+ "web-sys",
+]
+
+[[package]]
 name = "compost-macros"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -832,9 +844,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui"
-version = "0.1.4"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0847c3aa7356468506b89f1b2afd17dacbd5c26f4c05e038e49697ccef1ce87"
+checksum = "7b5ea5a3e4c96368dad54705ace085ece871e03e639ac5f560b97a9ab81bf937"
 dependencies = [
  "accesskit",
  "bumpalo",
@@ -875,6 +887,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "typeid",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -911,9 +924,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-components"
-version = "0.1.2"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc2f29dbaeff5bfc25b3eeef938aa0fb43d4be1b81af5109e46b628fc8224a22"
+checksum = "0ebc53129725566fb33b0b4815b42d8d0e90b8443d60f37adbe9b15cc9adb541"
 dependencies = [
  "bytemuck",
  "compost-ui",
@@ -951,9 +964,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-cosmic-text"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4883e3dbd1394a1faa47cac75180c4912f73a4f1571e026948f2d23a661dd15"
+checksum = "954b1d67ba46e1ea7a78b8a6c0f83c419f23b995272ebdcf419196bb5802cc72"
 dependencies = [
  "bitflags 2.13.2",
  "compost-ui-windows-glyf",
@@ -978,18 +991,18 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-foundation"
-version = "0.1.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c43e7e87d479ab81efa85f0a94e224e62881dd16f01fdf2b6dc37785f59b6aed"
+checksum = "9cab19ea7232508bd8108609fdef923de5faacecb17865afcc2d8d3e4c7e8736"
 dependencies = [
  "compost-ui",
 ]
 
 [[package]]
 name = "compost-ui-glyphon"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99a6a8ad6be71ecf134503d39525e7b85bebd30fff696ee0ce4d0275f951606a"
+checksum = "ff289202e8b5f28e1fbf687b286201fe7e681aae4c2cd0fc7e29f93f6a221052"
 dependencies = [
  "compost-ui-cosmic-text",
  "etagere",
@@ -1000,9 +1013,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-i18n"
-version = "0.1.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1681487eb8355cda5212fa1d713be328afdbfa09ed5d157de653d21c19b6a0bc"
+checksum = "433b71a32561bc88f02901e237dfc7690cc217c512eaa834746e87f338233c96"
 dependencies = [
  "compost-ui",
  "fluent-bundle",
@@ -1011,9 +1024,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-platform"
-version = "0.1.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef3ea125d0b191f72ebd0ef356c8c1c817922b182de3d2a4bac3557449db40a1"
+checksum = "a30717cec09a12c01e7cd82a3fd430ff800fdd23405d69a76ca5d31f98a7906c"
 dependencies = [
  "arboard",
  "compost-ui",
@@ -1038,9 +1051,9 @@ dependencies = [
 
 [[package]]
 name = "compost-winit"
-version = "0.31.0"
+version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a52dd4e83f0cb704cdb5c607fbc8c501ac6f8666913ab8a9428af6290398027"
+checksum = "a990abf2d488d71751695775570d93ef2f722eeb4bce62bb8bb8bc69b9567d89"
 dependencies = [
  "ahash",
  "atomic-waker",
@@ -1103,22 +1116,24 @@ version = "0.1.0"
 dependencies = [
  "build-guest",
  "build-vm",
+ "compost-ditto-components",
  "compost-ui",
  "compost-ui-components",
  "compost-ui-foundation",
  "firmware-image",
  "futures-channel",
  "hidapi",
+ "image",
  "isycat",
  "js-sys",
  "keyboard-core",
+ "libc",
  "pollster 0.4.0",
  "rp2-matrix",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "windows",
  "windows-sys 0.61.2",
  "yaml-rust",
 ]
@@ -4465,6 +4480,12 @@ checksum = "cb30dbbd9036155e74adad6812e9898d03ec374946234fbcebd5dfc7b9187b90"
 dependencies = [
  "rustc-hash 2.1.4",
 ]
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "typenum"

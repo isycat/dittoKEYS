@@ -132,8 +132,8 @@ fn check_state(r: &HeadlessRenderer, width: u32, height: u32, advanced: bool) {
         "Update heading, new firmware, fallback and device status must remain in order"
     );
     let actions = [
-        "Choose new firmware .bin",
-        "Choose fallback .bin",
+        "Choose firmware",
+        "Choose fallback",
         if cfg!(feature = "loader-test") {
             "Flash firmware"
         } else {

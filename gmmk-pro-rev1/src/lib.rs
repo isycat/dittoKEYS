@@ -1,10 +1,9 @@
-//! Physical layout and LED routing for the original ANSI board only.
+//! Physical layout and LED routing for the GMMK Pro rev1 (ANSI by default, ISO with `iso`).
 #![no_std]
 #![forbid(unsafe_code)]
 include!(concat!(env!("OUT_DIR"), "/map.rs"));
 pub mod input;
 pub mod leds;
-pub mod runtime;
 
 #[cfg(feature = "via")]
 pub const VIA_DEFINITION: &str = include_str!(concat!(env!("OUT_DIR"), "/via.json"));
@@ -13,94 +12,56 @@ pub const VIA_DEFINITION: &str = include_str!(concat!(env!("OUT_DIR"), "/via.jso
 /// The WestBerry rev2 must never enter the STM32 update path.
 pub const DFU_USB_ID: (u16, u16) = (0x0483, 0xdf11);
 
-/// VIA encoder commands address the two directions separately. A press
-/// remains an ordinary matrix switch on row 0, column 1.
-#[derive(Clone, Copy)]
-pub struct Knob([[u16; 2]; ENCODER.len()]);
-
-impl Default for Knob {
-    fn default() -> Self {
-        Self(ENCODER)
-    }
-}
-
-impl Knob {
-    pub fn turn(&self, layer: usize, clockwise: bool) -> Option<u16> {
-        self.resolve(&DEFAULT, layer, clockwise)
-    }
-
-    /// Respect the user's current layer parents, including edits after boot.
-    pub fn resolve(&self, map: &Map, mut layer: usize, clockwise: bool) -> Option<u16> {
-        for _ in 0..ENCODER.len() {
-            let code = self.0.get(layer)?[usize::from(clockwise)];
-            if code != 1 {
-                return (code != 0).then_some(code);
-            }
-            layer = map.layers[layer].parent;
-        }
-        None
-    }
-
-    #[cfg(feature = "via")]
-    pub fn via(&mut self, map: &mut Map, packet: &mut [u8; 32]) {
-        match packet[0] {
-            0x14 | 0x15 => {
-                let [layer, index, direction] = [packet[1], packet[2], packet[3]].map(usize::from);
-                if index != 0 || direction > 1 || layer >= self.0.len() {
-                    packet[0] = 0xff;
-                    return;
-                }
-                let code = &mut self.0[layer][direction];
-                if packet[0] == 0x14 {
-                    packet[4..6].copy_from_slice(&code.to_be_bytes());
-                } else {
-                    *code = u16::from_be_bytes([packet[4], packet[5]]);
-                }
-            }
-            _ => {
-                if packet[0] == 6 {
-                    *self = Self::default();
-                }
-                keyboard_core::via::handle(map, &DEFAULT, COLS, packet);
-            }
-        }
-    }
-}
-
-pub fn frames(
-    mut color: impl FnMut(&aw20216s::Led) -> [u8; 3],
-) -> [aw20216s::Frame; CHIP_SELECT.len()] {
-    let mut frames = [aw20216s::Frame::OFF; CHIP_SELECT.len()];
-    for led in &LEDS {
-        frames[led.chip].set(led.channels, color(led));
-    }
-    frames
-}
-
+gmmk_pro::bind_board!(1);
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn ansi_matrix_and_knob() {
+    fn matrix_and_knob() {
         let knob = Knob::default();
         assert_eq!(knob.turn(0, false), Some(0xaa));
         assert_eq!(knob.turn(1, true), Some(0xa9));
         assert_eq!(knob.turn(2, true), Some(0xab));
         assert_eq!(knob.turn(2, false), Some(0xac));
         assert_eq!(knob.turn(3, false), None);
-        assert_eq!((ROWS, COLS, KEYS.len()), (11, 8, 83));
+        assert_eq!(
+            (ROWS, COLS, KEYS.len()),
+            (11, 8, 83 + usize::from(cfg!(feature = "iso")))
+        );
         assert_eq!((VID, PID), (0x320f, 0x5044));
         assert_eq!(DEFAULT.resolve(0, 11).unwrap().binding.code, 41);
         assert_eq!(DEFAULT.resolve(0, 1).unwrap().binding.name, "Consumer.Mute");
-        assert_eq!(DEFAULT.resolve(2, 82).unwrap().binding.name, "Bootloader");
+        assert_eq!(
+            DEFAULT
+                .resolve(2, if cfg!(feature = "iso") { 19 } else { 82 })
+                .unwrap()
+                .binding
+                .name,
+            "Bootloader"
+        );
         assert_eq!(DEFAULT.resolve(2, 15).unwrap().binding.name, "1");
         assert_eq!(KEYS.iter().find(|k| k.id == "space").unwrap().width, 6.25);
         assert_ne!(DFU_USB_ID, (0x342d, 0xdfa0));
+        let enter = KEYS.iter().find(|k| k.id == "enter").unwrap();
+        #[cfg(feature = "iso")]
+        {
+            assert_eq!(enter.height, 2.);
+            assert_eq!(enter.secondary, Some([-0.25, 0., 1.5, 1.]));
+            assert_eq!(DEFAULT.resolve(0, 19).unwrap().binding.code, 0x64);
+            assert_eq!(DEFAULT.resolve(0, 68).unwrap().binding.code, 0x32);
+            assert!(!KEYS.iter().any(|k| k.index == 82));
+        }
+        #[cfg(not(feature = "iso"))]
+        {
+            assert_eq!(enter.width, 2.25);
+            assert!(enter.secondary.is_none());
+            assert_eq!(DEFAULT.resolve(0, 82).unwrap().binding.code, 0x31);
+        }
     }
     #[test]
     fn every_switch_except_knob_has_one_distinct_rgb_led() {
         assert_eq!(CHIP_SELECT, ["PB13", "PB14"]);
-        assert_eq!(LEDS.len(), 98);
+        assert_eq!(LEDS.len(), KEYS.len() + 15);
         assert_eq!(LEDS.iter().filter(|l| l.key.is_none()).count(), 16);
         for key in KEYS {
             assert_eq!(
@@ -118,7 +79,7 @@ mod tests {
         assert_eq!(&a.pwm()[..3], &[5, 7, 9]);
         assert_eq!(
             a.pwm().iter().chain(b.pwm()).filter(|v| **v != 0).count(),
-            294
+            LEDS.len() * 3
         );
     }
     #[cfg(feature = "via")]

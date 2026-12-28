@@ -170,6 +170,12 @@ impl Light {
         {
             return [0; 3];
         }
+        if under
+            && self.show_paint
+            && let Some(hsv) = paint
+        {
+            return rgb(hsv);
+        }
         let t = (now.wrapping_mul(u32::from(self.speed / 4 + 1)) >> 8) as u8;
         if under && self.under != 0 {
             let [h, s, v] = self.under_hsv;

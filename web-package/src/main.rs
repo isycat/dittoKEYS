@@ -38,9 +38,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .generate(&dir)?;
     fs::write(dir.join("index.html"), include_str!("../index.html"))?;
     fs::write(
-        dir.join("Inter-LICENSE.txt"),
-        include_bytes!("../../configurator/fonts/Inter-LICENSE"),
+        dir.join("dittoKEYS.png"),
+        include_bytes!("../../configurator/icons/dittoKEYS.png"),
     )?;
+    for (name, license) in [
+        (
+            "Inter",
+            include_str!("../../configurator/fonts/Inter-LICENSE"),
+        ),
+        (
+            "JetBrainsMono",
+            include_str!("../../configurator/fonts/JetBrainsMono-LICENSE"),
+        ),
+        (
+            "RobotoFlex",
+            include_str!("../../configurator/fonts/RobotoFlex-LICENSE"),
+        ),
+        (
+            "SourceCodePro",
+            include_str!("../../configurator/fonts/SourceCodePro-LICENSE"),
+        ),
+    ] {
+        fs::write(dir.join(format!("{name}-LICENSE.txt")), license)?;
+    }
     println!("Built {}", dir.display());
     Ok(())
 }

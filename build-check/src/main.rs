@@ -30,6 +30,9 @@ fn copy_source(src: &Path, dst: &Path) -> Result<()> {
             return Err(format!("unexpected symlink {}", from.display()).into());
         }
         if kind.is_dir() {
+            if src.ends_with("isycat") && from.join("Cargo.toml").is_file() {
+                continue;
+            }
             if entry.file_name() != "target" {
                 copy_source(&from, &to)?
             }
@@ -456,7 +459,7 @@ fn replay(root: &Path, run: &Path, qmk: &Path, compare_remaps: bool) -> Result<(
     ] {
         play("both", name, true, &[(flag, "1"), ("CTRL_BOOT_MARCH", "1")])?;
     }
-    // Independent Unicorn processes share only read-only inputs. Bound the
+    // Independent emulator processes share only read-only inputs. Bound the
     // worker count and keep each trace together, even on assertion failures.
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)

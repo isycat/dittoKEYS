@@ -131,7 +131,7 @@ fn commit_requires_valid_complete_snapshot_and_successful_storage() {
 fn refuses_unknown_sender_and_aborts_out_of_order_chunks() {
     let mut c = Config::default();
     let mut session = Session::default();
-    for header in [[0xd2, 1, 0, 0], [0xd4, 0, 0, 1]] {
+    for header in [[0xd2, 1, 0, 0], [0xd2, 2, 0, 0], [0xd4, 0, 0, 1]] {
         let mut p = [0; 32];
         p[..4].copy_from_slice(&header);
         session.request(&mut c, &mut p, Status::default(), |_| panic!());
@@ -147,5 +147,153 @@ fn refuses_unknown_sender_and_aborts_out_of_order_chunks() {
             session.request(&mut c, &mut p, Status::default(), |_| panic!());
             assert_eq!(p[0], 255);
         }
+    }
+}
+
+fn begin_patch(s: &mut Session, c: &mut Config) -> [u8; 32] {
+    let mut begin = [0; 32];
+    begin[..2].copy_from_slice(&[0xd2, 2]);
+    begin[2..14].copy_from_slice(SIGNATURE);
+    assert!(!s.request(c, &mut begin, Status::default(), |_| panic!()));
+    assert_eq!(begin[..2], [0xd2, 2]);
+    assert_eq!(begin[2..6], digest(&c.encode().unwrap()).to_le_bytes());
+    let mut commit = [0; 32];
+    commit[0] = 0xd8;
+    commit[1..5].copy_from_slice(&begin[2..6]);
+    commit[6] = 1;
+    commit[7..11].copy_from_slice(&begin[2..6]);
+    commit
+}
+
+fn patch(s: &mut Session, c: &mut Config, offset: usize, bytes: &[u8]) {
+    let mut p = [0; 32];
+    p[0] = 0xd4;
+    p[1..3].copy_from_slice(&(offset as u16).to_le_bytes());
+    p[3] = bytes.len() as u8;
+    p[4..4 + bytes.len()].copy_from_slice(bytes);
+    let sent = p;
+    assert!(!s.request(c, &mut p, Status::default(), |_| panic!()));
+    assert_eq!(p, sent);
+}
+
+#[test]
+fn sparse_edits_preserve_gaps_and_apply_without_synchronous_storage() {
+    let mut s = Session::default();
+    let mut c = Config::default();
+    c.light.speed = 42;
+    let before = c.encode().unwrap();
+    let mut next = c.clone();
+    next.nkro = !next.nkro;
+    next.palette[12][2] ^= 1;
+    let after = next.encode().unwrap();
+    let mut commit = begin_patch(&mut s, &mut c);
+    for i in 0..SIZE {
+        if before[i] != after[i] {
+            patch(&mut s, &mut c, i, &after[i..i + 1]);
+        }
+    }
+    let mut poll = [0; 32];
+    poll[0] = 0xd6;
+    assert!(!s.request(&mut c, &mut poll, Status::default(), |_| panic!()));
+    assert_eq!(poll[28], 7 | isycat::EDGE_PAINT);
+    assert_eq!(c.encode().unwrap(), before);
+    commit[1..5].copy_from_slice(&digest(&after).to_le_bytes());
+    let sent = commit;
+    assert!(s.request(&mut c, &mut commit, Status::default(), |_| panic!()));
+    assert_eq!(commit, sent);
+    assert_eq!(c.encode().unwrap(), after);
+    assert!(!s.request(&mut c, &mut commit, Status::default(), |_| panic!()));
+    assert_eq!(commit[0], 0xff);
+}
+
+#[test]
+fn live_game_only_edit_uses_current_state_and_respects_tracking() {
+    let mut s = Session::default();
+    let mut c = Config::default();
+    for (follow, game, action, expected) in [
+        (false, true, 0, true),
+        (false, true, 1, false),
+        (false, false, 2, true),
+        (true, false, 2, false),
+    ] {
+        c.game.follow = follow;
+        let mut commit = begin_patch(&mut s, &mut c);
+        commit[5] = action;
+        let status = Status {
+            game,
+            ..Status::default()
+        };
+        assert!(s.request(&mut c, &mut commit, status, |_| panic!()));
+        assert_eq!(c.game.active, expected);
+    }
+}
+
+#[test]
+fn live_commit_requires_matching_stage_guard_and_writable_storage() {
+    let mut s = Session::default();
+    let mut c = Config::default();
+    for case in 0..11 {
+        let mut commit = begin_patch(&mut s, &mut c);
+        let mut status = Status::default();
+        let mut bytes = c.encode().unwrap();
+        match case {
+            0 => commit[6] = 0,
+            1 => commit[5] = 3,
+            2 => commit[1] ^= 1,
+            3 => status.flags = 1 << 4,
+            4 | 5 => {
+                c.nkro = !c.nkro;
+                if case == 5 {
+                    // Even naming the new digest cannot rebase an old patch.
+                    commit[7..11].copy_from_slice(&digest(&c.encode().unwrap()).to_le_bytes());
+                }
+            }
+            6 | 7 => {
+                // Invalid header and ignored padding both defeat exact readback.
+                let i = if case == 6 { 0 } else { SIZE - 1 };
+                bytes[i] ^= 1;
+                patch(&mut s, &mut c, i, &bytes[i..i + 1]);
+                commit[1..5].copy_from_slice(&digest(&bytes).to_le_bytes());
+            }
+            8 => {
+                let mut hello = [0; 32];
+                hello[0] = 0xd0;
+                assert!(!s.request(&mut c, &mut hello, status, |_| panic!()));
+                assert_eq!(hello[28], 7 | isycat::EDGE_PAINT);
+            }
+            9 => stage(&mut s, &mut c, &bytes),
+            _ => commit[0] = 0xd5,
+        }
+        let before = c.clone();
+        assert!(!s.request(&mut c, &mut commit, status, |_| panic!()));
+        assert_eq!(
+            commit[0],
+            match case {
+                3 => 0xfe,
+                4 | 5 => 0xfd,
+                _ => 0xff,
+            },
+            "case {case}"
+        );
+        assert_eq!(c, before);
+    }
+}
+
+#[test]
+fn invalid_sparse_chunks_cancel_the_transaction() {
+    let mut s = Session::default();
+    let mut c = Config::default();
+    let bytes = c.encode().unwrap();
+    for (offset, len) in [(0, 1), (63, 1), (64, 0), (64, 29), (SIZE - 1, 2)] {
+        let mut commit = begin_patch(&mut s, &mut c);
+        patch(&mut s, &mut c, 36, &bytes[36..64]);
+        let mut p = [0; 32];
+        p[0] = 0xd4;
+        p[1..3].copy_from_slice(&(offset as u16).to_le_bytes());
+        p[3] = len;
+        assert!(!s.request(&mut c, &mut p, Status::default(), |_| panic!()));
+        assert_eq!(p[0], 0xff);
+        assert!(!s.request(&mut c, &mut commit, Status::default(), |_| panic!()));
+        assert_eq!(commit[0], 0xff);
     }
 }

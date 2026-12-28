@@ -1,17 +1,17 @@
 use super::*;
-use crate::editor::LayerMenu;
+use crate::editor::Lights;
+use board::{FROM_BOARD, PERSONAL};
 use compost_components::modifier::Brush;
-use compost_ui::{DrawModifierContent, DrawModifierContext, DrawModifierNode};
+use compost_ui::{PxPosition, PxRect};
+use ditto::{DittoModifier as _, Elevation};
 use std::sync::Arc;
-const PERSONAL: u32 = 0x9d8ff0;
-const BOARD: u32 = 0x5fb3cc;
 pub(super) fn origin(e: &Editor, id: u16) -> Option<u32> {
     if let Some(key) = e.info().custom_key(id) {
-        return Some(if key.board { BOARD } else { PERSONAL });
+        return Some(if key.board { FROM_BOARD } else { PERSONAL });
     }
     match id {
         0x7e07 | 0x7e0a..=0x7e0e | 0x7e10..=0x7e1f | 0x7700..=0x7707 => Some(PERSONAL),
-        0x7820 => Some(BOARD),
+        0x7820 => Some(FROM_BOARD),
         _ => None,
     }
 }
@@ -21,17 +21,15 @@ pub(super) fn legends(e: &Editor, code: u16) -> (String, String) {
     match code {
         0 => ("∅".into(), String::new()),
         0x7e07 => (
-            e.info()
-                .custom_key(code)
-                .map_or(plain, |entry| entry.title.clone()),
-            "tap dance".into(),
+            name(c, c.settings.dance[0]),
+            format!("2× {}", name(c, c.settings.dance[1])),
         ),
         0x7e0a..=0x7e0d => {
             let i = (code - 0x7e0a) as usize;
             let (tap, hold) = c.settings.tap_hold[i];
             (
                 name(c, hold),
-                format!("TH{} · tap {}", i + 1, name(c, tap & 255)),
+                format!("TH{} · {}", i + 1, name(c, tap & 255)),
             )
         }
         0x7e10..=0x7e1f => {
@@ -51,7 +49,7 @@ pub(super) fn legends(e: &Editor, code: u16) -> (String, String) {
             plain.trim_start_matches("Switch to ").into(),
             "switch".into(),
         ),
-        0x7e06 => ("Boot".into(), "hold 0.5 s".into()),
+        0x7e06 => ("Boot".into(), "0.5 s".into()),
         0x100..=0x1fff => (
             name(c, code & 255),
             plain
@@ -63,6 +61,12 @@ pub(super) fn legends(e: &Editor, code: u16) -> (String, String) {
         0xe4 | 0xe5 | 0xe7 => (name(c, code - 4), String::new()),
         _ => {
             if let Some(custom) = e.info().custom_key(code) {
+                // Two words take the two lines of a key.
+                if let Some((first, rest)) = custom.title.split_once(' ')
+                    && custom.board
+                {
+                    return (first.into(), rest.to_lowercase());
+                }
                 (
                     custom.title.clone(),
                     if custom.board { "board" } else { "yours" }.into(),
@@ -80,23 +84,56 @@ fn gradient(stops: &[(f32, u32)]) -> Brush {
         stops.iter().map(|(pos, c)| (*pos, color(*c))),
     )
 }
-// Observing time here invalidates only this paint node. Keyboard geometry,
-// hit testing, legends and interaction state do not depend on frame time.
-struct LedPaint {
-    frame: State<u32>,
-    pixel: Preview,
-    face: Option<f32>,
+/// A light on a key. What it leaves dark shows the unlit key under it.
+fn glow(rgb: u32) -> u32 {
+    let floor = board::UNLIT[1];
+    let part = |colour: u32, shift: u32| (colour >> shift) & 255;
+    let lowest = part(floor, 0);
+    let peak = [16, 8, 0].map(|i| part(rgb, i)).into_iter().max().unwrap();
+    let dark = lowest.saturating_sub(peak);
+    [16, 8, 0]
+        .map(|i| (part(rgb, i) + part(floor, i) * dark / lowest) << i)
+        .into_iter()
+        .sum()
 }
-impl DrawModifierNode for LedPaint {
-    fn draw(&self, ctx: &mut DrawModifierContext<'_, '_>, content: &mut dyn DrawModifierContent) {
-        let rgb = self.pixel.sample(self.frame.get());
-        let brush = if let Some(lift) = self.face {
-            gradient(&[(0., rgb), (lift, rgb), (lift, (rgb & 0xfefefe) >> 1)])
-        } else {
-            gradient(&[(0., rgb), (1., rgb)])
-        };
-        brush.draw(ctx, content);
+/// The same colour in the shade of the key's foot.
+fn shade(rgb: u32) -> u32 {
+    (rgb & 0xfefefe) >> 1
+}
+#[test]
+fn an_unlit_key_is_grey_and_a_lit_one_keeps_its_colour() {
+    assert_eq!(glow(BLACK), board::UNLIT[1]);
+    for rgb in [0xff0000, 0x0000ff, 0x8a5cff, WHITE] {
+        assert_eq!(glow(rgb), rgb);
     }
+}
+/// Stack two ordinary Compost surfaces. The bottom colour belongs to the
+/// base. It must not replace the bottom corners of the key's face.
+fn key_surfaces(pos: Placement, foot: f64, edge: u32, waiting: bool, light: Option<u32>) {
+    let Placement { w, h, scale, .. } = pos;
+    let shape = rounded(board::RADIUS * scale);
+    let (face, base) = match light {
+        None => (board::KEY, edge),
+        Some(rgb) if waiting => (
+            board::BLANK,
+            if rgb == BLACK {
+                board::KEY_FOOT
+            } else {
+                shade(glow(rgb))
+            },
+        ),
+        Some(BLACK) => (board::UNLIT, board::UNLIT_FOOT),
+        Some(rgb) => ([glow(rgb); 2], shade(glow(rgb))),
+    };
+    spacer().modifier(size(w, h).background_with_shape(color(base), shape));
+    let surface = size(w, h - foot);
+    spacer().modifier(if face[0] == face[1] {
+        surface.background_with_shape(color(face[0]), shape)
+    } else {
+        surface
+            .clip_shape(shape)
+            .background(gradient(&[(0., face[0]), (1., face[1])]))
+    });
 }
 pub(super) fn shorten(label: &str, w: f64, sz: f64) -> String {
     let mut available = w / sz;
@@ -121,77 +158,265 @@ pub(super) fn shorten(label: &str, w: f64, sz: f64) -> String {
     }
     chars
 }
-pub(super) fn face(m: Modifier, h: f64, radius: f64, edge: u32, lit: Option<u32>) -> Modifier {
-    let lift = 1. - (3.55 / h).clamp(0.055, 0.085) as f32;
-    let top = (1. / h) as f32;
-    let grad = if let Some(rgb) = lit {
-        gradient(&[(0., rgb), (lift, rgb), (lift, (rgb & 0xfefefe) >> 1)])
-    } else {
-        gradient(&[
-            (0., 0x4d4b60),
-            (top, 0x4d4b60),
-            (top, 0x363545),
-            (lift, 0x292835),
-            (lift, edge),
-        ])
-    };
-    m.clip_shape(rounded(radius)).background(grad)
+/// One stroke of the brush: a single step to undo, and whether it erases.
+type Gesture = Option<(Arc<()>, bool)>;
+struct Stroke(Ui, usize, State<Gesture>, Option<Arc<[PxRect; 32]>>);
+/// Clip the segment between pointer samples against the key. A fast drag can
+/// cross several keys without the platform sending a move inside each one.
+fn stroke_entry(rect: PxRect, from: PxPosition, to: PxPosition) -> Option<f32> {
+    let (mut enter, mut exit) = (0_f32, 1_f32);
+    for (start, end, origin, size) in [
+        (from.x, to.x, rect.x, rect.width),
+        (from.y, to.y, rect.y, rect.height),
+    ] {
+        let low = origin.to_f32();
+        let high = low + size.to_f32();
+        if start == end {
+            if !(low..high).contains(&start) {
+                return None;
+            }
+        } else {
+            let a = (low - start) / (end - start);
+            let b = (high - start) / (end - start);
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+        }
+    }
+    (enter < exit).then_some(enter)
 }
-struct Stroke(Ui, usize, State<Option<Arc<()>>>);
 impl PointerInputModifierNode for Stroke {
     fn on_pointer_input(&self, input: PointerInput<'_>) {
-        let Self(ui, key, gesture) = *self;
+        let Self(ui, key, gesture, ref edges) = *self;
+        let edge = edges.is_some();
         for event in input.pointer_changes {
-            let Some(pos) = event.position() else {
-                continue;
-            };
-            let erase = matches!(event.content, Event::Pressed(PressKeyEventType::Right));
-            let hit = match event.content {
-                Event::Pressed(PressKeyEventType::Left | PressKeyEventType::Right) => {
-                    gesture.set(Some(Arc::new(())));
-                    ui.with(|s| s.set_drag((!erase).then_some((event.pointer_id, pos))));
-                    Some(key)
+            let pointer = event.pointer_id;
+            let active = ui.with(|s| s.drag()).filter(|&(id, _)| id == pointer);
+            let hits = match event.content {
+                Event::Pressed(button @ (PressKeyEventType::Left | PressKeyEventType::Right)) => {
+                    let Some(pos) = event.position() else {
+                        continue;
+                    };
+                    gesture.set(Some((Arc::new(()), button == PressKeyEventType::Right)));
+                    ui.with(|s| s.set_drag(Some((pointer, pos))));
+                    vec![(0., key)]
                 }
-                Event::Moved(_)
-                    if ui.with(|s| s.drag().is_some_and(|(id, _)| id == event.pointer_id)) =>
-                {
-                    ui.with(|s| {
-                        s.bounds
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .position(|rect| rect.contains(pos))
-                            .filter(|&k| k != s.key)
-                    })
+                Event::Moved(pos) => {
+                    let Some((_, from)) = active else { continue };
+                    let mut hits = ui.with(|s| {
+                        s.set_drag(Some((pointer, pos)));
+                        let crossed = |rects: &[PxRect], from, pos| {
+                            rects
+                                .iter()
+                                .enumerate()
+                                .filter(|&(k, _)| edge || k != s.key)
+                                .filter_map(|(k, &rect)| {
+                                    stroke_entry(rect, from, pos).map(|t| (t, k))
+                                })
+                                .collect::<Vec<_>>()
+                        };
+                        if edge {
+                            let rects = edges.as_ref().unwrap();
+                            let local = |p| {
+                                let p = input.local_to_window.inverse_point(p);
+                                PxPosition::from_f32_xy(
+                                    p.x + rects[key].x.to_f32(),
+                                    p.y + rects[key].y.to_f32(),
+                                )
+                            };
+                            crossed(&**rects, local(from), local(pos))
+                        } else {
+                            crossed(&*s.bounds.lock().unwrap(), from, pos)
+                        }
+                    });
+                    hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    hits
                 }
-                Event::Released(_) | Event::Cancelled(_) => {
+                Event::Released(_) | Event::Cancelled(_) if active.is_some() => {
                     gesture.set(None);
                     ui.with(|s| s.set_drag(None));
-                    None
+                    continue;
                 }
                 _ => continue,
             };
-            if let Some(k) = hit
-                && let Some(id) = gesture.get()
+            event.consume();
+            if let Some(&(_, last)) = hits.last()
+                && let Some((id, erase)) = gesture.get()
             {
                 ui.with_mut(|s| {
+                    if edge {
+                        let paint = if erase {
+                            isycat::EdgePaint::Empty
+                        } else {
+                            s.edge_brush()
+                        };
+                        s.adjust(id, |c| {
+                            if paint != isycat::EdgePaint::Empty {
+                                Editor::reveal_edge(c);
+                                c.light.show_paint = true;
+                            }
+                            for (_, i) in hits {
+                                c.edge_paint[i] = paint;
+                            }
+                        });
+                        return;
+                    }
                     let brush = if erase { None } else { s.brush_colour() };
                     let slot = if erase {
                         0
                     } else {
                         s.slot.map_or(0, |i| i as u8 + 1)
                     };
-                    s.key = k;
+                    s.key = last;
                     s.hit = s.hit.wrapping_add(1);
                     s.adjust(id, |c| {
-                        c.paint[k] = brush;
-                        c.paint_slots[k] = slot
+                        if brush.is_some() {
+                            c.light.show_paint = true;
+                        }
+                        for (_, k) in hits {
+                            c.paint[k] = brush;
+                            c.paint_slots[k] = slot;
+                        }
                     });
                 });
-                event.consume()
             }
         }
     }
+}
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn drag_paints_only_edge_leds_and_undo_restores_the_dark_zone() {
+    use compost_ui::{MOUSE_POINTER_ID, testing::UiTest};
+    use isycat::EdgePaint;
+    let view = UiTest::new().viewport(540, 700).scale_factor(1.);
+    let mut editor = Editor::default();
+    editor.navigate(Page::Lighting);
+    editor.show_lights(Lights::Paint);
+    editor.slot = Some(2);
+    editor.animate = false;
+    editor.edit(|c| {
+        c.light.zone = 3;
+        c.light.under = 4;
+        c.light.show_paint = false;
+    });
+    let initial = editor.config.clone();
+    let ui = view.state(editor);
+    let mut view = view.content(move || {
+        ditto_theme(move || stage(ui, board::NARROWEST)).reduce_motion(true);
+    });
+    view.frames(3);
+    let snapshot = view.accessibility_snapshot().unwrap();
+    let points: [_; 32] = std::array::from_fn(|i| {
+        let name = format!("Edge LED {}", i + 1);
+        let b = snapshot
+            .nodes
+            .iter()
+            .find_map(|(_, n)| (n.label() == Some(&name)).then(|| n.bounds()).flatten())
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert!(b.width() >= 14. && b.height() >= 14., "{b:?}");
+        PxPosition::from_f32_xy(b.x0.midpoint(b.x1) as f32, b.y0.midpoint(b.y1) as f32)
+    });
+    for (from, to, button, paint) in [
+        (17, 21, PressKeyEventType::Left, EdgePaint::Palette(3)),
+        (21, 17, PressKeyEventType::Right, EdgePaint::Empty),
+    ] {
+        view.pointer_press(MOUSE_POINTER_ID, points[from], button);
+        view.frames(1);
+        view.pointer_move(MOUSE_POINTER_ID, points[to]);
+        view.frames(1);
+        view.pointer_release(MOUSE_POINTER_ID, points[to], button);
+        view.frames(2);
+        view.run(|| {
+            ui.with(|s| {
+                assert_eq!(s.config.light.zone, 2);
+                assert_eq!(s.config.light.under, 0);
+                assert!(s.config.light.show_paint);
+                assert_eq!(s.config.paint, initial.paint);
+                let mut expected = [EdgePaint::Empty; 32];
+                expected[17..=21].fill(paint);
+                assert_eq!(s.config.edge_paint, expected);
+            })
+        });
+    }
+    view.run(|| {
+        ui.with_mut(|s| {
+            s.history(true);
+            assert!(s.config.has_edge_paint());
+            s.history(true);
+            assert_eq!(s.config, initial);
+        })
+    });
+    for (i, p) in points.into_iter().enumerate() {
+        view.click_at(p);
+        view.frames(2);
+        view.run(|| {
+            ui.with(|s| {
+                assert_eq!(
+                    s.config.edge_paint[i],
+                    EdgePaint::Palette(3),
+                    "missed LED {}",
+                    i + 1
+                );
+                assert_eq!(s.config.paint, initial.paint);
+            })
+        });
+    }
+    view.run(|| {
+        ui.with_mut(|s| {
+            s.update_colour([46, 201, 202], Arc::new(()));
+            for &led in LEDS.iter().filter(|l| l.key.is_none()) {
+                assert_eq!(
+                    preview(s, led).sample(130),
+                    rgb(isycat::lighting::rgb([46, 201, 202]))
+                );
+            }
+        })
+    });
+}
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn fast_drag_paints_and_erases_the_keys_between_samples() {
+    use compost_ui::{MOUSE_POINTER_ID, testing::UiTest};
+    let view = UiTest::new().viewport(540, 700).scale_factor(1.);
+    let mut editor = Editor::default();
+    editor.navigate(Page::Lighting);
+    editor.show_lights(Lights::Paint);
+    editor.slot = Some(0);
+    editor.animate = false;
+    let ui = view.state(editor);
+    let mut view = view.content(move || {
+        ditto_theme(move || stage(ui, board::NARROWEST)).reduce_motion(true);
+    });
+    view.frames(3);
+    let keys = ["a", "s", "d", "f"].map(|name| KEYS.iter().find(|k| k.id == name).unwrap().index);
+    let centre = |k: usize| {
+        let b = view.run(|| ui.with(|s| s.bounds.lock().unwrap()[k]));
+        PxPosition::from_f32_xy(
+            b.x.to_f32() + b.width.to_f32() / 2.,
+            b.y.to_f32() + b.height.to_f32() / 2.,
+        )
+    };
+    let (a, f) = (centre(keys[0]), centre(keys[3]));
+    for (from, to, button, slot) in [
+        (a, f, PressKeyEventType::Left, 1),
+        (f, a, PressKeyEventType::Right, 0),
+    ] {
+        view.pointer_press(MOUSE_POINTER_ID, from, button);
+        view.frames(1);
+        view.pointer_move(MOUSE_POINTER_ID, to);
+        view.frames(1);
+        view.pointer_release(MOUSE_POINTER_ID, to, button);
+        view.frames(2);
+        let slots = view.run(|| ui.with(|s| keys.map(|k| s.config.paint_slots[k])));
+        assert_eq!(slots, [slot; 4]);
+    }
+    view.run(|| {
+        ui.with_mut(|s| {
+            s.history(true);
+            assert_eq!(keys.map(|k| s.config.paint_slots[k]), [1; 4]);
+            s.history(true);
+            assert!(!s.changed());
+        })
+    });
 }
 #[derive(Clone, Copy)]
 struct Placement {
@@ -201,13 +426,89 @@ struct Placement {
     h: f64,
     scale: f64,
 }
+fn activate_key(e: &mut Editor, k: usize) {
+    let layer = match e.page {
+        Page::Typing => Some(1),
+        Page::Behaviour => Some(0),
+        // The game preview shows the toggle's Fn binding over its base legend.
+        Page::Game
+            if e.info().defaults.game_key != Some(k) && e.config.map.keys[2][k].code == 0x7e0e =>
+        {
+            Some(2)
+        }
+        Page::Game => Some(0),
+        _ => None,
+    };
+    if let Some(layer) = layer {
+        e.navigate(Page::Keymap);
+        e.layer = layer;
+    }
+    if !e.painting() {
+        e.select(k);
+        e.hit = e.hit.wrapping_add(1);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn preview_click_opens_the_displayed_binding_without_editing_it() {
+    use compost_ui::testing::UiTest;
+    let view = UiTest::new().viewport(1040, 720).scale_factor(1.);
+    let ui = view.state(Editor::default());
+    let mut view = view.content(move || {
+        ditto_theme(move || stage(ui, 1024.)).reduce_motion(true);
+    });
+    for (page, id, layer) in [
+        (Page::Behaviour, "paus", 0),
+        (Page::Game, "g", 2),
+        (Page::Game, "f1", 0),
+        (Page::Typing, "a", 1),
+        (Page::Keymap, "a", 3),
+    ] {
+        let before = view.run(|| {
+            ui.with_mut(|e| {
+                e.navigate(page);
+                e.layer = 3;
+                e.config.clone()
+            })
+        });
+        let k = KEYS.iter().find(|k| k.id == id).unwrap().index;
+        view.frames(3);
+        let prefix = format!("{id}: ");
+        let b = view
+            .accessibility_snapshot()
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                n.label()
+                    .is_some_and(|s| s.starts_with(&prefix))
+                    .then(|| n.bounds())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("missing {id}"));
+        view.click_at(PxPosition::from_f32_xy(
+            b.x0.midpoint(b.x1) as f32,
+            b.y0.midpoint(b.y1) as f32,
+        ));
+        view.frames(2);
+        view.run(|| {
+            ui.with(|e| {
+                assert!(e.page == Page::Keymap);
+                assert_eq!((e.layer, e.key), (layer, k));
+                assert_eq!(e.config, before);
+            })
+        });
+    }
+}
+
 fn keycap(
     ui: Ui,
     e: &Editor,
     key: &keyboard_core::Key,
     pos: Placement,
     frame: State<u32>,
-    gesture: State<Option<Arc<()>>>,
+    gesture: State<Gesture>,
 ) {
     let Placement { x, y, w, h, scale } = pos;
     let k = key.index;
@@ -225,17 +526,17 @@ fn keycap(
         label.insert(0, '+');
     }
     let (mut text, mut sub) = legends(e, id);
-    if inherited {
-        sub = if r.mods != 0 {
-            format!("+{}", mod_names(r.mods))
-        } else {
-            String::new()
-        }
+    // A see-through key may add modifiers of its own.
+    let own = c.map.keys[l][k].code;
+    let adds = inherited && own > 0xff;
+    if adds {
+        text = "▽".into();
+        sub = mod_names(r.mods);
     }
-    let mut edge = if inherited {
-        0x1b1a24
+    let mut edge = if adds {
+        board::KEY_FOOT
     } else {
-        origin(e, id).unwrap_or(0x1b1a24)
+        origin(e, id).unwrap_or(board::KEY_FOOT)
     };
     let holder = l > 0 && c.map.keys[0][k].code == 0x5220 + l as u16;
     let dim = match e.page {
@@ -257,7 +558,7 @@ fn keycap(
                 sub = if e.game_active() {
                     "game".into()
                 } else if c.game.swap {
-                    format!("→ {}", name(c, c.game.target))
+                    format!("→ {}", name(c, c.game.target & 0xff))
                 } else {
                     "".into()
                 };
@@ -288,38 +589,46 @@ fn keycap(
     } else {
         None
     };
+    let waiting = e.painting() && !(c.paint[k].is_some() && c.light.show_paint);
+    let foot = scale
+        * if waiting {
+            board::PAINT_FOOT
+        } else {
+            board::FOOT
+        };
     let moving = pixel.filter(|p| p.animated());
-    let lit = pixel.filter(|_| moving.is_none()).map(|p| p.sample(130));
-    let ink = if dim {
-        0x656474
-    } else if inherited && !holder {
-        0x706f7d
-    } else if pixel.is_some() {
-        0xffffff
-    } else {
-        INK
+    let still = pixel.filter(|_| moving.is_none()).map(|p| p.sample(130));
+    let (ink, shadow) = match still {
+        _ if waiting => (board::LEGEND, false),
+        Some(BLACK) => (MUTED, false),
+        Some(rgb) if bright(rgb) => (board::GROUND, false),
+        _ if pixel.is_some() => (WHITE, true),
+        _ => (INK, false),
     };
-    let selected_outline = selected || holder || (e.page == Page::Lighting && e.key == k);
-    let radius = (scale * if selected_outline { 1.1 } else { 0.6 }).max(3.);
-    if selected_outline {
-        let border = (scale * 0.22).round().max(1.);
-        let outset = border + (scale * 0.12).round();
+    let radius = scale * board::RADIUS;
+    let chosen = e.page == Page::Lighting
+        && e.lights == Lights::Indicators
+        && e.key == k
+        && e.info().defaults.locks.iter().any(|l| l.key == Some(k));
+    if selected || holder || chosen {
+        let [space, border] = board::RING;
+        let outset = space + border;
         spacer().modifier(
             Modifier::new()
                 .offset(Dp(x - outset), Dp(y - outset))
                 .size(Dp(w + 2. * outset), Dp(h + 2. * outset))
                 .background_with_shape(
-                    color(if e.drop_target == Some(k) {
-                        TEAL
+                    if e.drop_target == Some(k) {
+                        Ditto::colors().tertiary
                     } else if holder && !selected {
-                        0xffffff
+                        color(WHITE)
                     } else {
-                        ACCENT
-                    }),
+                        Ditto::colors().primary
+                    },
                     rounded(radius + outset),
                 )
                 .padding_all(Dp(border))
-                .background_with_shape(color(0x14131b), rounded(radius + outset - border)),
+                .background_with_shape(color(board::GROUND), rounded(radius + space)),
         );
     }
     let mut m = Modifier::new().offset(Dp(x), Dp(y)).size(Dp(w), Dp(h));
@@ -329,53 +638,34 @@ fn keycap(
         if e.page == Page::Keymap && e.target == Target::Key {
             m = m.push_pointer_preview_input(Drag(ui, Source::Key(k)))
         }
-        if e.page == Page::Lighting && e.painting {
-            m = m.push_pointer_preview_input(Stroke(ui, k, gesture))
+        if e.painting() {
+            m = m.push_pointer_preview_input(Stroke(ui, k, gesture, None))
         }
     }
-    let sz = (scale * 1.12).clamp(9., 16.);
-    let small = (scale * 0.72).clamp(7.5, 11.);
-    let pad = (scale * 0.5).round();
-    let text = shorten(
-        if w < 39. { compact(&text) } else { text }.as_str(),
-        w - pad * 1.8,
-        sz,
-    );
-    let sub = shorten(&sub, w - pad * 1.4, small);
-    let dot = (scale * 0.6).round().max(3.);
-    // Keep the hit box within the physical key. Material's clickable surface
-    // reserves at least 48 dp, which would overlap adjacent keys at 600 dp.
-    let m = if dim {
-        m.clip_shape(rounded(radius)).background(gradient(&[
-            (0., 0x22212d),
-            (0.92, 0x1e1d28),
-            (0.92, 0x181721),
-        ]))
-    } else if let Some(pixel) = moving {
-        let lift = 1. - (3.55 / h).clamp(0.055, 0.085) as f32;
-        m.clip_shape(rounded(radius)).push_draw(LedPaint {
-            frame,
-            pixel,
-            face: Some(lift),
-        })
+    let [least, most] = board::LEGEND_SIZE;
+    let sz = (scale * most).clamp(least, most);
+    let small = (scale * board::SUB_SIZE).clamp(least, board::SUB_SIZE);
+    let [left, top] = board::INSET.map(|v| (v * scale).round());
+    let narrow = w < board::TWO_LEGENDS;
+    let room = w - if narrow { left } else { 2. * left };
+    let text = if narrow { compact(&text) } else { text };
+    // A long name first gives up a little size, then its end.
+    let sz = if shorten(&text, room, sz) == text {
+        sz
     } else {
-        face(m, h, radius, edge, lit)
+        (sz * 0.9).max(least)
+    };
+    let text = shorten(&text, room, sz);
+    let sub = shorten(&sub, room, small);
+    let dot = (scale * board::CHANGED).round().max(3.);
+    let m = if dim || inherited && !holder && !adds {
+        m.alpha(board::FADED)
+    } else {
+        m
     };
     let m = m.clickable(compost_foundation::modifier::ClickableArgs {
         label: Some(format!("{}: {label}", key.id)),
-        on_click: (move || {
-            ui.with_mut(|s| {
-                if s.page == Page::Typing {
-                    s.navigate(Page::Keymap);
-                    s.layer = 1;
-                }
-                if !s.painting {
-                    s.select(k);
-                    s.hit = s.hit.wrapping_add(1);
-                }
-            })
-        })
-        .into(),
+        on_click: (move || ui.with_mut(|s| activate_key(s, k))).into(),
         ..Default::default()
     });
     // Measure the legend inside a fixed-size hit target. Wrapping the text
@@ -384,34 +674,36 @@ fn keycap(
         .modifier(m)
         .alignment(Alignment::TopStart)
         .children(move || {
-            weighted_at(
-                Modifier::new().offset(Dp(pad), Dp((0.1 * scale).round())),
+            if let Some(pixel) = moving {
+                // Subscribe only the surfaces to frame time, never labels or input.
+                boxed().modifier(size(w, h)).children(move || {
+                    key_surfaces(pos, foot, edge, waiting, Some(pixel.sample(frame.get())));
+                });
+            } else {
+                key_surfaces(pos, foot, edge, waiting, still);
+            }
+            let legend = drawn(sz, 500);
+            legend_at(
+                Modifier::new().offset(Dp(left), Dp(top)),
                 &text,
-                sz,
+                legend,
                 ink,
-                500,
-                pixel.is_some(),
+                shadow,
             );
-            if !sub.is_empty() && h >= 28. {
-                weighted_at(
-                    Modifier::new().offset(Dp(pad), Dp((h - small * 1.5 - 0.58 * scale).round())),
+            if !sub.is_empty() && h >= board::TWO_LEGENDS {
+                let small = drawn(small, 500);
+                legend_at(
+                    Modifier::new().offset(Dp(left), Dp(h - foot - small.height() - GAP_XS)),
                     &sub,
                     small,
-                    if dim {
-                        0x656474
-                    } else if pixel.is_some() {
-                        ink
-                    } else {
-                        0xbcbacb
-                    },
-                    500,
-                    pixel.is_some(),
+                    if pixel.is_some() { ink } else { board::SUB },
+                    shadow,
                 );
             }
             if changed {
                 spacer().modifier(
                     Modifier::new()
-                        .offset(Dp(w - dot - 0.4 * scale), Dp(0.4 * scale))
+                        .offset(Dp(w - dot - GAP_XS), Dp(GAP_XS))
                         .size(Dp(dot), Dp(dot))
                         .background_with_shape(color(WARN), rounded(dot / 2.)),
                 );
@@ -419,211 +711,164 @@ fn keycap(
         });
 }
 
-pub(super) fn info(s: impl Into<String>, sz: f64, ink: u32) {
-    text(s.into())
-        .size(Dp(sz))
-        .line_height(Dp((sz * 1.45).round()))
-        .color(color(ink));
+/// Colours so light that a dark legend reads better on them.
+fn bright(rgb: u32) -> bool {
+    let [_, r, g, b] = rgb.to_be_bytes().map(u32::from);
+    r * 54 + g * 183 + b * 19 > 200 * 256
 }
-fn selector(ui: Ui, menu: LayerMenu, label: &str, value: String) {
-    let open = ui.with(|s| s.layer_menu == Some(menu));
-    surface()
-        .shape(rounded(12.))
-        .style(fill(if open { ACCENT_BG } else { CHIP }))
-        .accessibility_label(format!("{label} · {value}"))
-        .on_click(move || ui.with_mut(|s| s.layer_menu = (!open).then_some(menu)))
-        .child(move || {
-            let value = value.clone();
-            row()
-                .modifier(Modifier::new().padding_symmetric(Dp(12.), Dp(8.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(6.))
-                .children(move || {
-                    weighted(value.clone(), 14., INK, 500);
-                    symbol(
-                        if open {
-                            round::ARROW_DROP_UP_SVG
-                        } else {
-                            round::ARROW_DROP_DOWN_SVG
-                        },
-                        MUTED,
-                        18.,
-                    );
-                });
-        });
+fn layer_count_tip(count: usize) -> String {
+    let noun = if count == 1 { "key" } else { "keys" };
+    format!("{count} {noun} set on this layer")
 }
+
+#[test]
+fn layer_badges_explain_what_the_number_counts() {
+    assert_eq!(layer_count_tip(0), "0 keys set on this layer");
+    assert_eq!(layer_count_tip(1), "1 key set on this layer");
+    assert_eq!(layer_count_tip(27), "27 keys set on this layer");
+}
+
 fn tabs(ui: Ui) {
     let e = ui.get();
-    let l = e.layer;
-    row().item_spacing(Dp(2.)).children(move || {
-        let e = ui.get();
-        for (i, item) in e.config.map.layers.iter().enumerate() {
-            let label = layer(item.name);
+    let mut counts = Vec::new();
+    let layers = e
+        .config
+        .map
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let tab = Choice::new(i, layer(item.name));
+            if i == 0 {
+                return tab;
+            }
             let count = KEYS
                 .iter()
                 .filter(|k| e.config.map.keys[i][k.index].code != 1)
                 .count();
-            let active = l == i;
-            let interaction = remember(compost_foundation::modifier::InteractionState::new);
-            let last = i + 1 == e.config.map.layers.len();
-            let button = motion::segmented(
-                Modifier::new().height(Dp(40.)),
-                active,
-                interaction,
-                ACCENT,
-                CHIP,
-                i == 0,
-                last,
-            )
-            .clickable(compost_foundation::modifier::ClickableArgs {
-                label: Some(label.into()),
-                interaction_state: Some(interaction),
-                on_click: (move || {
-                    ui.with_mut(|s| {
-                        s.layer = i;
-                        s.layer_menu = None
-                    })
-                })
-                .into(),
-                ..Default::default()
-            });
-            row()
-                .modifier(button.padding_symmetric(Dp(if i == 0 { 20. } else { 16. }), Dp(0.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(6.))
-                .children(move || {
-                    weighted(label, 14., if active { DARK } else { INK }, 600);
-                    if i > 0 {
-                        weighted(
-                            if count == 0 {
-                                "empty".into()
-                            } else {
-                                count.to_string()
-                            },
-                            12.,
-                            if active { 0x53498a } else { MUTED },
-                            500,
-                        )
-                    }
-                });
-        }
-    });
+            counts.push((i, count));
+            tab.tip(layer_count_tip(count))
+        })
+        .collect();
+    view_tabs(layers, e.layer, move |i: usize| {
+        ui.with_mut(|s| s.layer = i)
+    })
+    .counts(counts);
 }
 fn layer_settings(ui: Ui) {
     let e = ui.get();
     let l = e.layer;
-    if l != 0 {
-        wrap(move || {
-            let e = ui.get();
-            let map = &e.config.map;
-            let holder = KEYS
-                .iter()
-                .filter(|k| map.keys[0][k.index].code == 0x5220 + l as u16)
-                .map(|k| key_position(&e, k.index))
-                .collect::<Vec<_>>()
-                .join(", ");
-            weighted(layer(map.layers[l].name), 14., INK, 600);
-            if !holder.is_empty() {
-                title(format!("·  while {holder} is held"), 14., MUTED)
+    wrap(move || {
+        let e = ui.get();
+        let map = &e.config.map;
+        let holder = KEYS
+            .iter()
+            .filter(|k| map.keys[0][k.index].code == 0x5220 + l as u16)
+            .map(|k| key_position(&e, k.index))
+            .collect::<Vec<_>>()
+            .join(", ");
+        text(layer(map.layers[l].name)).style(Ditto::types().label);
+        if !holder.is_empty() {
+            text(format!("·  while {holder} is held")).color(quiet());
+        }
+        text("Keys it doesn’t set fall through to").color(quiet());
+        let parents = map
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| map.clone().set_parent(l, *i))
+            .map(|(i, info)| Pickable::new(i, layer(info.name)))
+            .collect();
+        select_field(
+            parents,
+            map.layers[l].parent,
+            move |i: usize| {
+                ui.with_mut(|s| {
+                    s.edit(|c| {
+                        c.map.set_parent(l, i);
+                    })
+                })
+            },
+            "Fall through to",
+        )
+        .modifier(Modifier::new().width(Dp(PARENT)));
+        text("and also hold").color(quiet());
+        let mask = map.layers[l].fallback_mods;
+        let value = if mask == 0 {
+            "nothing".into()
+        } else {
+            mod_names(mask)
+        };
+        held_modifiers(ui, value, mask);
+        let mut at = l;
+        let mut chain = Vec::new();
+        for _ in &map.layers {
+            chain.push(layer(map.layers[at].name));
+            if at == 0 {
+                break;
             }
-            title("Keys it doesn’t set fall through to", 14., MUTED);
-            let p = map.layers[l].parent;
-            selector(
-                ui,
-                LayerMenu::Parent,
-                "Fall through to",
-                layer(map.layers[p].name).into(),
-            );
-            title("and also hold", 14., MUTED);
-            let mask = map.layers[l].fallback_mods;
-            selector(
-                ui,
-                LayerMenu::Modifiers,
-                "Also hold",
-                if mask == 0 {
-                    "nothing".into()
-                } else {
-                    mod_names(mask)
+            at = map.layers[at].parent;
+        }
+        text(format!("Chain   {}", chain.join(" → "))).color(quiet());
+    });
+}
+/// Several modifiers can be held at once, so each is ticked in a menu.
+fn held_modifiers(ui: Ui, value: String, mask: u8) {
+    let open = remember(|| false);
+    let set = move |change: fn(u8, u8) -> u8, bit: u8| {
+        ui.with_mut(|s| {
+            let l = s.layer;
+            s.edit(|c| {
+                let mask = &mut c.map.layers[l].fallback_mods;
+                *mask = change(*mask, bit)
+            })
+        })
+    };
+    boxed().children(move || {
+        chip(value.clone(), mask != 0, move |_| open.set(!open.get())).opens_menu(true);
+        if open.get() {
+            menu(
+                move || open.set(false),
+                move || {
+                    std::iter::once(
+                        MenuItem::new("Nothing", move || set(|_, _| 0, 0))
+                            .checked(mask == 0)
+                            .into(),
+                    )
+                    .chain(MODS.into_iter().enumerate().map(|(i, name)| {
+                        let bit = 1 << i;
+                        MenuItem::new(name, move || set(|mask, bit| mask ^ bit, bit))
+                            .checked(mask & bit != 0)
+                            .into()
+                    }))
+                    .collect::<Vec<MenuEntry>>()
                 },
             );
-            let mut at = l;
-            let mut chain = Vec::new();
-            for _ in &map.layers {
-                chain.push(layer(map.layers[at].name));
-                if at == 0 {
-                    break;
-                }
-                at = map.layers[at].parent;
-            }
-            title(format!("Chain   {}", chain.join(" → ")), 13., MUTED)
-        });
-    }
-    if e.layer_menu == Some(LayerMenu::Parent) && l > 0 {
-        wrap(move || {
-            let e = ui.get();
-            for (i, info) in e.config.map.layers.iter().enumerate() {
-                let mut test = e.config.map.clone();
-                if test.set_parent(l, i) {
-                    chip(
-                        layer(info.name),
-                        e.config.map.layers[l].parent == i,
-                        move || {
-                            ui.with_mut(|s| {
-                                s.edit(|c| {
-                                    c.map.set_parent(l, i);
-                                });
-                                s.layer_menu = None;
-                            })
-                        },
-                    );
-                }
-            }
-        });
-    } else if e.layer_menu == Some(LayerMenu::Modifiers) && l > 0 {
-        let mask = e.config.map.layers[l].fallback_mods;
-        wrap(move || {
-            chip("Nothing", mask == 0, move || {
-                ui.with_mut(|s| {
-                    s.edit(|c| c.map.layers[l].fallback_mods = 0);
-                    s.layer_menu = None;
-                })
-            });
-            for (i, name) in MODS.into_iter().enumerate() {
-                chip(name, mask & (1 << i) != 0, move || {
-                    ui.with_mut(|s| s.edit(|c| c.map.layers[l].fallback_mods ^= 1 << i))
-                });
-            }
-        });
-    }
-
-    spacer().modifier(size(1., 6.));
+        }
+    });
 }
 fn legend(ui: Ui) {
     let e = ui.get();
     match e.page {
         Page::Keymap => {
             flow_row()
-                .item_spacing(Dp(18.))
-                .line_spacing(Dp(6.))
+                .item_spacing(Dp(GAP_XL))
+                .line_spacing(Dp(GAP_XS))
                 .children(move || {
                     for (shade, label) in [
                         (PERSONAL, "From your firmware"),
-                        (BOARD, "From the board"),
+                        (FROM_BOARD, "From the board"),
                         (WARN, "Changed from your firmware’s default"),
                     ] {
-                        row()
-                            .item_spacing(Dp(6.))
-                            .cross_axis_alignment(CrossAxisAlignment::Center)
-                            .children(move || {
-                                spacer().modifier(size(12., 12.).background_with_shape(
-                                    color(shade),
-                                    rounded(if shade == WARN { 6. } else { 4. }),
-                                ));
-                                weighted(label, 13., MUTED, 400)
-                            });
+                        line_of(GAP_S, move || {
+                            swatch(shade, CARD_GAP, board::RING[0]);
+                            text(label).style(Ditto::types().small).color(quiet());
+                        });
                     }
                     if ui.with(|s| s.layer > 0) {
-                        info("Faded legends fall through to the parent layer", 13., MUTED)
+                        text("Faded legends fall through to the parent layer")
+                            .style(Ditto::types().small)
+                            .color(quiet());
                     }
                 });
         }
@@ -641,38 +886,17 @@ fn legend(ui: Ui) {
                 );
             }
             caption += "Faded keys fall through to the parent layer.";
-            info(caption, 13., MUTED)
+            note(caption)
         }
-        Page::Lighting => info(
-            if e.config.light.indicators_over_off {
-                "Preview at your brightness. Indicators show over the zone, even when it’s off."
+        Page::Lighting if e.lights == Lights::Indicators => {
+            note(if e.config.light.indicators_over_off {
+                "Indicators stay lit when the zone is off."
             } else {
-                "Preview at your brightness. Turning the zone off hides the indicators."
-            },
-            13.,
-            MUTED,
-        ),
+                "Turning the zone off hides the indicators."
+            })
+        }
         _ => {}
     }
-}
-pub fn stage(ui: Ui, width: f64) {
-    let pad = ((width + 115.) * 0.02).clamp(12., 28.).round();
-    let inner = width - 2. * pad;
-    surface()
-        .modifier(Modifier::new().width(Dp(width)))
-        .style(fill(PANEL))
-        .shape(rounded(32.))
-        .child(move || {
-            column()
-                .modifier(
-                    Modifier::new()
-                        .fill_max_width()
-                        .padding_symmetric(Dp(pad), Dp(16.)),
-                )
-                .children(move || {
-                    stage_content(ui, inner);
-                });
-        });
 }
 // Anchor each tick to the start, so fractional periods don't drift. A late
 // frame skips missed ticks instead of submitting a burst of stale frames.
@@ -701,9 +925,9 @@ fn lighting_deadlines_skip_unneeded_refreshes_without_drift() {
     );
 }
 
-fn stage_content(ui: Ui, inner: f64) {
+pub fn stage(ui: Ui, width: f64) {
     let e = ui.get();
-    // Only animated draw modifiers subscribe to time. No task runs while paused.
+    // Only animated backgrounds subscribe to time. No task runs while paused.
     let frame = remember(|| 130u32);
     let light = e.config.light;
     let running = e.page == Page::Lighting
@@ -733,97 +957,257 @@ fn stage_content(ui: Ui, inner: f64) {
         },
     );
 
-    // A single, non-wrapping control row gives every page the same board origin.
-    let toolbar_scroll = compost_ui::key(e.page as usize, || remember(ScrollableController::new));
-    row()
-        .modifier(size(inner, 44.).horizontal_scroll(toolbar_scroll))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .item_spacing(Dp(6.))
-        .children(move || match e.page {
-            Page::Keymap => tabs(ui),
-            Page::Game => badge(
-                if e.game_active() {
-                    "Game mode on"
-                } else {
-                    "Game mode off"
-                },
-                CHIP,
-                INK,
-            ),
-            Page::Typing => badge("AltGr", ACCENT_BG, ACCENT),
-            Page::Behaviour | Page::Lighting => panels::toolbar(ui, e.page, inner),
-            _ => {}
-        });
-    spacer().modifier(size(1., 6.));
-    let edge = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max);
-    let board = (inner - 8.).clamp(600., 1180.);
-    let view = inner.max(board + 8.);
-    let origin = ((view - board) / 2.).round();
-    let scale = board / 100.;
-    let unit = board / (edge as f64 + 0.9);
-    let h = unit.clamp(28., 64.);
-    let height = 7.4 * h;
-    let gesture = remember(|| None::<Arc<()>>);
-    let scroll = remember(ScrollableController::new);
+    // Everything about the drawing follows from the room there is and never
+    // from the page, so the keyboard stays where it is.
+    let edge = KEYS.iter().map(|k| k.x + k.width).fold(0., f32::max) as f64;
+    let case = width.clamp(board::NARROWEST, board::WIDEST);
+    let pitch = (case - 2. * board::PAD) / edge;
+    let scale = pitch / board::PITCH;
+    let rows = KEYS.iter().map(|k| k.y).fold(0., f32::max) as f64;
+    let second = KEYS
+        .iter()
+        .map(|k| k.y)
+        .filter(|&y| y > 0.)
+        .fold(f32::MAX, f32::min) as f64;
+    // The board leaves half a key under the function row; the drawing less.
+    let break_ = second - 1. - board::BREAK / board::PITCH;
+    let height = 2. * board::PAD + (rows + 1. - break_) * pitch;
+    let shown = width.min(case);
+    let page = e.page;
     boxed()
-        .modifier(
-            size(inner, height)
-                .horizontal_scroll(scroll)
-                .width(Dp(view)),
-        )
-        .alignment(Alignment::TopStart)
+        .modifier(wide())
+        .alignment(Alignment::TopCenter)
         .children(move || {
-            let e = ui.get();
-            if e.page == Page::Lighting {
-                for led in LEDS.iter().filter(|l| l.key.is_none()) {
-                    let x = origin + board * (0.01 + 0.98 * led.x as f64 / 224.);
-                    let y = height * (0.02 + 0.96 * led.y as f64 / 64.);
-                    let pixel = preview(&e, *led);
-                    let base = Modifier::new()
-                        .offset(Dp(x - scale * 0.6), Dp(y - scale * 0.6))
-                        .size(Dp(scale * 1.2), Dp(scale * 1.2));
-                    spacer().modifier(if pixel.animated() {
-                        base.clip_shape(rounded(scale)).push_draw(LedPaint {
-                            frame,
-                            pixel,
-                            face: None,
-                        })
+            column()
+                .modifier(Modifier::new().width(Dp(shown)))
+                .children(move || {
+                    // One row that never wraps gives every page the same keyboard.
+                    let scroll =
+                        compost_ui::key(page as usize, || remember(ScrollableController::new));
+                    // Align the first label with the case while keeping the tab's
+                    // full 10 dp of pointer padding on its leading edge.
+                    let tabs = matches!(page, Page::Keymap | Page::Lighting | Page::Behaviour);
+                    let inset = if tabs {
+                        Dp(-ditto::VIEW_TAB_INSET.0)
                     } else {
-                        base.background_with_shape(color(pixel.sample(130)), rounded(scale))
+                        Dp::ZERO
+                    };
+                    // Expand into the start gutter only. Offsetting a row of
+                    // unchanged width also pulls the trailing controls inward.
+                    let bar_width = Dp(shown - inset.0);
+                    // Required size centres the overflow, so move the
+                    // remaining half of the inset to the leading edge.
+                    let bar = Modifier::new()
+                        .offset(Dp(inset.0 / 2.), Dp::ZERO)
+                        .required_size(bar_width, Dp(TABS));
+                    row().modifier(bar).children(move || {
+                        row()
+                            .modifier(
+                                Modifier::new()
+                                    .fill_max_height()
+                                    .horizontal_scroll(scroll)
+                                    .size_in(Some(bar_width), None, None, None),
+                            )
+                            .main_axis_alignment(if !tabs && width < frame::WIDE - frame::RAIL {
+                                MainAxisAlignment::Center
+                            } else {
+                                MainAxisAlignment::Start
+                            })
+                            .item_spacing(Dp(GAP))
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children(move || toolbar(ui, shown));
                     });
-                }
-            }
-            spacer().modifier(
-                Modifier::new()
-                    .offset(Dp(origin + board * 0.011), Dp(height * 0.016))
-                    .size(Dp(board * 0.978), Dp(height * 0.968))
-                    .clip_shape(rounded(1.4 * scale))
-                    .background(gradient(&[
-                        (0., 0x47455a),
-                        (0.0025, 0x47455a),
-                        (0.0025, 0x2c2b38),
-                        (0.06, 0x17161f),
-                        (1., 0x14131b),
-                    ])),
-            );
-            let gap = (0.18 * scale).round().max(1.);
-            for key in KEYS {
-                let x = origin + (key.x as f64 + 0.45) * unit;
-                let y = (key.y as f64 + 0.45) * h;
-                let pos = Placement {
-                    x: x.round() + gap,
-                    y: y.round() + gap,
-                    w: (x + key.width as f64 * unit).round() - x.round() - 2. * gap,
-                    h: (y + h).round() - y.round() - 2. * gap,
-                    scale,
-                };
-                compost_ui::key(key.index, || keycap(ui, &e, &key, pos, frame, gesture));
-            }
+                    gap(HAIR, GAP);
+                    let scroll = remember(ScrollableController::new);
+                    boxed()
+                        .modifier(
+                            size(shown, height)
+                                .horizontal_scroll(scroll)
+                                .width(Dp(case)),
+                        )
+                        .alignment(Alignment::TopStart)
+                        .children(move || drawing(ui, [case, height], pitch, scale, break_, frame));
+                    let e = ui.get();
+                    if matches!(e.page, Page::Behaviour | Page::Game) {
+                        gap(HAIR, GAP_XS);
+                        return;
+                    }
+                    gap(HAIR, CARD_GAP);
+                    if e.painting() {
+                        panels::paint_tools(ui);
+                        gap(HAIR, GAP);
+                    }
+                    if e.page == Page::Lighting && e.lights != Lights::Indicators {
+                        panels::underglow(ui);
+                        return;
+                    }
+                    if e.page == Page::Keymap && e.layer != 0 {
+                        layer_settings(ui);
+                        gap(HAIR, GAP);
+                    }
+                    legend(ui);
+                    gap(HAIR, GAP_XS);
+                });
         });
-    spacer().modifier(size(1., 14.));
-    if ui.with(|s| s.page == Page::Keymap && s.layer != 0) {
-        layer_settings(ui);
+}
+fn toolbar(ui: Ui, width: f64) {
+    match ui.with(|s| s.page) {
+        Page::Keymap => tabs(ui),
+        Page::Game => {
+            badge(if ui.with(|s| s.game_active()) {
+                "Game mode on"
+            } else {
+                "Game mode off"
+            })
+            .tone(if ui.with(|s| s.game_active()) {
+                Tone::Chosen
+            } else {
+                Tone::Quiet
+            });
+        }
+        Page::Typing => {
+            text("AltGr")
+                .style(Ditto::types().title)
+                .color(Ditto::colors().primary);
+        }
+        page => panels::toolbar(ui, page, width),
     }
-    legend(ui);
-    spacer().modifier(size(1., 4.));
+}
+fn edge_rect(x: u8, y: u8, case: f64, height: f64) -> [f64; 4] {
+    let axis = |position: u8, last: u8, extent: f64, count: f64| {
+        let corner = position == 0 || position == last;
+        let inset = board::PAD / 2.;
+        let middle = inset + (extent - 2. * inset) * f64::from(position) / f64::from(last);
+        let size = if corner {
+            board::PAD
+        } else {
+            (extent / count).min(48.)
+        };
+        (middle - size / 2., size)
+    };
+    let (left, w) = axis(x, 224, case, 14.);
+    let (top, h) = axis(y, 64, height, 5.);
+    [left, top, w, h]
+}
+
+fn drawing(
+    ui: Ui,
+    [case, height]: [f64; 2],
+    pitch: f64,
+    scale: f64,
+    break_: f64,
+    frame: State<u32>,
+) {
+    let gesture = remember(|| None::<(Arc<()>, bool)>);
+    let e = ui.get();
+    let edges = e.painting().then(|| {
+        let mut rects = [PxRect::ZERO; 32];
+        for led in LEDS.iter().filter(|l| l.key.is_none()) {
+            let [x, y, width, height] =
+                edge_rect(led.x, led.y, case, height).map(|d| compost_ui::Px::from(Dp(d)));
+            rects[isycat::board::edge_index(led.perimeter)] = PxRect {
+                x,
+                y,
+                width,
+                height,
+            };
+        }
+        Arc::new(rects)
+    });
+    spacer().modifier(
+        size(case, height)
+            .outer_shadow(Elevation::Panel, rounded(board::CASE_RADIUS))
+            .border_with_shape(
+                Dp(HAIR),
+                color(board::CASE_EDGE),
+                rounded(board::CASE_RADIUS),
+            )
+            .clip_shape(rounded(board::CASE_RADIUS))
+            .background(gradient(&[
+                (0., board::CASE_TOP),
+                (0.06, board::CASE_MID),
+                (1., board::GROUND),
+            ])),
+    );
+    if e.page == Page::Lighting && e.lights != Lights::Indicators {
+        // Keep the light independent of the pointer target. Both lighting
+        // views use the same scaled emitter. Only Effect previews its halo.
+        let painting = e.painting();
+        let diameter = board::LED * scale;
+        for led in LEDS.iter().filter(|l| l.key.is_none()) {
+            let pixel = preview(&e, *led);
+            let [x, y, w, h] = edge_rect(led.x, led.y, case, height);
+            let centre = [x + w / 2., y + h / 2.];
+            boxed()
+                .modifier(
+                    Modifier::new()
+                        .offset(Dp(centre[0] - diameter / 2.), Dp(centre[1] - diameter / 2.))
+                        .size(Dp(diameter), Dp(diameter)),
+                )
+                .children(move || {
+                    let rgb = pixel.sample(if pixel.animated() { frame.get() } else { 130 });
+                    let disc = rounded(diameter / 2.);
+                    let base = size(diameter, diameter);
+                    spacer().modifier(if rgb == BLACK {
+                        base.background_with_shape(color(board::KEY_EDGE), disc)
+                    } else if painting {
+                        base.background_with_shape(color(rgb), disc)
+                    } else {
+                        compost_components::modifier::glow(
+                            base,
+                            faint(rgb, 0.72),
+                            Dp(diameter * 0.75),
+                            disc,
+                        )
+                        .background_with_shape(color(rgb), disc)
+                    });
+                });
+            if e.painting() {
+                // Wide hit areas along the rim, without taking any space from keys.
+                let i = isycat::board::edge_index(led.perimeter);
+                boxed()
+                    .modifier(
+                        Modifier::new()
+                            .offset(Dp(x), Dp(y))
+                            .size(Dp(w), Dp(h))
+                            .push_pointer_preview_input(Stroke(ui, i, gesture, edges.clone()))
+                            .clickable(compost_foundation::modifier::ClickableArgs {
+                                label: Some(format!("Edge LED {}", i + 1)),
+                                on_click: (move || {
+                                    ui.with_mut(|s| {
+                                        let paint = s.edge_brush();
+                                        if s.config.edge_paint[i] != paint {
+                                            s.edit(|c| {
+                                                if paint != isycat::EdgePaint::Empty {
+                                                    Editor::reveal_edge(c);
+                                                    c.light.show_paint = true;
+                                                }
+                                                c.edge_paint[i] = paint;
+                                            });
+                                        }
+                                    })
+                                })
+                                .into(),
+                                ..Default::default()
+                            }),
+                    )
+                    .children(|| {});
+            }
+        }
+    }
+    let space = (board::SPACE * scale).round();
+    for key in KEYS {
+        let x = board::PAD + key.x as f64 * pitch;
+        let row = key.y as f64;
+        let row = if row > 0. { row - break_ } else { row };
+        let y = board::PAD + row * pitch;
+        let pos = Placement {
+            x: x.round(),
+            y: y.round(),
+            w: (x + key.width as f64 * pitch).round() - x.round() - space,
+            h: (y + pitch).round() - y.round() - space,
+            scale,
+        };
+        compost_ui::key(key.index, || keycap(ui, &e, &key, pos, frame, gesture));
+    }
 }

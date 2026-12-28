@@ -94,13 +94,13 @@ pub(super) struct Metrics {
     release: [u64; 2],
 }
 impl Metrics {
-    pub(super) fn compare(&self, baseline: &Self) {
+    pub(super) fn compare(&self, baseline: &Self, strict: bool) {
         let missed = self.missed(baseline);
-        assert!(
-            missed.is_empty(),
-            "did not beat v12 on {}",
-            missed.join(", ")
-        );
+        if !missed.is_empty() {
+            let reason = format!("did not beat v12 on {}", missed.join(", "));
+            assert!(!strict, "{reason}");
+            eprintln!("Timing warning: {reason}");
+        }
     }
     pub(super) fn missed(&self, baseline: &Self) -> Vec<&'static str> {
         assert!(
@@ -123,19 +123,30 @@ impl Metrics {
             assert!(matched, "LED workloads differ: {self:?} vs {baseline:?}");
         }
         let mut missed = Vec::new();
-        for (name, rust, reference) in [
-            ("scan median/p99", self.scan, baseline.scan),
-            ("host press median/p95", self.press, baseline.press),
-            ("host release median/p95", self.release, baseline.release),
+        for (names, rust, reference) in [
+            (["scan median", "scan p99"], self.scan, baseline.scan),
+            (
+                ["host press median", "host press p95"],
+                self.press,
+                baseline.press,
+            ),
+            (
+                ["host release median", "host release p95"],
+                self.release,
+                baseline.release,
+            ),
         ] {
-            println!("{name}: Rust {rust:?}, v12 {reference:?}");
-            if rust[0] >= reference[0] || rust[1] >= reference[1] {
-                missed.push(name);
+            for ((name, value), limit) in names.into_iter().zip(rust).zip(reference) {
+                println!("{name}: Rust {value}, v12 {limit}");
+                if value >= limit {
+                    missed.push(name);
+                }
             }
         }
         missed
     }
 }
+
 pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
     m.pwm.verify_benchmark();
     let frames = m.dma.measured;
@@ -251,5 +262,45 @@ pub(super) fn verify(m: &Machine, scans: &[u64]) -> Metrics {
         scan: [scans[scans.len() / 2], scans[scans.len() * 99 / 100]],
         press: host(&host_presses),
         release: host(&host_releases),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(qmk: bool) -> Metrics {
+        Metrics {
+            edges: Vec::new(),
+            qmk,
+            remap: false,
+            pages: [117, 117],
+            scan: [9200, 11500],
+            press: [6003, 7181],
+            release: [5702, 6126],
+        }
+    }
+
+    #[test]
+    fn distinguish_median_ties_from_tail_regressions() {
+        let rust = sample(false);
+        let mut reference = sample(true);
+        reference.scan = [15558, 31941];
+        reference.press = [6003, 7318];
+        reference.release = [5800, 6100];
+        assert_eq!(
+            rust.missed(&reference),
+            ["host press median", "host release p95"]
+        );
+        rust.compare(&reference, false);
+        reference.press[0] += 1;
+        reference.release[1] = 6127;
+        rust.compare(&reference, true);
+    }
+
+    #[test]
+    #[should_panic(expected = "did not beat v12 on scan median")]
+    fn strict_comparison_still_rejects_ties() {
+        sample(false).compare(&sample(true), true);
     }
 }

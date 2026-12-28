@@ -18,7 +18,7 @@ pub(super) struct Rows {
 impl Rows {
     // Validate the observed bus operations independently of how the
     // emulator maps pin writes back to matrix indices. Record failures
-    // for the Rust caller rather than unwinding through Unicorn's FFI.
+    // so that verify can report the first one after the run.
     fn observe(&mut self, now: u64, write: bool, address: u64, value: u32) -> Option<u32> {
         if self.error.is_some() {
             return None;

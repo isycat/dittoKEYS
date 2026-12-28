@@ -49,6 +49,7 @@ pub struct Lighting {
     current: u8,
     requested: u8,
     pub paint: [Option<Rgb>; 88],
+    pub edge_paint: [Option<Rgb>; 32],
     pub hit: Option<Hit>,
 }
 impl Lighting {
@@ -83,6 +84,7 @@ impl Lighting {
             current: 0,
             requested: 0,
             paint: [None; 88],
+            edge_paint: [None; 32],
             hit: None,
         }
     }
@@ -105,7 +107,10 @@ impl Lighting {
             Some(1) if game => light.game,
             _ => None,
         };
-        let paint = led.key.and_then(|k| self.paint[k]);
+        let paint = match led.key {
+            Some(k) => self.paint[k],
+            None => self.edge_paint[crate::edge_index(led.perimeter)],
+        };
         let rgb = light.pixel(*led, self.timer.last, self.hit, paint, indicator);
         self.frames[led.chip].set(led.cs, led.sw, rgb);
         self.rendered += 1;

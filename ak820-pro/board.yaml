@@ -17,9 +17,9 @@ charge: { charging: B16, standby: B17 }
 indicators: { charging: B18, windows_lock: C15, caps_lock: D15 }
 buses:
   spi0: { sck: D0, mosi: D2 }
-  spi1: { sck: A12 }
+  spi1: { sck: A12, mosi: B11, miso: B10 }
   rtc: { scl: A14, sda: A15 }
-  uart2: { baud: 115200 }
+  uart2: { tx: B7, rx: B6, baud: 115200 }
 radio: { driver: ch582f, bus: uart2 }
 flash: { bus: spi1, cs: A13 }
 lcd:

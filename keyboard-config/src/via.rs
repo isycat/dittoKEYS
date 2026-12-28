@@ -13,7 +13,7 @@ pub fn menus(features: &str, build: impl FnOnce(&Yaml) -> Value) {
 pub(super) fn export(
     board: &Yaml,
     positions: &[(f32, f32, usize)],
-    widths: &[f32],
+    shapes: &[(f32, f32, Option<[f32; 4]>)],
     texts: &[(&str, &str)],
     actions: &[&str],
     (rows, cols): (usize, usize),
@@ -32,8 +32,18 @@ pub(super) fn export(
             if x != next_x {
                 options["x"] = json!(x - next_x)
             }
-            if widths[id] != 1. {
-                options["w"] = json!(widths[id])
+            let (w, h, secondary) = shapes[id];
+            if w != 1. {
+                options["w"] = json!(w)
+            }
+            if h != 1. {
+                options["h"] = json!(h)
+            }
+            if let Some([dx, dy, w2, h2]) = secondary {
+                options["x2"] = json!(dx);
+                options["y2"] = json!(dy);
+                options["w2"] = json!(w2);
+                options["h2"] = json!(h2);
             }
             if options != json!({}) {
                 items.push(options)
@@ -43,7 +53,7 @@ pub(super) fn export(
                 label.push_str("\n\n\n\n\n\n\n\n\ne0");
             }
             items.push(json!(label));
-            next_x = x + widths[id];
+            next_x = x + w;
         }
         next_y = row[0].0 + 1.;
         layout.push(items);

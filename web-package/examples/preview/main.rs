@@ -44,12 +44,15 @@ fn check_path(path: &Path, directory: bool) -> io::Result<()> {
 fn assets(root: &Path, image: Option<&str>) -> io::Result<Vec<Asset>> {
     let mut names = vec![
         ("index.html".to_owned(), "text/html; charset=utf-8"),
+        ("dittoKEYS.png".to_owned(), "image/png"),
         (
             "configurator.js".to_owned(),
             "text/javascript; charset=utf-8",
         ),
         ("configurator_bg.wasm".to_owned(), "application/wasm"),
         ("Inter-LICENSE.txt".to_owned(), "text/plain; charset=utf-8"),
+        ("RobotoFlex-LICENSE.txt".to_owned(), "text/plain; charset=utf-8"),
+        ("SourceCodePro-LICENSE.txt".to_owned(), "text/plain; charset=utf-8"),
     ];
     if let Some(id) = image {
         if id.is_empty()

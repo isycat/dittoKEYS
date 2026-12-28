@@ -27,7 +27,7 @@ struct Fake {
     flash: Vec<u8>,
     state: u8,
     status: u8,
-    short: bool,
+    short: Option<(u16, u8)>,
     stuck: bool,
     waited: u32,
     blocks: u16,
@@ -39,7 +39,7 @@ impl Fake {
             flash: (0..61440).map(|i| (i / 1024) as u8).collect(),
             state: 2,
             status: 0,
-            short: false,
+            short: None,
             stuck: false,
             waited: 0,
             blocks: 0,
@@ -67,7 +67,10 @@ impl Control for Fake {
                 self.blocks += 1;
                 data.copy_from_slice(&self.flash[offset..offset + data.len()]);
                 self.state = 9;
-                if self.short {
+                if let Some((block, next)) = self.short
+                    && self.blocks == block
+                {
+                    self.state = next;
                     return Ok(data.len() - 1);
                 }
             }
@@ -79,7 +82,10 @@ impl Control for Fake {
     async fn output(&mut self, request: u8, value: u16, data: &[u8]) -> Result<usize, Error> {
         // No erase, program, leave, unprotect or option-byte commands.
         match (request, value, data, self.state) {
-            (1, 0, [0x21, 0, 0, 0, 8], 2) => self.state = 3,
+            (1, 0, [0x21, 0, 0, 0, 8], 2) => {
+                self.blocks = 0;
+                self.state = 3;
+            }
             (6, 0, [], 5 | 9) => self.state = 2,
             _ => panic!("unapproved host request"),
         }
@@ -104,7 +110,7 @@ fn upload_uses_fixed_offsets_and_returns_to_idle() {
 }
 
 #[test]
-fn rejects_pending_download_short_read_and_protection() {
+fn rejects_pending_download_and_protection() {
     let mut bytes = [0; 2048];
     for st in [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 255] {
         let mut peer = Fake::new();
@@ -115,12 +121,6 @@ fn rejects_pending_download_short_read_and_protection() {
         );
         assert_eq!(peer.state, st);
     }
-    let mut peer = Fake::new();
-    peer.short = true;
-    assert_eq!(
-        ready(upload(&mut peer, 2048, &mut bytes)),
-        Err(Error::ShortReply)
-    );
     let mut peer = Fake::new();
     peer.status = 11;
     assert_eq!(
@@ -135,6 +135,28 @@ fn rejects_pending_download_short_read_and_protection() {
         Err(Error::Timeout)
     );
     assert_eq!(peer.blocks, 0);
+}
+
+#[test]
+fn short_upload_is_retryable_without_disturbing_other_states() {
+    for next in [2, 3, 5, 9, 10] {
+        let mut peer = Fake::new();
+        let mut bytes = [0; 6144];
+        peer.short = Some((2, next));
+        assert_eq!(
+            ready(upload(&mut peer, 2048, &mut bytes)),
+            Err(Error::ShortReply)
+        );
+        assert_eq!(peer.blocks, 2);
+        if matches!(next, 2 | 9) {
+            assert_eq!(peer.state, 2);
+            peer.short = None;
+            ready(upload(&mut peer, 2048, &mut bytes)).unwrap();
+            assert_eq!(bytes, peer.flash[..bytes.len()]);
+        } else {
+            assert_eq!(peer.state, next);
+        }
+    }
 }
 
 #[test]
@@ -190,7 +212,6 @@ fn original_firmware_and_both_revisions() {
             peer.flash[..n].copy_from_slice(&bytes);
             let read = ready(verify_installed(&mut peer, &interface(), &bytes)).unwrap();
             assert_eq!(read, peer.flash[..n.next_multiple_of(2048)]);
-            peer.blocks = 0;
             peer.flash[n - 1] ^= 1;
             assert_eq!(
                 ready(verify_installed(&mut peer, &interface(), &bytes)),

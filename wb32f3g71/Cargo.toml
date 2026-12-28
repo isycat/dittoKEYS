@@ -1,0 +1,18 @@
+[package]
+name = "wb32f3g71"
+version = "0.1.0"
+edition = "2024"
+description = "WestBerry WB32F3G71 GPIO and QSPI for keyboard matrices, rotary inputs and LEDs"
+
+[workspace]
+
+[features]
+usb = ["dep:usb-device","dep:cortex-m"]
+build = ["dep:yaml-rust"]
+
+[dependencies]
+yaml-rust = { version = "0.4.5", optional = true }
+
+[target.'cfg(target_os = "none")'.dependencies]
+usb-device = { version = "0.3", optional = true }
+cortex-m = { version = "0.7", optional = true, features = ["critical-section-single-core"] }

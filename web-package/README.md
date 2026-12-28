@@ -13,10 +13,11 @@ Use that exact address because the server validates the Host header. Press
 Ctrl+C to stop the server before rebuilding or replacing assets.
 
 The package uses release optimizations for the WASM app and its renderer.
-Ship `Inter-LICENSE.txt` alongside `index.html`, `configurator.js` and
-`configurator_bg.wasm`. The app embeds Inter Regular as a fallback for
-keyboard symbols absent from Roboto. The unmodified font and its SIL Open
-Font License come from `compost-ui-cosmic-text` 0.1.0, under `fonts/`.
+Ship the four `*-LICENSE.txt` files alongside `index.html`, `dittoKEYS.png`,
+`configurator.js` and `configurator_bg.wasm`. The app embeds Roboto Flex for
+its text, JetBrains Mono for keys, Source Code Pro for source code, and the few
+symbols of Inter that
+keys need and Roboto Flex lacks. All are under the SIL Open Font License.
 To check an existing package without starting a server, set
 `DITTOKEYS_BUNDLE` to the firmware build directory used to package it.
 This developer test uses Node.js 20+ to instantiate the module with its
@@ -27,7 +28,30 @@ definition. It does not start the UI or contact a keyboard.
 cargo test --offline --locked --manifest-path web-package/Cargo.toml --test browser packaged_configurator -- --ignored --nocapture
 ```
 
-### Display smoke test
+## Publishing
+
+The Firebase project is `isycat` and the Hosting site is `dittokeys`.
+Set the Hover CNAME for `dittokeys.isy.cat` to `dittokeys.web.app`.
+Use the [Firebase origin](https://dittokeys.web.app/) to check a release
+independently of custom DNS and certificate provisioning.
+
+1. Set `DITTOKEYS_BUNDLE` to the completed build-check directory. Leave
+   `DITTOKEYS_WEB_IMAGE` and `DITTOKEYS_WEB_DISK` unset for the standard site.
+   Build the web package and run the package and display tests on that build.
+2. Create a [Hosting version](https://firebase.google.com/docs/hosting/api-deploy)
+   for `sites/dittokeys`. Include only `index.html`, `dittoKEYS.png`, `configurator.js`,
+   `configurator_bg.wasm` and the four `*-LICENSE.txt` files from `target/web/`.
+   A previous build can leave a private development disk in that directory.
+3. Use the preview's isolation headers on every path. Set
+   `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`,
+   `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`
+   and `Cache-Control: no-cache`. Serve WASM as `application/wasm`.
+4. Compare the active file hashes with the uploaded gzip streams, then
+   release the version with the source commit in its message. Fetch the
+   root page and its assets over HTTPS. Verify the headers and
+   compare the decompressed bytes with the tested package on both domains.
+
+## Display smoke test
 
 After packaging, use Node.js 22+ and a local Chromium browser to render
 the app at 100% and 150%. The test defaults to Microsoft Edge on Windows.
@@ -41,8 +65,10 @@ The test starts a temporary loopback server and a headless browser with a
 fresh profile. It blocks external page requests and device permissions,
 checks the canvas dimensions, arrow glyphs and AltGr legends at 1280 × 900
 and 660 × 840, and saves `target/web-display-*.png`. The narrow checks
-also verify the navigation icons and labels, select A, switch layers and
-open Typing with pointer input. The test closes the server and browser on exit.
+also select A, switch layers and open Typing with pointer input. At both
+widths the test checks navigation icons and labels, selects Pause tap dance
+and verifies that hovering Navigation remaps highlights the full label.
+The test closes the server and browser on exit.
 
 ### Browser performance replay
 
@@ -157,8 +183,8 @@ helpers and receives fragmented replies. The peer models the mailbox
 commands without executing ARM instructions. It compares all 256 KiB after
 each session and checks that the reset vector page is programmed last.
 
-The server opens only `index.html`, `configurator.js`,
-`configurator_bg.wasm` and the explicitly selected image. It rejects symlinks
+The server opens only `index.html`, `dittoKEYS.png`, `configurator.js`,
+`configurator_bg.wasm`, the listed font licenses and the explicitly selected image. It rejects symlinks
 and Windows reparse points in those files and the output directories. Use
 a trusted local checkout and trusted build inputs. Other local processes can
 read the preview. Avoid putting secrets in the guest.

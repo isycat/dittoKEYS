@@ -86,6 +86,27 @@ impl Field for Option<[u8; 3]> {
         Some(())
     }
 }
+impl Field for isycat::EdgePaint {
+    fn yaml(&self) -> Yaml {
+        match self {
+            Self::Empty => Yaml::Null,
+            Self::Palette(i) => i.yaml(),
+            Self::Custom(hsv) => hsv.yaml(),
+        }
+    }
+    fn read(&mut self, src: &Yaml) -> Option<()> {
+        *self = if src.is_null() {
+            Self::Empty
+        } else if let Some(i @ 1..=15) = src.as_i64() {
+            Self::Palette(i as u8)
+        } else {
+            let mut hsv = [0; 3];
+            hsv.read(src)?;
+            Self::Custom(hsv)
+        };
+        Some(())
+    }
+}
 impl Field for Text {
     fn yaml(&self) -> Yaml {
         Yaml::Array(vec![
@@ -300,6 +321,11 @@ fn profile(c: &mut Config, source: Option<&Yaml>, device: &Device) -> Result<Yam
         d.value("indicators_over_off", &mut l.indicators_over_off)?;
         d.value("show_paint", &mut l.show_paint)?;
         d.value("palette", &mut c.palette)?;
+        if d.source.is_some_and(|s| s["edge_paint"].is_badvalue()) {
+            c.edge_paint.fill(isycat::EdgePaint::Empty);
+        } else if d.source.is_some() || c.has_edge_paint() {
+            d.value("edge_paint", &mut c.edge_paint)?;
+        }
         d.child("paint", |p| {
             for key in KEYS {
                 let i = key.index;
@@ -423,6 +449,8 @@ mod tests {
         c.paint[26] = Some(c.palette[1]);
         c.paint_slots[26] = 2;
         c.paint[10] = Some([7, 9, 13]);
+        c.edge_paint[0] = isycat::EdgePaint::Palette(2);
+        c.edge_paint[31] = isycat::EdgePaint::Custom([7, 9, 13]);
         c.timing.key_ms = 17;
         c.timing.host = Host::Mac;
         c.fps = 52;

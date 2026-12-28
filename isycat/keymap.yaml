@@ -52,6 +52,7 @@ layers:
       scln: { type: ö, shift: Ö }
       quot: { type: ä, shift: Ä }
       mins: { type: —, shift: – }   # preset: dashes
+      spc: Space                    # a normal space, without Right Alt
 
   fn:
     parent: base

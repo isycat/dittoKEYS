@@ -29,12 +29,9 @@ mod usb;
 #[path = "../../configurator/src/via_layout.rs"]
 mod via_layout;
 mod via_macro;
+use ctrl_emulator::cpu::{self, On, Reg, Rights};
 use std::{env, ffi::OsStr, fs};
-use unicorn_engine::{
-    RegisterARM as Reg, Unicorn,
-    unicorn_const::{Arch, HookType, MemType, Mode, Permission},
-};
-type Cpu<'a> = Unicorn<'a, Machine>;
+type Cpu = cpu::Cpu<Machine>;
 type Packet = [u8; 8];
 
 // Matrix position and half-open press time in milliseconds from the same
@@ -416,10 +413,11 @@ fn main() {
         }
         assert!(same, "HID traces differ");
         println!("{} identical keyboard reports", first.len());
-        if env::var_os("CTRL_COMPARE").is_some() {
+        let strict = env::var_os("CTRL_COMPARE").is_some();
+        if strict || env::var_os("CTRL_BENCH_REMAP").is_some() {
             metrics
                 .expect("enable CTRL_BENCH")
-                .compare(&baseline.unwrap());
+                .compare(&baseline.unwrap(), strict);
         }
     }
 }
@@ -455,18 +453,12 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
     samd51j18a::check_image(&image, 0x4000, if elf { 0x38000 } else { 0x40000 })
         .expect("invalid CTRL application");
     let word = |i: usize| u32::from_le_bytes(image[i..i + 4].try_into().unwrap()) as u64;
-    let mut cpu = Unicorn::new_with_data(
-        Arch::ARM,
-        Mode::THUMB | Mode::MCLASS,
-        Machine::new(qmk, phase),
-    )
-    .unwrap();
-    let rw = Permission::READ | Permission::WRITE;
-    cpu.mem_map(0, 0x40000, Permission::READ | Permission::EXEC)
-        .unwrap();
+    let mut cpu = Cpu::new(Machine::new(qmk, phase));
+    let rw = Rights::READ_WRITE;
+    cpu.mem_map(0, 0x40000, Rights::READ_EXECUTE);
     cpu.mem_write(0x4000, &image).unwrap();
-    cpu.mem_map(0x20000000, 128 * 1024, rw).unwrap();
-    cpu.mem_map(0x00800000, 0x10000, Permission::READ).unwrap();
+    cpu.mem_map(0x20000000, 128 * 1024, rw);
+    cpu.mem_map(0x00800000, 0x10000, Rights::READ);
     for (base, len) in [
         (0x40000000, 0x10000),
         (0x41000000, 0x20000),
@@ -474,7 +466,7 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
         (0x43000000, 0x10000),
         (0xe0000000, 0x10000),
     ] {
-        cpu.mem_map(base, len, rw).unwrap();
+        cpu.mem_map(base, len, rw);
     }
     peripherals::reset(&mut cpu);
     if cpu.get_data().scenario.boot() {
@@ -502,7 +494,7 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
         cpu.get_data_mut().usb.transfer =
             Some(transfer::Transfer::live(qmk, &mode, !persisted.is_empty()));
     }
-    cpu.reg_write(Reg::SP, word(0)).unwrap();
+    cpu.set_reg(Reg::Sp, word(0));
     if qmk {
         pwm::check_positions(&image);
         // send_extra copies a packed [report ID, usage lo, usage hi] to
@@ -512,15 +504,14 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
             &image[0x81e8..0x81f2],
             &[7, 0x4b, 2, 0x88, 0x1a, 0x80, 0x82, 0x78, 0x9a, 0x70]
         );
-        cpu.add_code_hook(0xc1e8, 0xc1e8, |cpu, _, _| {
-            let ptr = cpu.reg_read(Reg::R0).unwrap();
+        cpu.hook_code(Some(0xc1e8), |cpu| {
+            let ptr = cpu.reg(Reg::R0);
             let mut packet = [0; 3];
             cpu.mem_read(ptr, &mut packet).unwrap();
             assert_eq!(packet[0], 4);
             cpu.get_data_mut()
                 .consumer(u16::from_le_bytes([packet[1], packet[2]]));
-        })
-        .unwrap();
+        });
         // send_keyboard tests udi_hid_kbd_b_report_trans_ongoing, calling
         // main_subtasks while it waits. Give the class the same next-frame
         // completion as Rust's endpoint bank. No synthetic busy-loop skips.
@@ -529,64 +520,49 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
             &[0x38, 0xb5, 0xd, 0x4d, 4, 0x46, 0x2b, 0x78, 0x9b, 0xb9]
         );
         assert_eq!(word(0x83ac), 0x20002f39);
-        cpu.add_mem_hook(
-            HookType::MEM_READ,
-            0x20002f39,
-            0x20002f39,
-            |cpu, _, address, _, _| {
-                let m = cpu.get_data();
-                let busy = m.usb.keyboard_busy(m.time_us());
-                cpu.mem_write(address, &[u8::from(busy)]).unwrap();
-                true
-            },
-        )
-        .unwrap();
+        cpu.hook_memory(On::Read, 0x20002f39..=0x20002f39, |cpu, access| {
+            let m = cpu.get_data();
+            let busy = m.usb.keyboard_busy(m.time_us());
+            cpu.mem_write(access.address, &[u8::from(busy)]).unwrap();
+        });
         // send_keyboard copies these eight bytes immediately before submission.
         assert_eq!(
             &image[0x8388..0x8392],
             &[0x09, 0x4a, 0x23, 0x68, 0x13, 0x60, 0x63, 0x68, 0x53, 0x60]
         );
-        cpu.add_code_hook(0xc388, 0xc388, |cpu, _, _| {
-            let ptr = cpu.reg_read(Reg::R4).unwrap();
+        cpu.hook_code(Some(0xc388), |cpu| {
+            let ptr = cpu.reg(Reg::R4);
             let mut packet = [0; 8];
             cpu.mem_read(ptr, &mut packet).unwrap();
             let m = cpu.get_data_mut();
             m.usb.queue_in(1, m.time_us());
             m.report(packet);
-        })
-        .unwrap();
+        });
         // v12 keyboard_leds reads one of these two class outputs.
         assert_eq!(
             &image[0x81d0..0x81d8],
             &[0xa4, 0x2f, 0, 0x20, 0xa8, 0x2f, 0, 0x20]
         );
         // timer_read64 loads this software counter. Stand in for the TC ISR.
-        cpu.add_mem_hook(
-            HookType::MEM_READ,
-            0x200029b0,
-            0x200029b3,
-            |cpu, _, _, _, _| {
-                let now = cpu.get_data().time_us();
-                let millis = now / 1000;
-                let h = &mut cpu.get_data_mut().usb;
-                if h.due.is_some_and(|t| t <= now) {
-                    h.due = None;
-                    h.lock_writes += 1;
-                    let bits = h.locks;
-                    cpu.mem_write(0x20002fa4, &[bits]).unwrap();
-                    cpu.mem_write(0x20002fa8, &[bits]).unwrap();
-                }
-                cpu.mem_write(0x200029b0, &millis.to_le_bytes()).unwrap();
-                true
-            },
-        )
-        .unwrap();
+        cpu.hook_memory(On::Read, 0x200029b0..=0x200029b3, |cpu, _| {
+            let now = cpu.get_data().time_us();
+            let millis = now / 1000;
+            let h = &mut cpu.get_data_mut().usb;
+            if h.due.is_some_and(|t| t <= now) {
+                h.due = None;
+                h.lock_writes += 1;
+                let bits = h.locks;
+                cpu.mem_write(0x20002fa4, &[bits]).unwrap();
+                cpu.mem_write(0x20002fa8, &[bits]).unwrap();
+            }
+            cpu.mem_write(0x200029b0, &millis.to_le_bytes()).unwrap();
+        });
     }
-    cpu.add_code_hook(1, 0, move |cpu, _, _| {
-        let sp = cpu.reg_read(Reg::SP).unwrap();
+    cpu.hook_code(None, move |cpu| {
+        let sp = cpu.reg(Reg::Sp);
         if sp <= ram_end || sp > 0x20020000 {
             cpu.get_data_mut().low_sp = 0;
-            cpu.emu_stop().unwrap();
+            cpu.stop();
             return;
         }
         cpu.get_data_mut().low_sp = cpu.get_data().low_sp.min(sp);
@@ -600,47 +576,40 @@ fn run_phase(path: &OsStr, persisted: &mut Vec<u8>, recovery: bool, phase: Optio
                 || m.count >= m.via_interrupt
         };
         if stop {
-            cpu.emu_stop().unwrap();
+            cpu.stop();
         }
-    })
-    .unwrap();
-    cpu.add_mem_hook(
-        HookType::MEM_READ | HookType::MEM_WRITE,
-        0x40000000,
-        0xffffffff,
-        |cpu, kind, address, size, value| {
-            if (boot::WDT..=boot::WDT + 12).contains(&address) && cpu.get_data().scenario.boot() {
-                boot::access(cpu, kind == MemType::WRITE, address, size, value as u32);
-                return true;
-            }
-            if cpu.get_data().scenario.boot()
-                && kind == MemType::WRITE
-                && address == 0xe000_ed0c
-                && value & 4 != 0
-            {
-                assert_eq!(value >> 16, 0x05fa);
-                let m = cpu.get_data_mut();
-                m.stop_at = m.count;
-            }
-            peripherals::access(cpu, kind == MemType::WRITE, address, value as u32);
-            if cpu.get_data().settle.is_some() && cpu.get_data().epoch != 0 {
-                settle::access(cpu, kind == MemType::WRITE, address, value as u32);
-            }
-            true
-        },
-    )
-    .unwrap();
+    });
+    cpu.hook_memory(On::Both, 0x40000000..=0xffffffff, |cpu, access| {
+        let cpu::Access {
+            write,
+            address,
+            size,
+            value,
+        } = access;
+        if (boot::WDT..=boot::WDT + 12).contains(&address) && cpu.get_data().scenario.boot() {
+            boot::access(cpu, write, address, size, value);
+            return;
+        }
+        if cpu.get_data().scenario.boot() && write && address == 0xe000_ed0c && value & 4 != 0 {
+            assert_eq!(value >> 16, 0x05fa);
+            let m = cpu.get_data_mut();
+            m.stop_at = m.count;
+        }
+        peripherals::access(cpu, write, address, value);
+        if cpu.get_data().settle.is_some() && cpu.get_data().epoch != 0 {
+            settle::access(cpu, write, address, value);
+        }
+    });
     let mut pc = word(4);
     loop {
         // The instruction hook enforces stop_at even through a firmware stall.
-        // A wall-clock timeout creates a watchdog thread per DMA transaction.
-        let result = cpu.emu_start(pc, 0, 0, 0);
-        pc = cpu.reg_read(Reg::PC).unwrap() | 1;
+        let result = cpu.run(pc, 0, None);
+        pc = cpu.reg(Reg::Pc) | 1;
         assert_ne!(
             cpu.get_data().low_sp,
             0,
             "stack collision at PC {pc:08x}, SP {:08x}, static end {ram_end:08x}",
-            cpu.reg_read(Reg::SP).unwrap()
+            cpu.reg(Reg::Sp)
         );
         if result.is_err() || cpu.get_data().count >= cpu.get_data().stop_at {
             println!(

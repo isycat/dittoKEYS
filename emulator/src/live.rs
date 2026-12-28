@@ -154,6 +154,33 @@ impl Script {
         req[7..11].copy_from_slice(&digest(&base.encode().unwrap()));
         self.echo(&req, reply);
     }
+    fn stage_paint(&mut self, current: &Config, painted: &Config) -> Raw {
+        let before = current.encode().unwrap();
+        let after = painted.encode().unwrap();
+        let mut begin = raw(&[0xd2, 2]);
+        begin[2..14].copy_from_slice(b"dittoKEYS-v1");
+        let mut reply = begin;
+        reply[2..6].copy_from_slice(&digest(&before));
+        self.response(&begin, &reply);
+        // The key, palette index and optional edge extension live far apart.
+        let mut chunks = 0;
+        for (i, (old, new)) in before.chunks(28).zip(after.chunks(28)).enumerate() {
+            if old == new {
+                continue;
+            }
+            let [lo, hi] = ((i * 28) as u16).to_le_bytes();
+            let mut p = raw(&[0xd4, lo, hi, new.len() as u8]);
+            p[4..4 + new.len()].copy_from_slice(new);
+            self.echo(&p, 0xd4);
+            chunks += 1;
+        }
+        assert!(chunks >= 3);
+        let mut commit = raw(&[0xd8]);
+        commit[1..5].copy_from_slice(&digest(&after));
+        commit[6] = 1;
+        commit[7..11].copy_from_slice(&digest(&before));
+        commit
+    }
     fn reference(&mut self, config: &Config) {
         let mut bytes = Vec::new();
         let mut hash = 2166136261u32;
@@ -231,6 +258,30 @@ impl Script {
                 s.chunks(&bytes, true);
                 s.commit(&bytes, &before, 0xd5);
             }
+        }
+        if mode == "both-native" {
+            let mut current = target.clone();
+            target.paint_slots[25] = 3;
+            target.paint[25] = Some(target.palette[2]);
+            target.edge_paint[0] = isycat::EdgePaint::Palette(3);
+            target.edge_paint[31] = isycat::EdgePaint::Custom([77, 255, 190]);
+            if !reboot {
+                let stale = s.stage_paint(&current, &target);
+                s.echo(&[7, 3, 3, 74], 7);
+                s.echo(&stale, 0xfd);
+                current.light.speed = 74;
+                s.snapshot(&current);
+            }
+            target.light.speed = 74;
+            if !reboot {
+                let commit = s.stage_paint(&current, &target);
+                s.echo(&commit, 0xd8);
+            }
+            // Expect the autosave to be pending right after D8, clear on reboot.
+            let mut status = raw(&[0xd6]);
+            status[28] = 7 | isycat::EDGE_PAINT;
+            status[31] = u8::from(!reboot) << 6;
+            s.response(&[0xd6], &status);
         }
         if via {
             s.via(&target, false)

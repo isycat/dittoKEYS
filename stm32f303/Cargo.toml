@@ -8,6 +8,12 @@ description = "STM32F303 GPIO support for keyboard matrices and rotary inputs"
 
 [features]
 build = ["dep:yaml-rust"]
+usb = ["dep:usb-device", "dep:stm32-usbd", "dep:cortex-m"]
 
 [dependencies]
 yaml-rust = { version = "0.4.5", optional = true }
+
+[target.'cfg(target_os = "none")'.dependencies]
+usb-device = { version = "0.3", optional = true }
+stm32-usbd = { version = "0.8", optional = true }
+cortex-m = { version = "0.7", optional = true, features = ["critical-section-single-core"] }

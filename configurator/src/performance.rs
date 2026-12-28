@@ -317,31 +317,28 @@ mod breakdown {
             s.animate = false;
             s
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
-            .child(move || {
-                row()
-                    .modifier(Modifier::new().fill_max_size())
-                    .children(move || {
-                        nav(ui, true);
-                        let scroll = remember(ScrollableController::new);
-                        column()
-                            .modifier(Modifier::new().width(Dp(1165.)).vertical_scroll(scroll))
-                            .children(move || {
-                                let page = ui.with(|s| s.page);
-                                text(format!("Page {}", page as usize));
-                                if stage {
-                                    keymap::stage(ui, 1165.);
-                                }
-                                if controls {
-                                    compost_ui::key(page as usize, || match page {
-                                        Page::Keymap => keymap::panel(ui, 1165.),
-                                        _ => panels::show(ui, page, 1165.),
-                                    });
-                                }
-                            });
-                    });
-            });
+        ditto_theme(move || {
+            row()
+                .modifier(Modifier::new().fill_max_size())
+                .children(move || {
+                    let scroll = remember(ScrollableController::new);
+                    column()
+                        .modifier(Modifier::new().width(Dp(1165.)).vertical_scroll(scroll))
+                        .children(move || {
+                            let page = ui.with(|s| s.page);
+                            text(format!("Page {}", page as usize));
+                            if stage {
+                                keymap::stage(ui, 1165.);
+                            }
+                            if controls {
+                                compost_ui::key(page as usize, || match page {
+                                    Page::Keymap => keymap::panel(ui, 1165.),
+                                    _ => panels::show(ui, page, 1165.),
+                                });
+                            }
+                        });
+                });
+        });
     }
     #[compost]
     fn both() {

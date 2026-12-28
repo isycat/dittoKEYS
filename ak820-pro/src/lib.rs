@@ -1,10 +1,17 @@
 //! Keyboard-side CH582F UART protocol for the AK820 Pro.
-//! Times are wrapping millisecond ticks. The caller owns UART2, slider
-//! debounce, persistence of the selected slot, and keyboard scanning.
+//! Times are wrapping millisecond ticks. The caller owns slider debounce,
+//! persistence of the selected slot, and keyboard scanning.
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod assets;
 pub mod board;
+pub mod lcd;
+pub mod scan;
+mod switches;
+pub use switches::Switches;
+mod transport;
+pub use transport::Link;
 mod controls;
 mod dispatcher;
 pub mod legacy;
@@ -113,6 +120,12 @@ pub enum QueueError {
     Full,
 }
 
+#[derive(Clone, Copy)]
+enum Reselect {
+    Queued,
+    Sent(u32),
+}
+
 pub struct Radio {
     pub timing: Timing,
     status: Status,
@@ -120,7 +133,7 @@ pub struct Radio {
     rx: Receiver,
     hold: Option<(Button, u32)>,
     pairing: Option<(u32, u8)>,
-    reselect: Option<u32>,
+    reselect: Option<Reselect>,
     linking_since: u32,
     selected_at: u32,
     battery_poll: u32,
@@ -177,7 +190,7 @@ impl Radio {
         self.rx = Receiver::default();
         self.hold = None;
         self.pairing = None;
-        self.reselect = reselect.then_some(now);
+        self.reselect = reselect.then_some(Reselect::Queued);
         self.status.host_leds = 0;
         if self.status.mode == Mode::Usb {
             self.status.state = State::Idle;
@@ -316,8 +329,10 @@ impl Radio {
 
     fn schedule(&mut self, now: u32) {
         if self.status.mode != Mode::Usb {
-            if let Some(start) = self.reselect {
-                if now.wrapping_sub(start) >= self.timing.reselect_ms {
+            if let Some(reselect) = self.reselect {
+                if let Reselect::Sent(start) = reselect
+                    && now.wrapping_sub(start) >= self.timing.reselect_ms
+                {
                     let hold = self.hold;
                     self.select(false, now);
                     self.hold = hold;
@@ -349,6 +364,12 @@ impl Radio {
     /// only when the UART accepted every byte, false if it accepted none.
     pub fn poll(&mut self, now: u32, send: impl FnOnce(&[u8]) -> bool) -> Transmission {
         self.schedule(now);
-        self.tx.poll(now, self.timing, send)
+        let result = self.tx.poll(now, self.timing, send);
+        // The temporary profile is the only frame allowed while reselecting.
+        // Start its dwell time on the first successful send. Retries keep that timestamp.
+        if matches!(self.reselect, Some(Reselect::Queued)) && result == Transmission::Sent {
+            self.reselect = Some(Reselect::Sent(now));
+        }
+        result
     }
 }

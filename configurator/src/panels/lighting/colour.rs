@@ -1,5 +1,6 @@
 use super::*;
-use std::sync::Arc;
+use ditto::{colour_field, colour_picker};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 // Keep the exact channels while editing. The wire format folds RGB intensity
 // and the LED brightness multiplier into one value.
@@ -59,136 +60,79 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
     } else {
         None
     };
-    let expanded = remember(|| false);
-    let open = expanded.get();
     let draft = remember(|| None::<([u8; 3], [u8; 4])>);
     let [r, g, b] = isycat::lighting::rgb([hsv[0], hsv[1], 255]);
     let rgba = draft
         .get()
         .filter(|(stored, _)| *stored == hsv)
         .map_or([r, g, b, hsv[2]], |(_, raw)| raw);
-    let [r, g, b, a] = rgba;
-    surface()
-        .modifier(Modifier::new().height(Dp(44.)))
-        .shape(rounded(22.))
-        .style(fill(if open { ACCENT_BG } else { CHIP }))
-        .accessibility_label(label)
-        .on_click(move || expanded.set(!open))
-        .content_alignment(Alignment::Center)
-        .child(move || {
-            row()
-                .modifier(Modifier::new().padding_all(Dp(8.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(10.))
-                .children(move || {
-                    if rainbow {
-                        title("Rainbow", 14., INK);
-                    } else {
-                        surface()
-                            .modifier(size(28., 28.))
-                            .shape(rounded(14.))
-                            .style(fill(keymap::rgb(isycat::lighting::rgb(hsv))));
-                        weighted(format!("#{r:02X}{g:02X}{b:02X}"), 14., INK, 600);
-                    }
-                    title(format!("A {a}"), 14., ACCENT);
-                    symbol(
-                        if open {
-                            round::ARROW_DROP_UP_SVG
-                        } else {
-                            round::ARROW_DROP_DOWN_SVG
-                        },
-                        ACCENT,
-                        20.,
-                    );
-                });
-        });
-    if !open {
+    let [least, most] = bounds.map_or([0, 255], |b| [b.min, b.max]);
+    // The colour itself. Its opacity says how bright the LED shows it.
+    let change = move |to: [u8; 4], gesture| {
+        if to == rgba {
+            return;
+        }
+        let mut output = encode(to, hsv, to[..3] == rgba[..3]);
+        output[2] = u32::from(output[2]).clamp(least, most) as u8;
+        draft.set(Some((output, to)));
+        set_colour(ui, which, output, gesture);
+        if let 3 | 4 = which {
+            // Point at the key this light belongs to.
+            ui.with_mut(|s| {
+                if let Some(key) = s.info().defaults.locks[which - 3].key {
+                    s.key = key
+                }
+            })
+        }
+    };
+    if rainbow {
+        amount(
+            "LED brightness",
+            hsv[2].into(),
+            least,
+            most,
+            1,
+            None,
+            move |v, id| {
+                let [r, g, b, _] = rgba;
+                change([r, g, b, v as u8], id)
+            },
+        );
         return;
     }
-    column()
-        .modifier(Modifier::new().fill_max_width())
-        .children(move || {
-            for (i, name) in ["red", "green", "blue", "LED brightness"]
-                .into_iter()
-                .enumerate()
+    let [r, g, b, a] = rgba;
+    let colour = Color::from_srgba8(r, g, b, a);
+    let gesture = remember(|| Rc::new(RefCell::new(Arc::new(())))).get();
+    // The brush's colour is what the Paint tab is for, so it lies open.
+    if which == 2 {
+        // The picker doesn't say where a change ends. A pause does.
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(600);
+        let last = remember(|| Rc::new(RefCell::new(None::<compost_ui::time::Instant>))).get();
+        colour_picker(colour, move |to: Color| {
+            let now = compost_ui::time::Instant::now();
+            if last
+                .replace(Some(now))
+                .is_none_or(|t| now.duration_since(t) > PAUSE)
             {
-                if rainbow && i != 3 {
-                    continue;
-                }
-                let (min, max, step) = bounds
-                    .filter(|_| i == 3)
-                    .map_or((0, 255, 1), |b| (b.min, b.max, b.step));
-                let endpoint = |value: u32| {
-                    let mut rgb = [r, g, b];
-                    if i == 3 {
-                        rgb = rgb.map(|c| ((u32::from(c) * value) / 255) as u8);
-                    } else {
-                        rgb[i] = value as u8;
-                    }
-                    color(keymap::rgb(rgb))
-                };
-                let stops = [(0., endpoint(min)), (1., endpoint(max))];
-                row()
-                    .modifier(Modifier::new().fill_max_width())
-                    .item_spacing(Dp(10.))
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .children(move || {
-                        boxed()
-                            .modifier(Modifier::new().width(Dp(16.)))
-                            .children(move || title(["R", "G", "B", "A"][i], 14., INK));
-                        boxed()
-                            .modifier(Modifier::new().weight(1.))
-                            .alignment(Alignment::Center)
-                            .children(move || {
-                                let gradient =
-                                    Brush::linear_gradient([0., 0.], [f32::INFINITY, 0.], stops);
-                                spacer().modifier(
-                                    Modifier::new()
-                                        .fill_max_width()
-                                        .height(Dp(14.))
-                                        .clip_shape(rounded(7.))
-                                        .background(gradient),
-                                );
-                                let gesture = remember(|| Arc::new(()));
-                                compost_components::md3::slider::slider(
-                                    u32::from(rgba[i]).clamp(min, max) as f32,
-                                )
-                                .modifier(Modifier::new().fill_max_width())
-                                .value_range(min as f32..=max as f32)
-                                .accessibility_label(format!("{label} {name}"))
-                                .active_track_color(Color::TRANSPARENT)
-                                .inactive_track_color(Color::TRANSPARENT)
-                                .thumb_color(color(INK))
-                                .show_stop_indicator(false)
-                                .on_change(move |v: f32| {
-                                    let mut next = rgba;
-                                    next[i] = if v >= max as f32 {
-                                        max
-                                    } else {
-                                        (min + ((v - min as f32) / step as f32).round() as u32
-                                            * step)
-                                            .min(max)
-                                    } as u8;
-                                    if next == rgba {
-                                        return;
-                                    }
-                                    let mut output = encode(next, hsv, i == 3);
-                                    output[2] = u32::from(output[2]).clamp(min, max) as u8;
-                                    draft.set(Some((output, next)));
-                                    set_colour(ui, which, output, gesture.get());
-                                })
-                                .on_change_finished(move || gesture.set(Arc::new(())));
-                            });
-                        boxed()
-                            .modifier(Modifier::new().width(Dp(28.)))
-                            .alignment(Alignment::Center)
-                            .children(move || title(rgba[i].to_string(), 13., ACCENT));
-                    });
+                gesture.replace(Arc::new(()));
             }
-            note("A · LED brightness", MUTED);
-        });
+            change(to.to_srgba8(), gesture.borrow().clone())
+        })
+        .opacity(true);
+        return;
+    }
+    property_row("Colour", move || {
+        let (live, ends) = (gesture.clone(), gesture.clone());
+        colour_field(
+            colour,
+            move |to: Color| change(to.to_srgba8(), ends.replace(Arc::new(()))),
+            label,
+        )
+        .modifier(weight(1.))
+        .opacity(true)
+        .on_live(move |to: Color| change(to.to_srgba8(), live.borrow().clone()));
+    });
 }
-
 #[test]
 fn led_brightness_and_rgb() {
     for (rgb, hue) in [([255, 0, 0], 0), ([0, 255, 0], 85), ([0, 0, 255], 170)] {

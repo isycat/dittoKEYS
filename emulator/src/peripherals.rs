@@ -67,6 +67,19 @@ pub(super) struct Dma {
     pub(super) measured: [usize; 2],
 }
 pub(super) fn reset(cpu: &mut Cpu) {
+    // Synthetic SAMD51 serial words in HAL order. The HID reset replay
+    // represents a second board, with the same ID before and after reset.
+    if !cpu.get_data().qmk {
+        let second = u32::from(cpu.get_data().scenario == crate::Scenario::Hid);
+        for (address, word) in [
+            (0x0080_61fc, 0x0001_0203u32),
+            (0x0080_6010, 0x0405_0607),
+            (0x0080_6014, 0x0809_0a0b),
+            (0x0080_6018, 0x0c0d_0e0f + second),
+        ] {
+            cpu.mem_write(address, &word.to_le_bytes()).unwrap();
+        }
+    }
     // External oscillator and both DPLLs locked, shift SPI ready, hub active,
     // all switches open. The powered USB device starts in the ON state.
     for (address, bits) in [
@@ -274,18 +287,13 @@ pub(super) fn complete_dma(cpu: &mut Cpu, vector: u64) {
     if cpu.get_data().qmk {
         // Invoke the firmware's channel-zero handler. Preserve register state,
         // including the interrupted PC, but retain memory and peripheral writes.
-        let context = cpu.context_init().unwrap();
-        // Use the existing instruction hook to bound the ISR. A per-call
-        // count hook forces Unicorn to retranslate hot code at every IRQ.
+        let context = cpu.context();
+        // The instruction hook bounds the ISR and keeps counting its time.
         cpu.get_data_mut().irq_deadline = cpu.get_data().count + 20_000;
-        cpu.reg_write(Reg::LR, 0x1001).unwrap();
-        cpu.emu_start(vector, 0x1000, 0, 0).unwrap();
-        assert_eq!(
-            cpu.reg_read(Reg::PC).unwrap(),
-            0x1000,
-            "DMA handler did not return"
-        );
-        cpu.context_restore(&context).unwrap();
+        cpu.set_reg(Reg::Lr, 0x1001);
+        cpu.run(vector, 0x1000, None).unwrap();
+        assert_eq!(cpu.reg(Reg::Pc), 0x1000, "DMA handler did not return");
+        cpu.restore(context);
         cpu.get_data_mut().irq_deadline = 0;
     }
 }

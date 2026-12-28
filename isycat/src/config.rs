@@ -7,6 +7,26 @@ use crate::{
 use keyboard_core::engine::Settings;
 pub const SIZE: usize = 1952;
 pub const VERSION: u8 = 1;
+pub const EDGE_PAINT: u8 = 8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgePaint {
+    #[default]
+    Empty,
+    /// One-based, like the key paint links.
+    Palette(u8),
+    Custom(Rgb),
+}
+
+impl EdgePaint {
+    pub fn colour(self, palette: &[Rgb; 15]) -> Option<Rgb> {
+        match self {
+            Self::Empty => None,
+            Self::Palette(slot) => palette.get(usize::from(slot.checked_sub(1)?)).copied(),
+            Self::Custom(hsv) => Some(hsv),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Text {
@@ -46,6 +66,7 @@ pub struct Config {
     pub scroll_hsv: Rgb,
     pub paint: [Option<Rgb>; 88],
     pub paint_slots: [u8; 88],
+    pub edge_paint: [EdgePaint; 32],
     pub palette: [Rgb; 15],
     pub brush: u8,
     pub paint_mode: bool,
@@ -86,6 +107,7 @@ impl Default for Config {
             paint: crate::PAINT_SLOTS
                 .map(|slot| slot.checked_sub(1).map(|i| crate::PALETTE[i as usize])),
             paint_slots: crate::PAINT_SLOTS,
+            edge_paint: [EdgePaint::Empty; 32],
             palette: crate::PALETTE,
             brush: 0,
             paint_mode: false,
@@ -178,9 +200,30 @@ impl<'a> Reader<'a> {
     }
 }
 impl Config {
+    pub fn has_edge_paint(&self) -> bool {
+        self.edge_paint.iter().any(|p| *p != EdgePaint::Empty)
+    }
+    fn edge_bytes(&self) -> usize {
+        let n: usize = self
+            .edge_paint
+            .iter()
+            .map(|p| match p {
+                EdgePaint::Empty => 0,
+                EdgePaint::Palette(_) => 1,
+                EdgePaint::Custom(_) => 4,
+            })
+            .sum();
+        if n == 0 { 0 } else { 5 + n }
+    }
+    pub fn edge_colours(&self) -> [Option<Rgb>; 32] {
+        self.edge_paint.map(|p| p.colour(&self.palette))
+    }
+    pub fn text_capacity(&self) -> usize {
+        488usize.saturating_sub(self.macros.bytes().len() + self.edge_bytes())
+    }
     pub fn macro_capacity(&self) -> usize {
         488usize
-            .saturating_sub(self.text_bytes())
+            .saturating_sub(self.text_bytes() + self.edge_bytes())
             .min(keyboard_core::macros::CAPACITY)
     }
     pub fn text_bytes(&self) -> usize {
@@ -285,6 +328,28 @@ impl Config {
             return None;
         }
         w.word(self.vbus_at_5v);
+        // Keep unpainted snapshots identical, including a completely full text pool.
+        if self.has_edge_paint() {
+            let mut mask = 0u32;
+            for (i, p) in self.edge_paint.iter().enumerate() {
+                if *p != EdgePaint::Empty {
+                    mask |= 1 << i;
+                }
+            }
+            w.put(&[1]);
+            w.put(&mask.to_le_bytes());
+            for p in &self.edge_paint {
+                match p {
+                    EdgePaint::Empty => (),
+                    EdgePaint::Palette(slot @ 1..=15) => w.put(&[*slot]),
+                    EdgePaint::Palette(_) => return None,
+                    EdgePaint::Custom(hsv) => {
+                        w.put(&[0]);
+                        w.put(hsv);
+                    }
+                }
+            }
+        }
         Some(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -422,6 +487,24 @@ impl Config {
                         c.vbus_at_5v = r.word()?;
                         if !matches!(c.vbus_at_5v, 0 | 2200..=4095) {
                             return None;
+                        }
+                        if r.0.first().copied().unwrap_or(0) != 0 {
+                            if r.byte()? != 1 {
+                                return None;
+                            }
+                            let mask = u32::from_le_bytes(r.bytes(4)?.try_into().ok()?);
+                            if mask == 0 {
+                                return None;
+                            }
+                            for (i, p) in c.edge_paint.iter_mut().enumerate() {
+                                if mask & (1 << i) != 0 {
+                                    *p = match r.byte()? {
+                                        0 => EdgePaint::Custom(r.rgb()?),
+                                        slot @ 1..=15 => EdgePaint::Palette(slot),
+                                        _ => return None,
+                                    };
+                                }
+                            }
                         }
                     }
                     _ => return None,

@@ -2,10 +2,7 @@
 //! binary. From the repo root, after building target/ctrl-helper.bin:
 //! cargo run --manifest-path emulator/Cargo.toml --example ctrl_helper -- target/ctrl-helper.bin
 //! Append --read-only when replaying the read-only helper build.
-use unicorn_engine::{
-    RegisterARM as Reg, Unicorn,
-    unicorn_const::{Arch, Mode, Permission},
-};
+use ctrl_emulator::cpu::{self, On, Reg, Rights};
 
 const LOAD: u64 = 0x20018000;
 const MAIL: u64 = LOAD + 0x40;
@@ -14,7 +11,7 @@ const RETURN: u64 = 0x2001ffe0;
 const SIZE: usize = 0x40000;
 const BLOCK: usize = 8192;
 const PAGE: usize = 512;
-type Cpu<'a> = Unicorn<'a, Nvm>;
+type Cpu = cpu::Cpu<Nvm>;
 
 // Keep flash, page latch and address register independent. No CPU store
 // reaches flash until the controller sees a valid WP command.
@@ -139,40 +136,44 @@ fn crc32(data: &[u8]) -> u32 {
     }
     !crc
 }
-fn machine(image: &[u8]) -> Cpu<'static> {
-    let mut c = Unicorn::new_with_data(Arch::ARM, Mode::THUMB | Mode::MCLASS, Nvm::new()).unwrap();
-    c.mem_map(0x20000000, 128 * 1024, Permission::ALL).unwrap();
+fn machine(image: &[u8]) -> Cpu {
+    let mut c = Cpu::new(Nvm::new());
+    c.mem_map(0x20000000, 128 * 1024, Rights::ALL);
     c.mem_write(LOAD, image).unwrap();
-    c.mmio_map(
-        0x41000000,
-        0x5000,
-        Some(|c: &mut Cpu, a, n| c.get_data_mut().read(a, n)),
-        Some(|c: &mut Cpu, a, n, v| c.get_data_mut().write(a, n, v)),
-    )
-    .unwrap();
-    c.mmio_map(
-        0,
-        SIZE,
-        Some(|c: &mut Cpu, a: u64, n: usize| {
-            assert!(!c.get_data().busy);
-            assert_eq!(n, 4);
-            let i = a as usize;
-            assert!(i + 4 <= SIZE - 2 * BLOCK * usize::from(c.get_data().blocks));
-            word(&c.get_data().flash[i..]).into()
-        }),
-        Some(|c: &mut Cpu, a: u64, n: usize, v: u64| {
-            assert_eq!(n, 4);
-            let a = a as usize;
-            let state = c.get_data_mut();
-            state.writable(a);
-            let page = state.latch.as_mut().expect("store before PBC");
-            assert_eq!(a % PAGE, page.len());
-            assert!(page.is_empty() || state.addr + 4 == a);
-            page.extend_from_slice(&(v as u32).to_le_bytes());
-            state.addr = a;
-        }),
-    )
-    .unwrap();
+    // The hooks answer every access from the model. The mapped pages only
+    // carry a loaded value to the CPU and never hold the flash contents.
+    c.mem_map(0x41000000, 0x5000, Rights::READ_WRITE);
+    c.hook_memory(On::Both, 0x41000000..=0x41004fff, |c, access| {
+        let offset = access.address - 0x41000000;
+        if access.write {
+            c.get_data_mut()
+                .write(offset, access.size, access.value.into());
+        } else {
+            let value = c.get_data_mut().read(offset, access.size);
+            c.mem_write(access.address, &value.to_le_bytes()[..access.size])
+                .unwrap();
+        }
+    });
+    c.mem_map(0, SIZE, Rights::READ_WRITE);
+    c.hook_memory(On::Read, 0..=SIZE as u64 - 1, |c, access| {
+        assert!(!c.get_data().busy);
+        assert_eq!(access.size, 4);
+        let i = access.address as usize;
+        assert!(i + 4 <= SIZE - 2 * BLOCK * usize::from(c.get_data().blocks));
+        let value = word(&c.get_data().flash[i..]);
+        c.mem_write(access.address, &value.to_le_bytes()).unwrap();
+    });
+    c.hook_memory(On::Write, 0..=SIZE as u64 - 1, |c, access| {
+        assert_eq!(access.size, 4);
+        let a = access.address as usize;
+        let state = c.get_data_mut();
+        state.writable(a);
+        let page = state.latch.as_mut().expect("store before PBC");
+        assert_eq!(a % PAGE, page.len());
+        assert!(page.is_empty() || state.addr + 4 == a);
+        page.extend_from_slice(&access.value.to_le_bytes());
+        state.addr = a;
+    });
     c
 }
 fn mail(cmd: u32, addr: u32, n: u32, sum: u32) -> [u32; 9] {
@@ -186,19 +187,19 @@ fn call(c: &mut Cpu, image: &[u8], m: [u32; 9], success: bool) -> u32 {
     .unwrap();
     let sp = u64::from(word(image)) - 4;
     for (r, v) in [
-        (Reg::SP, sp),
-        (Reg::PRIMASK, 0),
-        (Reg::LR, RETURN | 1),
+        (Reg::Sp, sp),
+        (Reg::Primask, 0),
+        (Reg::Lr, RETURN | 1),
         (Reg::R4, 0x1234abcd),
     ] {
-        c.reg_write(r, v).unwrap();
+        c.set_reg(r, v);
     }
-    c.emu_start(word(&image[4..]).into(), RETURN, 0, 6_000_000)
+    c.run(word(&image[4..]).into(), RETURN, Some(6_000_000))
         .unwrap();
-    assert_eq!(c.reg_read(Reg::PC).unwrap(), RETURN);
-    assert_eq!(c.reg_read(Reg::SP).unwrap(), sp);
-    assert_eq!(c.reg_read(Reg::PRIMASK).unwrap(), 0);
-    assert_eq!(c.reg_read(Reg::R4).unwrap(), 0x1234abcd);
+    assert_eq!(c.reg(Reg::Pc), RETURN);
+    assert_eq!(c.reg(Reg::Sp), sp);
+    assert_eq!(c.reg(Reg::Primask), 0);
+    assert_eq!(c.reg(Reg::R4), 0x1234abcd);
     let reply = c.mem_read_as_vec(MAIL, 36).unwrap();
     let r = reply.chunks_exact(4).map(word).collect::<Vec<_>>();
     assert_eq!(r[0], !m[0]);

@@ -7,6 +7,7 @@ usb: { vid: 0x320F, pid: 0x5044, release: 0.0.1 }
 matrix:
   strobe: [PB0, PB1, PB2, PB3, PB4, PB5, PB6, PB7, PB8, PB9, PB10]
   read: [PA0, PA1, PA2, PA3, PA4, PA8, PA9, PA10]
+  debounce: { time: 5ms }
   diodes: col_to_row
   settle: 1us
   release: 30us

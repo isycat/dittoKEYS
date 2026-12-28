@@ -25,12 +25,36 @@ pub fn generate(board: &str, layout: &str) -> Result<String, String> {
     let b = doc(board)?;
     let layout = doc(layout)?;
     let mut out = String::new();
+    if b["flash"]["bus"].as_str() != Some("spi1") || b["flash"]["cs"].as_str() != Some("A13") {
+        return Err("AK820 Pro external flash requires SPI1 and A13".into());
+    }
+    let debounce = b["matrix"]["debounce"]["time"]
+        .as_str()
+        .and_then(|s| s.strip_suffix("ms"))
+        .and_then(|n| n.parse::<u16>().ok())
+        .ok_or("expected debounce time in milliseconds")?;
+    writeln!(out, "pub const DEBOUNCE_MS:u32={debounce};").unwrap();
     if b["radio"]["bus"].as_str() != Some("uart2")
+        || b["radio"]["driver"].as_str() != Some("ch582f")
         || b["buses"]["uart2"]["baud"].as_i64() != Some(115200)
         || b["matrix"]["diodes"].as_str() != Some("col_to_row")
         || b["matrix"]["unselected"].as_str() != Some("high")
     {
         return Err("unsupported UART or matrix configuration".into());
+    }
+    // The corresponding SN32 PFPA fields select specific pads.
+    for (bus, field, pad) in [
+        ("uart2", "tx", "B7"),
+        ("uart2", "rx", "B6"),
+        ("spi0", "sck", "D0"),
+        ("spi0", "mosi", "D2"),
+        ("spi1", "sck", "A12"),
+        ("spi1", "mosi", "B11"),
+        ("spi1", "miso", "B10"),
+    ] {
+        if b["buses"][bus][field].as_str() != Some(pad) {
+            return Err(format!("expected {bus}.{field} on {pad}"));
+        }
     }
     let mut used = BTreeSet::new();
     let mut pin = |v: &Yaml| -> Result<String, String> {
@@ -50,6 +74,16 @@ pub fn generate(board: &str, layout: &str) -> Result<String, String> {
         let pins = b["matrix"][field].as_vec().ok_or("missing pins")?;
         if pins.len() != size {
             return Err(format!("wrong {field} count"));
+        }
+        if field == "read"
+            && pins.iter().any(|p| {
+                !matches!(
+                    p.as_str().and_then(|s| s.as_bytes().first()),
+                    Some(b'A' | b'C')
+                )
+            })
+        {
+            return Err("matrix read port must be A or C".into());
         }
         let pins = pins.iter().map(&mut pin).collect::<Result<Vec<_>, _>>()?;
         writeln!(
@@ -85,10 +119,11 @@ pub fn generate(board: &str, layout: &str) -> Result<String, String> {
         ("lcd", &["cs", "dc", "reset", "backlight"]),
         ("flash", &["cs"]),
         ("spi0", &["sck", "mosi"]),
-        ("spi1", &["sck"]),
+        ("spi1", &["sck", "mosi", "miso"]),
+        ("uart2", &["tx", "rx"]),
         ("rtc", &["scl", "sda"]),
     ] {
-        let group_yaml = if matches!(group, "spi0" | "spi1" | "rtc") {
+        let group_yaml = if matches!(group, "spi0" | "spi1" | "rtc" | "uart2") {
             &b["buses"][group]
         } else {
             &b[group]
@@ -109,6 +144,17 @@ pub fn generate(board: &str, layout: &str) -> Result<String, String> {
         }
     }
     let lcd = &b["lcd"];
+    for (field, pair) in [("size", [128, 128]), ("offset", [1, 2])] {
+        if lcd[field].as_vec().map(Vec::as_slice) != Some(&pair.map(Yaml::Integer)[..]) {
+            return Err(format!("unsupported LCD {field}"));
+        }
+        writeln!(
+            out,
+            "pub const LCD_{}:[u8;2]={pair:?};",
+            field.to_uppercase()
+        )
+        .unwrap();
+    }
     if lcd["bus"].as_str() != Some("spi0")
         || lcd["driver"].as_str() != Some("gc9107")
         || lcd["variants"].as_hash().map(|m| m.len()) != Some(2)

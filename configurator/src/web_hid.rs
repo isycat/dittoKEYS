@@ -32,7 +32,7 @@ async fn wait(value: JsValue) -> Result<JsValue> {
 pub struct Link {
     device: JsValue,
 }
-pub fn request() -> Result<JsValue> {
+fn access() -> Result<(JsValue, JsValue)> {
     let global = js_sys::global();
     if get(&global, "isSecureContext")?.as_bool() == Some(false) {
         return Err(
@@ -48,6 +48,16 @@ pub fn request() -> Result<JsValue> {
                 .into(),
         );
     }
+    Ok((navigator, hid))
+}
+
+pub fn granted() -> Result<JsValue> {
+    let (_, hid) = access()?;
+    call(&hid, "getDevices", &Array::new())
+}
+
+pub fn request() -> Result<JsValue> {
+    let (navigator, hid) = access()?;
     if let Ok(activation) = get(&navigator, "userActivation")
         && let Ok(active) = get(&activation, "isActive")
         && active.as_bool() == Some(false)
@@ -87,7 +97,7 @@ fn matches(device: &JsValue) -> bool {
         .any(|c| number(&c, "usagePage", RAW_USAGE_PAGE) && number(&c, "usage", RAW_USAGE))
 }
 
-pub async fn open(selection: JsValue) -> Result<Link> {
+async fn select(selection: JsValue) -> Result<Link> {
     let devices = wait(selection).await?.dyn_into::<Array>().map_err(error)?;
     if devices.length() == 0 {
         return Err("No keyboard selected. Click Connect keyboard to try again.".into());
@@ -104,24 +114,51 @@ pub async fn open(selection: JsValue) -> Result<Link> {
                 .into(),
         );
     }
-    if get(&device, "opened")?.as_bool() != Some(true) {
-        wait(call(&device, "open", &Array::new())?).await?;
-    }
     Ok(Link { device })
 }
+
+pub async fn available() -> Option<String> {
+    Some(select(granted().ok()?).await.ok()?.identity())
+}
+
+pub async fn open(selection: JsValue, expected: Option<&str>) -> Result<Link> {
+    let link = select(selection).await?;
+    if expected.is_some_and(|id| id != link.identity()) {
+        return Err("The paired keyboard is no longer available.".into());
+    }
+    if get(&link.device, "opened")?.as_bool() != Some(true) {
+        wait(call(&link.device, "open", &Array::new())?).await?;
+    }
+    Ok(link)
+}
+
 impl Link {
+    pub fn identity(&self) -> String {
+        // WebHID scopes access to the origin and exposes no serial. Require
+        // a single granted raw CTRL interface with the same product name.
+        let name = get(&self.device, "productName")
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default();
+        format!(
+            "web:{:04x}:{:04x}:{name}",
+            isycat::board::VID,
+            isycat::board::PID
+        )
+    }
+
     pub async fn close(self) {
         if let Ok(p) = call(&self.device, "close", &Array::new()) {
             let _ = wait(p).await;
         }
     }
 }
-pub async fn delay() {
+pub async fn delay(ms: i32) {
     let timer = Promise::new(&mut |resolve, reject| {
         if call(
             &js_sys::global(),
             "setTimeout",
-            &Array::of2(&resolve, &250.into()),
+            &Array::of2(&resolve, &ms.into()),
         )
         .is_err()
         {

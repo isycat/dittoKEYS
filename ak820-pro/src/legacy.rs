@@ -59,7 +59,7 @@ const fn editor_action(code: u16) -> u16 {
     EDITOR_BASE + (code - WIRE_BASE)
 }
 
-pub(crate) const fn editor_turns<const N: usize>(mut raw: [[u16; 2]; N]) -> [[u16; 2]; N] {
+pub const fn editor_turns<const N: usize>(mut raw: [[u16; 2]; N]) -> [[u16; 2]; N] {
     let mut layer = 0;
     while layer < raw.len() {
         raw[layer] = [editor_action(raw[layer][0]), editor_action(raw[layer][1])];
@@ -68,7 +68,7 @@ pub(crate) const fn editor_turns<const N: usize>(mut raw: [[u16; 2]; N]) -> [[u1
     raw
 }
 
-pub(crate) const fn editor_defaults(mut map: Map) -> Map {
+pub const fn editor_defaults(mut map: Map) -> Map {
     let mut layer = 0;
     while layer < map.keys.len() {
         let mut i = 0;
@@ -135,8 +135,12 @@ fn translate(code: u16, import: bool) -> Result<u16, Error> {
 }
 
 pub fn decode(code: u16) -> Result<Binding, Error> {
+    decode_with_defaults(code, &DEFAULT)
+}
+
+fn decode_with_defaults(code: u16, defaults: &Map) -> Result<Binding, Error> {
     let code = translate(code, true)?;
-    let named = DEFAULT
+    let named = defaults
         .keys
         .iter()
         .flatten()
@@ -249,11 +253,15 @@ impl WireMap {
     /// The constructor and packet edits validate every code before this
     /// mutation. Never touch the private AltGr bindings, parent or knob.
     pub fn apply(&self, map: &mut Map, turns: &mut Turns) {
+        self.apply_with_defaults(map, turns, &DEFAULT)
+    }
+
+    pub fn apply_with_defaults(&self, map: &mut Map, turns: &mut Turns, defaults: &Map) {
         for (wire, editor) in LAYERS.into_iter().enumerate() {
-            map.layers[editor] = DEFAULT.layers[editor];
+            map.layers[editor] = defaults.layers[editor];
             for (i, binding) in map.keys[editor].iter_mut().enumerate() {
-                *binding =
-                    decode(read(&self.matrix, wire * CELLS + i)).expect("validated VIA code");
+                *binding = decode_with_defaults(read(&self.matrix, wire * CELLS + i), defaults)
+                    .expect("validated VIA code");
             }
             for (dir, code) in turns[editor].iter_mut().enumerate() {
                 *code = translate(read(&self.encoder, wire * 2 + (1 - dir)), true)
@@ -265,8 +273,17 @@ impl WireMap {
     /// Apply one offline VIA packet atomically. Reject writes that would
     /// temporarily form invalid words, including at a partial chunk edge.
     pub fn packet(&mut self, p: &mut [u8; 32]) -> Result<(), Error> {
+        self.packet_with_defaults(p, &DEFAULT, &ENCODER)
+    }
+
+    pub fn packet_with_defaults(
+        &mut self,
+        p: &mut [u8; 32],
+        defaults: &Map,
+        turns: &Turns,
+    ) -> Result<(), Error> {
         let mut next = self.clone();
-        let result = next.edit(p).and_then(|_| next.validate());
+        let result = next.edit(p, defaults, turns).and_then(|_| next.validate());
         if result.is_ok() {
             *self = next;
         } else {
@@ -275,7 +292,7 @@ impl WireMap {
         result
     }
 
-    fn edit(&mut self, p: &mut [u8; 32]) -> Result<(), Error> {
+    fn edit(&mut self, p: &mut [u8; 32], defaults: &Map, turns: &Turns) -> Result<(), Error> {
         let [a, b, c] = [p[1], p[2], p[3]].map(usize::from);
         match p[0] {
             1 => p[1..3].copy_from_slice(&12u16.to_be_bytes()),
@@ -288,7 +305,7 @@ impl WireMap {
                     write(&mut self.matrix, index, u16::from_be_bytes([p[4], p[5]]));
                 }
             }
-            6 => *self = Self::export(&DEFAULT, &ENCODER)?,
+            6 => *self = Self::export(defaults, turns)?,
             0x12 | 0x13 if (1..=28).contains(&c) => {
                 let start = (a << 8) | b;
                 let range = self.matrix.get_mut(start..start + c).ok_or(Error::Packet)?;

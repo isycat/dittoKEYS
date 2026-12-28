@@ -6,17 +6,20 @@ mod connection;
 mod controls;
 mod descriptor;
 mod device;
+#[cfg(not(target_family = "wasm"))]
+mod disk;
 mod editor;
 mod files;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod firmware_screen;
+mod icons;
 mod keymap;
 #[cfg(all(target_family = "wasm", feature = "loader-test"))]
 mod loader_guard;
 mod macro_editor;
-mod motion;
 #[cfg(all(windows, debug_assertions, not(test)))]
 mod monitor;
+mod pairing;
 mod panels;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod performance;
@@ -27,19 +30,11 @@ mod via_layout;
 
 use compost_components::{
     ComponentsPackage,
-    alignment::{Alignment, CrossAxisAlignment},
+    alignment::{Alignment, CrossAxisAlignment, MainAxisAlignment},
     boxed::{box_with_constraints, boxed},
     column::column,
     flow_row::flow_row,
-    md3::{
-        icon::icon,
-        material_icons::{Asset, round},
-        modifier::ModifierExt as _,
-        scrollable::ScrollableController,
-        surface::{SurfaceStyle, surface},
-        text::text,
-        theme::{MaterialColorScheme, MaterialTheme, material_theme},
-    },
+    md3::{modifier::ModifierExt as _, scrollable::ScrollableController},
     row::row,
     spacer::spacer,
 };
@@ -48,6 +43,15 @@ use compost_ui::{
     Color, Dp, EntryPoint, Modifier, State, compost, remember, renderer::CompostConfig,
 };
 use controls::*;
+use ditto::{
+    ButtonKind, CardKind, Choice, Crumb, Ditto, DittoIcons, DropSide, IconSize, LabelColumn,
+    Limits, ListItem, Measure, MenuEntry, MenuItem, Moved, Pickable, Progress, Shared, Symbol,
+    Tone, badge, breadcrumbs, button, button_group, card, chip, code_editor, dialog, dialog_layer,
+    ditto_theme, field, icon, icon_button, item_list, keycaps, menu, notice_bar, number_field,
+    press_pad, progress_bar, property_row, property_rows, read_value, scroll_column, search_field,
+    section, segmented_choice, select_field, single_reference_field, state_dot, swatch_button,
+    switch_row, text, text_area, time_ruler, view_tabs,
+};
 use editor::{Editor, Page, Target};
 use isycat::{Config, DEFAULT, KEYS, LEDS};
 type Ui = State<Editor>;
@@ -86,7 +90,7 @@ fn finish_transfer(
             e.read(config, locks, voltage);
             e.files.keyboard_read();
             if let Some(groups) = groups {
-                e.edit(|c| {
+                e.stage(|c| {
                     let active = c.game.active;
                     *c = (*draft).clone();
                     c.game.active = active;
@@ -105,7 +109,7 @@ fn finish_transfer(
 
 fn transfer(state: Ui, apply: bool, keep: bool) {
     let action = state.with_mut(|e| {
-        if e.busy || e.files.loader_running() {
+        if e.busy || e.files.loader_running() || e.live.active() {
             return None;
         }
         if !apply && e.changed() && !e.request_read {
@@ -125,7 +129,19 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
     });
     if let Some(action) = action {
         connection::start(state, action, move |result| {
-            state.with_mut(|e| finish_transfer(e, result, apply, keep));
+            let pair = result
+                .as_ref()
+                .ok()
+                .filter(|r| r.link.is_some())
+                .map(|r| r.identity.clone());
+            state.with_mut(|e| {
+                finish_transfer(e, result, apply, keep);
+                if e.connected
+                    && let Some(id) = pair
+                {
+                    pairing::remember(e, id);
+                }
+            });
         });
     }
 }
@@ -133,72 +149,34 @@ fn transfer(state: Ui, apply: bool, keep: bool) {
 mod host;
 mod shell;
 mod shortcuts;
-use shell::{header, nav};
-fn body(ui: Ui, width: f64) {
-    let page = ui.with(|s| s.page);
+use shell::workspace;
+fn body(ui: Ui, page: Page, width: f64) {
+    // The names of a page's settings stand in one column, which can be dragged.
+    let names = match page {
+        Page::Game => NAMES_LONG,
+        Page::Device | Page::Macros | Page::Update => NAMES_WIDE,
+        _ => LABEL,
+    };
+    property_rows(move || content(ui, page, width)).names(LabelColumn::remember(Dp(names)));
+}
+fn content(ui: Ui, page: Page, width: f64) {
     column()
         .modifier(Modifier::new().width(Dp(width)))
-        .item_spacing(Dp(16.))
+        .item_spacing(Dp(CARD_GAP))
         .children(move || {
             if matches!(
                 page,
                 Page::Keymap | Page::Lighting | Page::Game | Page::Behaviour | Page::Typing
             ) {
                 keymap::stage(ui, width);
+            } else if page == Page::Layout {
+                files::layout::header(ui, width);
             }
             compost_ui::key(page as usize, || match page {
                 Page::Keymap => keymap::panel(ui, width),
                 _ => panels::show(ui, page, width),
             });
-            spacer().modifier(size(1., 16.));
-        });
-}
-fn workspace(ui: Ui, width: f64) {
-    let margin = (width * 0.015).max(16.);
-    #[cfg(all(target_family = "wasm", feature = "loader-test"))]
-    loader_guard::set(ui.with(|s| s.files.loader_running()));
-    let wide = width >= 900.;
-    // The rail begins at the window frame. Only the editor column
-    // reserves vertical space for the device and transfer controls.
-    let editor_width = width - if wide { 96. } else { 0. };
-    let space = editor_width - margin - if wide { 0. } else { margin };
-    row()
-        .modifier(Modifier::new().width(Dp(width)).fill_max_height())
-        .children(move || {
-            if wide {
-                nav(ui, true);
-            }
-            column()
-                .modifier(Modifier::new().weight(1.).fill_max_height())
-                .children(move || {
-                    header(ui, editor_width, wide);
-                    row()
-                        .modifier(Modifier::new().weight(1.).fill_max_width())
-                        .children(move || {
-                            if !wide {
-                                spacer().modifier(size(margin, 1.));
-                            }
-                            let scroll = compost_ui::key(ui.with(|s| s.page as usize), || {
-                                remember(ScrollableController::new)
-                            });
-                            boxed()
-                                .modifier(
-                                    Modifier::new()
-                                        .weight(1.)
-                                        .fill_max_height()
-                                        .vertical_scroll(scroll),
-                                )
-                                .children(move || {
-                                    column().item_spacing(Dp(12.)).children(move || {
-                                        if !wide {
-                                            nav(ui, false)
-                                        }
-                                        body(ui, space)
-                                    });
-                                });
-                            spacer().modifier(size(margin, 1.));
-                        });
-                });
+            gap(HAIR, CARD_GAP);
         });
 }
 
@@ -206,64 +184,63 @@ fn workspace(ui: Ui, width: f64) {
 fn app() {
     #[cfg(all(windows, debug_assertions, not(test)))]
     monitor::check();
-    // The browser renderer has only Roboto and no system fallback for
-    // arrows, Shift, Enter or transparent key legends. Register the bundled
-    // Inter face once per session, before the first text measurement.
-    #[cfg(target_family = "wasm")]
-    let _fallback = remember(|| {
-        compost_components::md3::text::write_font_system()
-            .db_mut()
-            .load_font_data(include_bytes!("../fonts/Inter-Regular.ttf").to_vec());
-    });
+    // Before the first text measurement, and once per session.
+    let _fonts = remember(load_fonts);
     let ui = remember(Editor::default);
+    pairing::watch(ui);
     shortcuts::install(ui);
-    material_theme()
-        .theme(|| {
-            let mut scheme = MaterialColorScheme::dark();
-            scheme.primary = color(ACCENT);
-            scheme.on_primary = color(DARK);
-            scheme.primary_container = color(ACCENT_BG);
-            scheme.on_primary_container = color(0xe4ddff);
-            scheme.secondary_container = color(0x37364b);
-            scheme.on_secondary_container = color(0xe4ddff);
-            scheme.outline = color(0x76748d);
-            scheme.outline_variant = color(0x363545);
-            scheme.on_surface_variant = color(MUTED);
-            scheme.surface = color(PANEL);
-            scheme.on_surface = color(INK);
-            scheme.tertiary = color(TEAL);
-            MaterialTheme::from_color_scheme(scheme)
-        })
-        .child(move || {
-            surface()
-                .style(fill(BG))
-                .modifier(Modifier::new().fill_max_size())
-                .content_alignment(Alignment::TopCenter)
-                .child(move || {
-                    column()
-                        .modifier(Modifier::new().fill_max_size())
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .children(move || {
-                            host::bar(ui);
-                            box_with_constraints(move |c: compost_ui::Constraint| {
-                                let width = c
-                                    .width
-                                    .max
-                                    .map(|x| Dp::from(x).0)
-                                    .unwrap_or(1100.)
-                                    .min(1560.);
-                                workspace(ui, width);
-                            })
-                            .modifier(Modifier::new().weight(1.).fill_max_width())
-                            .alignment(Alignment::TopCenter);
-                        });
+    window(ui);
+}
+/// The whole window: its bar, its pages, and what floats over them.
+fn window(ui: Ui) {
+    use compost_components::modifier::ModifierExt as _;
+    ditto_theme(move || {
+        dialog_layer(
+            move || {
+                box_with_constraints(move |room: compost_ui::Constraint| {
+                    if room
+                        .width
+                        .max
+                        .is_some_and(|width| Dp::from(width).0 < frame::DESKTOP_FROM)
+                    {
+                        ditto_theme(move || shell::dialogs(ui))
+                            .touch(true)
+                            .colors(palette())
+                            .reduce_motion(!editor::motion_enabled());
+                    } else {
+                        shell::dialogs(ui);
+                    }
                 });
-        });
+            },
+            move || {
+                column()
+                    .modifier(
+                        Modifier::new()
+                            .fill_max_size()
+                            .background_with_shape(Ditto::colors().surface, rounded(0.)),
+                    )
+                    .children(move || {
+                        host::bar(ui);
+                        // Notices float over the page, so nothing moves.
+                        box_with_constraints(move |c: compost_ui::Constraint| {
+                            let width = c.width.max.map(|x| Dp::from(x).0).unwrap_or(1100.);
+                            workspace(ui, width);
+                            shell::notice(ui, width);
+                        })
+                        .modifier(Modifier::new().weight(1.).fill_max_width())
+                        .alignment(Alignment::TopCenter);
+                    });
+            },
+        )
+        .modifier(Modifier::new().fill_max_size());
+    })
+    .colors(palette())
+    .reduce_motion(!editor::motion_enabled());
 }
 fn entry() -> EntryPoint {
     let mut config = CompostConfig::default();
-    config.window.initial_inner_size = Some([Dp(1280.), Dp(900.)]);
-    config.window.minimum_outer_size = Some([Dp(660.), Dp(550.)]);
+    config.window.initial_inner_size = Some(controls::frame::START.map(Dp));
+    config.window.minimum_outer_size = Some(controls::frame::LEAST.map(Dp));
     config.web = config.web.with_canvas_id("configurator");
     host::configure(&mut config);
     EntryPoint::new(app)
@@ -300,6 +277,7 @@ mod transfer_tests {
         c.settings.groups = 0b110000;
         c.game.active = true;
         connection::Read {
+            identity: String::new(),
             snapshot: (c, 3, 4990),
             device: Arc::new(d),
             link: None,
@@ -335,14 +313,7 @@ mod transfer_tests {
                 }
                 e
             });
-            material_theme()
-                .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
-                .child(move || {
-                    surface()
-                        .style(fill(BG))
-                        .modifier(Modifier::new().fill_max_size())
-                        .child(move || workspace(ui, 1120.));
-                });
+            window(ui);
         }
         #[compost]
         fn disconnected() {
@@ -355,9 +326,43 @@ mod transfer_tests {
 
         #[test]
         #[ignore = "Requires a graphics adapter"]
+        fn dialog_actions_fit_on_both_sides_of_the_touch_breakpoint() {
+            for width in [480, 599, 600, 660] {
+                let mut r = EntryPoint::new(choosing)
+                    .package(ComponentsPackage)
+                    .into_headless(HeadlessConfig {
+                        width,
+                        height: 720,
+                        scale_factor: 1.,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                r.render_frames(12);
+                let tree = r.inspect_components();
+                let mut right = 0.;
+                for label in ["Use keyboard", "Cancel", "Keep local edits"] {
+                    let b = tree
+                        .matching_label(label)
+                        .filter_map(|n| n.bounds())
+                        .last()
+                        .unwrap_or_else(|| panic!("Missing {label} at {width}"));
+                    assert!(
+                        b.x >= right && b.x + b.width <= width as f32,
+                        "{width} {label}"
+                    );
+                    // A touch dialog sits at the bottom, a pointer dialog in the centre.
+                    assert_eq!(b.y > 540., width < 600, "{width} {label}");
+                    assert!(b.y + b.height <= 720.);
+                    right = b.x + b.width;
+                }
+            }
+        }
+
+        #[test]
+        #[ignore = "Requires a graphics adapter"]
         fn device_feedback_preserves_keyboard_position() {
             for (entry, name, dismiss) in [
-                (EntryPoint::new(disconnected), "error", "Dismiss"),
+                (EntryPoint::new(disconnected), "error", "Close"),
                 (EntryPoint::new(choosing), "edits", "Cancel"),
             ] {
                 let mut r = entry
@@ -369,7 +374,8 @@ mod transfer_tests {
                         ..Default::default()
                     })
                     .unwrap();
-                r.render_frames(6);
+                // Capture the settled dialog, after the scrim and surface have faded in.
+                r.render_frames(36);
                 write_png_file(
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join(format!("../target/device-feedback-{name}.png")),
@@ -382,26 +388,24 @@ mod transfer_tests {
                     let b = r
                         .inspect_components()
                         .matching_label(label)
-                        .find_map(|n| n.bounds())
+                        .filter_map(|n| n.bounds())
+                        // The window's own Close comes first.
+                        .last()
                         .unwrap_or_else(|| panic!("Missing {label}"));
                     [b.x, b.y, b.width, b.height]
                 };
                 let before = bounds(&r, "a: A");
                 let [x, y, w, h] = bounds(&r, dismiss);
-                let [_, dy, _, dh] = bounds(&r, "Device settings");
-                assert!((y + h / 2. - dy - dh / 2.).abs() <= 2.);
+                let count =
+                    |r: &HeadlessRenderer| r.inspect_components().matching_label(dismiss).count();
+                let shown = count(&r);
                 let p = PxPosition::from_f32_xy(x + w / 2., y + h / 2.);
                 r.pointer_move(MOUSE_POINTER_ID, p);
                 r.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
                 r.step_frame();
                 r.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
                 r.render_frames(4);
-                assert!(
-                    r.inspect_components()
-                        .matching_label(dismiss)
-                        .next()
-                        .is_none()
-                );
+                assert!(count(&r) < shown);
                 assert_eq!(before, bounds(&r, "a: A"));
             }
         }
@@ -463,8 +467,8 @@ fn preview_snapshot() {
             let name = $name;
             let mut point = None;
             for _ in 0..5 {
-                let b = renderer
-                    .inspect_components()
+                let tree = renderer.inspect_components();
+                let b = tree
                     .matching_label(name)
                     .filter_map(|n| n.bounds())
                     .min_by(|a, b| a.y.total_cmp(&b.y))
@@ -488,8 +492,16 @@ fn preview_snapshot() {
             point.unwrap_or_else(|| panic!("control outside viewport: {name}"))
         }};
     }
+    let click = |r: &mut compost_ui::headless::HeadlessRenderer, p, frames| {
+        r.pointer_move(MOUSE_POINTER_ID, p);
+        r.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+        r.render_frames(frames);
+        r.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+        r.render_frames(3);
+    };
     for (page, clicks, expected) in [
         ("dittoKEYS", "", "a: A"),
+        // The tab name is stable. Counts are separate state descriptions.
         ("altgr", "AltGr", "a: å"),
         ("fn", "Fn", "u: USB port"),
         ("custom-usb", "u: USB port", "USB Port"),
@@ -497,11 +509,19 @@ fn preview_snapshot() {
         ("behaviour", "Behaviours", "Navigation remaps"),
         ("typing", "Typing", "Save text"),
         ("lighting", "Lighting", "Breathing"),
-        ("game", "Game mode", "F1 replacement    Alt+F23"),
+        ("game", "Game mode", "F1 key outside game mode"),
         ("device", "Device", "Load YAML"),
-        ("macros", "Macros", "Add delay"),
+        ("macros", "Menu|Macros", "Add delay"),
         ("ide", "Firmware IDE", "Custom Rust"),
-        ("update", "Firmware tools", "New firmware"),
+        (
+            "update",
+            "Firmware tools",
+            if cfg!(windows) {
+                "New firmware"
+            } else {
+                "Export firmware"
+            },
+        ),
         ("layout", "Device|Hardware layout", "Open hardware layout"),
         ("narrow", "Keymap", "a: FX −"),
         ("narrow-behaviour", "Behaviours", "Navigation remaps"),
@@ -510,17 +530,14 @@ fn preview_snapshot() {
     ] {
         for name in clicks.split('|').filter(|v| !v.is_empty()) {
             let p = center!(name);
-            renderer.pointer_move(MOUSE_POINTER_ID, p);
-            renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
-            renderer.step_frame();
-            renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
-            renderer.render_frames(3);
+            click(&mut renderer, p, 1);
         }
         if page == "narrow" {
             renderer.resize(530, 840);
             renderer.render_frames(3);
         }
-        if page == "update" {
+        // Other desktops have no USB loader, only the files.
+        if page == "update" && cfg!(windows) {
             let snapshot = renderer.inspect_components();
             assert!(snapshot.matching_label("Advanced options").next().is_some());
             assert!(snapshot.matching_label("Simulate update").next().is_none());
@@ -532,14 +549,82 @@ fn preview_snapshot() {
                     .is_none()
             );
         }
-        if matches!(page, "altgr" | "behaviour" | "typing" | "layout") {
-            let cases: &[(&str, usize, u32, &str)] = if page == "altgr" {
-                &[
-                    ("Fall through to · Base", 1, 1, "Chain"),
-                    ("Also hold · AltGr", 1, 1, "Nothing"),
-                    ("Also hold · AltGr", 1, 1, "Chain"),
-                ]
-            } else if page == "layout" {
+        if page == "altgr" {
+            use compost_ui::{
+                KeyboardEvent,
+                winit::{
+                    event::ElementState,
+                    keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey},
+                },
+            };
+            // A letter goes to the next row of an open menu that starts with
+            // it, and Enter takes the row. "Layer 3" follows "Layer 2".
+            for (letter, code, times, to) in [
+                ("l", KeyCode::KeyL, 2, "Chain   AltGr → Layer 3 → Base"),
+                ("b", KeyCode::KeyB, 1, "Chain   AltGr → Base"),
+            ] {
+                let p = center!("Fall through to");
+                click(&mut renderer, p, 1);
+                for _ in 0..times {
+                    for state in [ElementState::Pressed, ElementState::Released] {
+                        renderer.inject_key_event(KeyboardEvent {
+                            logical_key: Key::Character(letter.into()),
+                            physical_key: PhysicalKey::Code(code),
+                            text: Some(letter.to_owned()),
+                            location: KeyLocation::Standard,
+                            state,
+                            repeat: false,
+                        });
+                        renderer.step_frame();
+                    }
+                }
+                for state in [ElementState::Pressed, ElementState::Released] {
+                    renderer.inject_key_event(KeyboardEvent::named(NamedKey::Enter, state));
+                    renderer.step_frame();
+                }
+                renderer.render_frames(3);
+                renderer.inspect_components().labeled(to);
+            }
+
+            // The tab, key, layer name, modifier and picker all say AltGr.
+            // Target the modifier next to its caption, even if the picker moves.
+            let tree = renderer.inspect_components();
+            let caption = tree.labeled("and also hold").bounds().unwrap();
+            let modifier = tree
+                .matching_label("AltGr")
+                .filter_map(|n| n.bounds())
+                .find(|b| {
+                    b.x >= caption.x + caption.width
+                        && b.y < caption.y + caption.height
+                        && b.y + b.height > caption.y
+                })
+                .expect("AltGr modifier beside its caption");
+            let held = PxPosition::from_f32_xy(
+                modifier.x + modifier.width / 2.,
+                modifier.y + modifier.height / 2.,
+            );
+            let outside = center!("and also hold");
+            for (p, label) in [
+                (center!("Fall through to"), "Layer 3"),
+                (held, "Right Ctrl"),
+            ] {
+                // Layer 3 also appears on the tab strip. Check that the menu
+                // really opens and that an outside press dismisses it.
+                let count = |r: &compost_ui::headless::HeadlessRenderer| {
+                    r.inspect_components().matching_label(label).count()
+                };
+                let closed = count(&renderer);
+                click(&mut renderer, p, 1);
+                assert!(count(&renderer) > closed, "menu missing {label}");
+                click(&mut renderer, outside, 1);
+                assert_eq!(count(&renderer), closed, "menu still showing {label}");
+                renderer
+                    .inspect_components()
+                    .labeled("Chain   AltGr → Base");
+            }
+        }
+        if matches!(page, "behaviour" | "typing" | "layout") {
+            let cases: &[(&str, usize, u32, &str)] = if page == "layout" {
                 &[
                     ("Layout key f1 row 0 column 1", 1, 1, "Edit f1"),
                     ("Swap matrix positions", 1, 1, "Cancel swap"),
@@ -560,20 +645,16 @@ fn preview_snapshot() {
                 ]
             } else {
                 &[
-                    ("Pause tap dance", 1, 1, "Tap once or twice"),
-                    ("Tap once or twice", 2, 1, "Double tap"),
-                    ("Tap/Hold keys", 1, 1, "Press and hold"),
-                    ("Press and hold", 1, 16, "Hold   ·"),
+                    ("Pause tap dance", 1, 1, "Tap here like the Pause key"),
+                    ("Tap here like the Pause key", 2, 1, "Double tap"),
+                    ("Tap/Hold keys", 1, 1, "Press and hold the pad"),
+                    ("Press and hold the pad", 1, 16, "Hold   ·"),
                 ]
             };
             for &(name, times, frames, expected) in cases {
                 let p = center!(name);
                 for _ in 0..times {
-                    renderer.pointer_move(MOUSE_POINTER_ID, p);
-                    renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
-                    renderer.render_frames(frames);
-                    renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
-                    renderer.render_frames(2);
+                    click(&mut renderer, p, frames);
                 }
                 assert!(
                     renderer

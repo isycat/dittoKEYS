@@ -17,9 +17,12 @@ impl Fixture {
         fs::create_dir_all(&dir).unwrap();
         for name in [
             "index.html",
+            "dittoKEYS.png",
             "configurator.js",
             "configurator_bg.wasm",
             "Inter-LICENSE.txt",
+            "RobotoFlex-LICENSE.txt",
+            "SourceCodePro-LICENSE.txt",
             "r-1.ext2",
             "other.ext2",
         ] {
@@ -53,9 +56,12 @@ fn isolated_and_exact_paths_only() {
     for (url, mime) in [
         ("/", "text/html"),
         ("/index.html", "text/html"),
+        ("/dittoKEYS.png", "image/png"),
         ("/configurator.js", "text/javascript"),
         ("/configurator_bg.wasm", "application/wasm"),
         ("/Inter-LICENSE.txt", "text/plain; charset=utf-8"),
+        ("/RobotoFlex-LICENSE.txt", "text/plain; charset=utf-8"),
+        ("/SourceCodePro-LICENSE.txt", "text/plain; charset=utf-8"),
     ] {
         let r = request(&files, "GET", url, "");
         assert!(r.starts_with("HTTP/1.1 200"));

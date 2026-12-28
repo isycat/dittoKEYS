@@ -143,7 +143,7 @@ fn menus() {
                     show(range(15,"Brightness",0),"{id_isycat_13} != 0 && {id_isycat_13} != 4")
                 ]},
                 {"label":"Per-key colours","content":[
-                    toggle(19,"Show painted key colours"),options(item(17,"dropdown","Brush"),json!(brushes)),
+                    toggle(19,"Show painted colours"),options(item(17,"dropdown","Brush"),json!(brushes)),
                     toggle(16,"Paint mode (press keys to paint, typing disabled)"),
                     button("id_isycat_paint_clear","Clear all painted keys",1),
                     button("id_isycat_paint_fill","Fill all keys with the brush",2)

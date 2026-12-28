@@ -6,7 +6,11 @@
 mod build;
 #[cfg(feature = "build")]
 pub use build::generate_inputs;
+#[cfg(all(feature = "usb", target_arch = "arm", target_os = "none"))]
+pub mod bootloader;
 pub mod spi;
+#[cfg(feature = "usb")]
+pub mod startup;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Port {

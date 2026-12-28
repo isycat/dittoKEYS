@@ -17,9 +17,13 @@ const packageDir = baseline ? "target/web-benchmark-baseline" : "target/web";
 const assets = new Map();
 for (const [file, type] of [
     ["index.html", "text/html; charset=utf-8"],
+    ["dittoKEYS.png", "image/png"],
     ["configurator.js", "text/javascript"],
     ["configurator_bg.wasm", "application/wasm"],
     ["Inter-LICENSE.txt", "text/plain; charset=utf-8"],
+    ["RobotoFlex-LICENSE.txt", "text/plain; charset=utf-8"],
+    ["JetBrainsMono-LICENSE.txt", "text/plain; charset=utf-8"],
+    ["SourceCodePro-LICENSE.txt", "text/plain; charset=utf-8"],
 ]) assets.set("/" + file, [type, await readFile(join(packageDir, file))]);
 
 const server = createServer((req, res) => {
@@ -45,8 +49,10 @@ try {
     await once(server, "listening", {signal});
     host = "127.0.0.1:" + server.address().port;
     // Check loopback access before launching Edge, including in restricted CI.
-    const license = await fetch("http://" + host + "/Inter-LICENSE.txt", {signal});
-    assert.equal(await license.text(), await readFile("configurator/fonts/Inter-LICENSE", "utf8"));
+    for (const font of ["Inter", "JetBrainsMono", "RobotoFlex", "SourceCodePro"]) {
+        const license = await fetch(`http://${host}/${font}-LICENSE.txt`, {signal});
+        assert.equal(await license.text(), await readFile(`configurator/fonts/${font}-LICENSE`, "utf8"));
+    }
     browser = spawn(exe, [
         "--headless=new", "--no-first-run", "--no-default-browser-check",
         "--user-data-dir=" + profile, "--remote-debugging-port=0",
@@ -104,7 +110,7 @@ try {
     await call("Runtime.enable");
     await call("Page.enable");
     // Read pixels from the composited PNG, never from the app's graphics context.
-    async function sample(data) {
+    async function sample(data, tabX) {
         const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
         const image = await createImageBitmap(new Blob([bytes], {type:"image/png"}));
         const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
@@ -121,7 +127,9 @@ try {
                     if (red(x + i / scale, y + j / scale) > 125) count++;
             return count;
         };
-        const keys = narrow ? [[104,425], [158,394], [344,394]] : [[253,365], [353,308], [695,308]];
+        const keys = narrow ? [[161,291], [211,262], [382,262]] : [[234,358], [339,298], [699,298]];
+        const tabY = narrow ? 140 : 100;
+        const underline = x => red(tabX + x, tabY + 32);
         // The extra ink at each arrowhead moves its centre of mass toward
         // the tip. Four identical missing glyphs cannot pass this check.
         const tilt = (x, y, vertical) => {
@@ -134,15 +142,34 @@ try {
         };
         return {
             width, height,
-            base:narrow ? red(42,274) : red(134,110),
-            alt:narrow ? red(112,274) : red(204,110),
+            // Esc starts on the last row of the narrow picker. Check both
+            // horizontal edges of its outline and ink on all five rows.
+            rows: narrow && [656,690,724,758,792].every(y => ink(118,y-8,20,16) > 4),
+            esc: narrow && [642,778].map(y => [0,27].every(dy =>
+                ink(122,y+dy-1,24,3) >= 20 * scale)),
+            base:underline(25),
+            alt:underline(85),
+            bare:red(tabX + 25, tabY + 4) === red(tabX + 25, tabY - 3),
+            badge:red(tabX + 101, tabY + 17),
+            badgeLine:underline(103),
+            pause:underline(199),
+            // Sample above the letters, across both ends of Navigation remaps
+            // and into the next tab. A centred, shrunken highlight must fail.
+            remaps:[6,68,129,150].map(x => red(tabX + x, tabY + 5)),
             arrows:narrow
-                ? [tilt(529,487,false), tilt(591,487,false), tilt(560,456,true), tilt(560,487,true)]
-                : [tilt(1036,479,false), tilt(1150,479,false), tilt(1093,422,true), tilt(1093,479,true)],
-            nav:narrow && [110,198,286,374,462,550].every(x =>
-                ink(x - 11,178,22,20) > 4 && ink(x - 34,208,68,13) > 8),
-            typing:narrow && red(266,188) > 40 && red(90,188) < 40,
-            selectedA:narrow && ink(99,432,6,12) > 5,
+                ? [tilt(550,348,false), tilt(606,348,false), tilt(578,318,true), tilt(578,348,true)]
+                : [tilt(1061,479,false), tilt(1181,479,false), tilt(1121,419,true), tilt(1121,479,true)],
+            nav:[116,180,244,308,372,436].every(y =>
+                ink(33,y-10,22,20) > 4 && ink(10,y+21,68,14) > 8),
+            typing:red(24,244) > 55 && red(24,116) < 40,
+            selectedA:narrow && ink(156,292,5,16) > 5,
+            lighting:red(24,308) > 55,
+            edge:red(narrow ? 153 : 222, tabY + 49),
+            neighbour:red(narrow ? 196 : 313, tabY + 49),
+            // A bright emitter is round and scales with the switch pitch.
+            // Sample outside its disc, but still inside its wide hit area.
+            outsideLight:red(narrow ? 158 : 230, tabY + 49),
+            swatch:red(narrow ? 166 : 183, narrow ? 412 : 573),
             // On AltGr, A/E/O become å/ä/ö. Compare the bright glyph masks,
             // excluding the Shift sublabels and bottom accent bars.
             letters:keys.map(([x,y]) => {
@@ -160,6 +187,8 @@ try {
     }
     async function display(scale, width, height) {
         const narrow = width === 660;
+        // The hit area starts 10 dp before the keyboard's left edge.
+        const start = narrow ? 88 : 105;
         await call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:scale, mobile:false});
         await call("Page.navigate", {url:"http://" + host + "/?scale=" + scale});
         async function capture(name, ready) {
@@ -170,11 +199,11 @@ try {
                      && document.querySelector("canvas")?.width === ${width * scale}
                      && document.querySelector("canvas")?.height === ${height * scale}`)) continue;
                 const {data} = await call("Page.captureScreenshot");
-                const p = await evaluate(`(${sample})("${data}")`);
+                const p = await evaluate(`(${sample})("${data}", ${start})`);
                 assert.equal(p.width, width * scale);
                 assert.equal(p.height, height * scale);
                 if (ready(p)) {
-                    if (narrow) assert.ok(p.nav, "Missing navigation icon or label");
+                    assert.ok(p.nav, "Missing navigation icon or label");
                     const path = "target/web-display-" + (narrow ? "narrow-" : "") + name + scale * 100 + ".png";
                     await writeFile(path, Buffer.from(data, "base64"));
                     console.log(path, p.width, "×", p.height);
@@ -183,17 +212,46 @@ try {
             }
             throw Error("Missing " + (name || "Base") + " at " + width + " × " + scale);
         }
-        const {arrows:[left,right,up,down]} = await capture("", p => p.base > 165 && p.alt < 80);
+        const {arrows:[left,right,up,down], bare, badge} = await capture("", p => p.base > 165 && p.alt < 80);
+        assert.ok(bare, "Layer tabs must sit directly on the page");
+        assert.ok(Math.abs(badge - 55) <= 3, "Missing neutral AltGr count badge");
         assert.ok(left < 0 && right > 0 && up < 0 && down > 0, "Invalid arrow legends");
-        if (narrow) await click(118,439); // A key
-        await click(narrow ? 140 : 230, narrow ? 274 : 110);
-        const {letters, selectedA} = await capture("altgr-", p => p.base < 80 && p.alt > 165);
+        const y = narrow ? 157 : 117;
+        if (narrow) {
+            await capture("first-", p => p.rows && p.esc[1]);
+            await click(620,792);
+            await capture("next-", p => p.rows && p.esc[0] && !p.esc[1]);
+            await click(620,656);
+            await capture("previous-", p => p.rows && !p.esc[0] && p.esc[1]);
+            await click(165,308); // A key
+        }
+        await click(start + 107, y); // The badge belongs to the AltGr tab.
+        const {letters, selectedA, badgeLine} = await capture("altgr-", p => p.base < 80 && p.alt > 165);
+        assert.ok(badgeLine > 165, "AltGr underline stops before its badge");
         assert.ok(letters.every(Boolean) && new Set(letters).size === 3, "Missing AltGr legends");
         if (narrow) {
             assert.ok(selectedA, "A selection missing after switching layers");
-            await click(286,188);
+            await click(44,244);
             await capture("typing-", p => p.typing);
         }
+        await click(44,180); // Behaviours
+        await capture("remaps-", p => p.base > 165 && p.alt > 165);
+        await click(start + 199, y);
+        await capture("pause-", p => p.pause > 165 && p.base < 80);
+        await call("Input.dispatchMouseEvent", {type:"mouseMoved", x:start + 68, y});
+        const {remaps:[leftEdge, middle, rightEdge, next]} =
+            await capture("hover-", p => p.pause > 165 && p.remaps[1] > p.remaps[3] + 8);
+        assert.ok(leftEdge > next + 8 && rightEdge > next + 8 &&
+            Math.abs(leftEdge - middle) < 3 && Math.abs(rightEdge - middle) < 3,
+            "Hover must cover the whole Navigation remaps label");
+        await click(44,308);
+        await capture("lighting-", p => p.lighting && p.base > 165);
+        await click(start + 105,y);
+        await capture("paint-", p => p.swatch > 220 && p.edge < 80);
+        await click(narrow ? 166 : 183,narrow ? 412 : 573);
+        await click(narrow ? 153 : 222,y + 32);
+        const {outsideLight} = await capture("edge-", p => p.edge > 220 && p.neighbour < 80);
+        assert.ok(outsideLight < 125, "Edge light fills its pointer target");
     }
     if (benchmark) {
         const {measure} = await import("./performance.mjs");

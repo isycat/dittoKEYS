@@ -72,7 +72,10 @@ jobs:
           if (($header -join ',') -ne '0,97,115,109,1,0,0,0') { throw "Invalid WASM header" }
 
   linux:
-    runs-on: [self-hosted, linux, x64, gcp-spot]
+    # Agents run cargo test --workspace themselves, so their pull requests start no paid runner; a person's do.
+    if: ${{ !startsWith(github.head_ref, 'claude/') && !startsWith(github.head_ref, 'rbt/') }}
+    # A pull request from a fork runs on GitHub's own machine: a job on gcp-spot can act as that machine's Google account.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted", "linux", "x64", "gcp-spot"]') }}
     timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: stable
@@ -85,6 +88,8 @@ jobs:
         with:
           toolchain: stable
           target: thumbv7em-none-eabihf,wasm32-unknown-unknown
+          # What is saved to GitHub's cache is billed as traffic out of Google Cloud. The next step downloads the crates.
+          cache: false
 
       - name: Fetch locked dependencies for offline firmware builds
         run: cargo fetch --locked --target thumbv7em-none-eabihf --target x86_64-unknown-linux-gnu --target wasm32-unknown-unknown

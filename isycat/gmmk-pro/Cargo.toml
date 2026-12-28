@@ -1,0 +1,57 @@
+[package]
+name = "isycat-gmmk-pro"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+via = ["gmmk-pro/via"]
+iso = ["gmmk-pro-rev1/iso", "gmmk-pro-rev2/iso"]
+firmware = ["gmmk-pro/usb", "dep:cortex-m-rt", "dep:stm32f303", "dep:wb32f3g71"]
+emdash = []
+
+[dependencies]
+keyboard-core = { path = "../../keyboard-core" }
+gmmk-pro = { path = "../../gmmk-pro" }
+aw20216s = { path = "../../aw20216s" }
+
+[build-dependencies]
+keyboard-config = { path = "../../keyboard-config" }
+gmmk-pro = { path = "../../gmmk-pro" }
+yaml-rust = "0.4.5"
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+gmmk-pro-rev1 = { path = "../../gmmk-pro-rev1" }
+gmmk-pro-rev2 = { path = "../../gmmk-pro-rev2" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m-rt = { version = "0.7", optional = true }
+
+[target.thumbv7em-none-eabihf.dependencies]
+stm32f303 = { path = "../../stm32f303", features = ["usb"], optional = true }
+
+[target.thumbv7m-none-eabi.dependencies]
+wb32f3g71 = { path = "../../wb32f3g71", features = ["usb"], optional = true }
+
+[[example]]
+name = "keyboard"
+required-features = ["firmware"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+codegen-units = 1
+
+[patch.crates-io]
+keyboard-core = { path = "../../keyboard-core" }
+aw20216s = { path = "../../aw20216s" }
+gmmk-pro = { path = "../../gmmk-pro" }
+keyboard-config = { path = "../../keyboard-config" }
+stm32f303 = { path = "../../stm32f303" }
+wb32f3g71 = { path = "../../wb32f3g71" }

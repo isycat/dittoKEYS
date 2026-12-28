@@ -7,6 +7,9 @@ pub struct Key {
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    pub height: f32,
+    /// Optional second rectangle (relative x, relative y, width, height), in key units.
+    pub secondary: Option<[f32; 4]>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layer {

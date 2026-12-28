@@ -1,7 +1,5 @@
 //! Write a Win32 resource file directly so builds need no external resource compiler.
 use std::{env, fs, path::PathBuf};
-#[path = "src/keyboard_icon.rs"]
-mod keyboard_icon;
 
 fn resource(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     // Ordinal type and name, neutral language, no version or characteristics.
@@ -21,7 +19,7 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     out.resize(out.len().next_multiple_of(4), 0);
 }
 
-pub fn embed() {
+pub fn embed(app: &image::RgbaImage) {
     const SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
     let mut res = Vec::new();
     resource(&mut res, 0, 0, &[]);
@@ -33,7 +31,7 @@ pub fn embed() {
         for word in [40, size, 2 * size, 32 << 16 | 1, 0, 0, 0, 0, 0, 0] {
             bitmap.extend(word.to_le_bytes());
         }
-        let pixels = keyboard_icon::rgba(size);
+        let pixels = super::rgba(app, size);
         for row in pixels.chunks_exact(size as usize * 4).rev() {
             for p in row.chunks_exact(4) {
                 bitmap.extend([p[2], p[1], p[0], p[3]]);

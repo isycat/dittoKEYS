@@ -10,6 +10,10 @@ use wasm_bindgen::prelude::*;
 
 #[derive(Default)]
 pub(crate) struct Editor {
+    pub files: Files,
+    pub live: connection::Live,
+    pub busy: bool,
+    pub identity: String,
     pub saved: Arc<Config>,
     pub config: Arc<Config>,
     pub link: Option<connection::Link>,
@@ -19,6 +23,14 @@ pub(crate) struct Editor {
     pub locks: u8,
     pub voltage: u16,
     pub status: String,
+}
+
+#[derive(Default)]
+pub(crate) struct Files;
+impl Files {
+    pub fn loader_running(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]
@@ -32,7 +44,7 @@ struct Peer {
 }
 
 thread_local! {
-    static EDITOR: RefCell<Editor> = RefCell::default();
+    static EDITOR: RefCell<Option<Editor>> = RefCell::new(Some(Editor::default()));
     static PEER: RefCell<Peer> = RefCell::default();
 }
 
@@ -40,10 +52,16 @@ thread_local! {
 pub(crate) struct Ui;
 impl Ui {
     pub fn with<T>(&self, f: impl FnOnce(&Editor) -> T) -> T {
-        EDITOR.with_borrow(f)
+        self.try_with(f).expect("editor closed")
     }
     pub fn with_mut<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> T {
-        EDITOR.with_borrow_mut(f)
+        self.try_with_mut(f).expect("editor closed")
+    }
+    pub fn try_with<T>(&self, f: impl FnOnce(&Editor) -> T) -> Option<T> {
+        EDITOR.with_borrow(|editor| editor.as_ref().map(f))
+    }
+    pub fn try_with_mut<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> Option<T> {
+        EDITOR.with_borrow_mut(|editor| editor.as_mut().map(f))
     }
 }
 
@@ -73,7 +91,22 @@ pub fn native_reply(bytes: &[u8]) -> Vec<u8> {
                 peer.saves += 1;
                 true
             });
-        assert_eq!(changed, before != peer.saves);
+        if bytes[0] == 0xd8 {
+            assert!(changed);
+            assert_eq!(before, peer.saves);
+            // Advance the stroke while the first acknowledgement is still
+            // in flight. Its reply must not replace the next two samples.
+            Ui.with_mut(|e| {
+                if e.config.paint[2] != Some([50, 210, 180]) {
+                    for index in 1..=2 {
+                        Arc::make_mut(&mut e.config).paint[index] = Some([50, 210, 180]);
+                        e.live.edited();
+                    }
+                }
+            });
+        } else {
+            assert_eq!(changed, before != peer.saves);
+        }
     });
     p.to_vec()
 }
@@ -91,7 +124,10 @@ async fn transact(apply: Option<Config>) -> Result<Config> {
     connection::start(Ui, apply, move |r| {
         let _ = tx.send(r);
     });
-    let read = rx.await.unwrap()?;
+    accept(rx.await.unwrap()?)
+}
+
+fn accept(read: connection::Read) -> Result<Config> {
     assert_eq!((read.snapshot.1, read.snapshot.2), (4, 5010));
     assert_eq!(read.device.keys, 87);
     assert_eq!(read.device.vid, isycat::board::VID);
@@ -100,6 +136,7 @@ async fn transact(apply: Option<Config>) -> Result<Config> {
         assert_eq!(e.link.is_none(), read.link.is_some());
         if read.link.is_some() {
             e.link = read.link;
+            e.identity = read.identity;
         }
         e.saved = Arc::new(read.snapshot.0.clone());
         e.config = e.saved.clone();
@@ -109,8 +146,11 @@ async fn transact(apply: Option<Config>) -> Result<Config> {
 }
 
 async fn disconnect() {
-    Ui.with_mut(|e| *e = Editor::default());
+    // Drop the link and keep the old editor unavailable until the WebHID
+    // session has shut down. Late callbacks must not edit the next session.
+    EDITOR.with_borrow_mut(|editor| *editor = None);
     session_closed().await;
+    EDITOR.with_borrow_mut(|editor| *editor = Some(Editor::default()));
     // Simulate power loss. Keep only the bytes the firmware persisted.
     PEER.with_borrow_mut(|p| {
         *p = Peer {
@@ -152,6 +192,60 @@ pub async fn session_exercise() {
     let saved = transact(Some(edit.clone())).await.unwrap();
     assert_eq!(saved.encode().unwrap(), committed);
     assert!(saved.game.active);
+    let paired = Ui.with(|e| e.identity.clone());
+    disconnect().await;
+
+    // Reconnect through only the existing grant, with no user activation.
+    // The JS peer asserts a full read with zero writes or chooser invocations.
+    begin_session("resume");
+    let current = connection::available().await.unwrap();
+    assert_eq!(current, paired);
+    let (tx, rx) = futures_channel::oneshot::channel();
+    connection::reconnect(Ui, paired, move |result| {
+        let _ = tx.send(result);
+    });
+    let restored = accept(rx.await.unwrap().unwrap()).unwrap();
+    assert_eq!(restored.encode().unwrap(), committed);
+    disconnect().await;
+
+    // Close after queuing Apply but before the HID worker reads the saved
+    // settings. Without that baseline it must discard the request entirely.
+    begin_session("close-before-apply");
+    let mut pending = transact(None).await.unwrap();
+    pending.nkro = !pending.nkro;
+    let (tx, rx) = futures_channel::oneshot::channel();
+    connection::start(Ui, Some(pending), move |result| {
+        let _ = tx.send(result);
+    });
+    disconnect().await;
+    assert!(rx.await.is_err(), "callback ran after the editor closed");
+    PEER.with_borrow(|p| {
+        assert_eq!(p.saves, 1);
+        assert_eq!(p.config.encode().unwrap(), committed);
+    });
+
+    begin_session("live");
+    let mut next = transact(None).await.unwrap();
+    next.paint[1] = Some([50, 210, 180]);
+    next.edge_paint[0] = isycat::EdgePaint::Palette(2);
+    next.edge_paint[31] = isycat::EdgePaint::Custom([43, 199, 205]);
+    Ui.with_mut(|e| {
+        e.config = Arc::new(next.clone());
+        e.live.edited();
+        assert!(e.live.active());
+    });
+    next.paint[2] = Some([50, 210, 180]);
+    for _ in 0..100 {
+        if !Ui.with(|e| e.live.active()) {
+            break;
+        }
+        crate::hid::delay(16).await;
+    }
+    Ui.with(|e| {
+        assert!(e.connected && !e.live.active());
+        assert_eq!(*e.saved, next);
+    });
+    PEER.with_borrow(|p| assert_eq!(p.config, next));
     disconnect().await;
 
     for (mode, reason) in [
@@ -167,7 +261,7 @@ pub async fn session_exercise() {
     for (mode, reason) in [
         ("stale", "Settings changed"),
         ("read-only", "read-only"),
-        ("invalid", "exceed keyboard capacity"),
+        ("invalid", "available space for text, macros and underglow"),
         ("failed-save", "Storage unavailable"),
         ("interruption", "Unable to reach"),
         ("changed-layout", "layout does not match"),
@@ -206,4 +300,28 @@ pub async fn session_exercise() {
     assert_eq!(transact(None).await.unwrap().encode().unwrap(), latest);
     PEER.with_borrow(|p| assert_eq!(p.saves, 2));
     disconnect().await;
+
+    begin_session("legacy");
+    let mut last = transact(None).await.unwrap();
+    for level in [15, 20, 45, 80] {
+        last.light.hsv[2] = level;
+        Ui.with_mut(|e| {
+            e.config = Arc::new(last.clone());
+            e.live.edited();
+        });
+        crate::hid::delay(32).await;
+        PEER.with_borrow(|p| assert_eq!(p.saves, 2));
+    }
+    for _ in 0..150 {
+        if !Ui.with(|e| e.live.active()) {
+            break;
+        }
+        crate::hid::delay(16).await;
+    }
+    Ui.with(|e| assert!(e.connected && !e.live.active() && *e.saved == last));
+    disconnect().await;
+    PEER.with_borrow(|p| {
+        assert_eq!(p.saves, 3);
+        assert_eq!(p.config.encode(), last.encode());
+    });
 }

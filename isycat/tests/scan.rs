@@ -302,3 +302,51 @@ fn navigation_modifier_matrix() {
         assert_eq!(engine.report(), Report::default());
     }
 }
+
+#[test]
+fn altgr_space_never_carries_right_alt() {
+    let space = [0, 0, 0x2c, 0, 0, 0, 0, 0];
+    let mut e = Engine::new(SETTINGS);
+    press(&mut e, "ralt", true, 0);
+    press(&mut e, "spc", true, 1);
+    assert_eq!(e.report().boot(), space);
+    press(&mut e, "spc", false, 2);
+    assert_eq!(e.report(), Report::default());
+
+    // An ordinary AltGr chord in the same hold leaves Right Alt pressed.
+    press(&mut e, "s", true, 3);
+    assert_eq!(e.report().boot(), [64, 0, 0x16, 0, 0, 0, 0, 0]);
+    press(&mut e, "s", false, 4);
+    assert_eq!(e.report().boot()[0], 64);
+    let events = press(&mut e, "spc", true, 5);
+    assert_eq!(events.first(), Some(&Event::Hid(Report::default())));
+    for event in &events {
+        if let Event::Hid(r) = event
+            && r.boot()[2] == 0x2c
+        {
+            assert_eq!(r.mods, 0);
+        }
+    }
+    assert_eq!(e.report().boot(), space);
+    press(&mut e, "spc", false, 6);
+
+    // The next ordinary chord holds Right Alt again, and Shift still applies.
+    press(&mut e, "s", true, 7);
+    assert_eq!(e.report().boot(), [64, 0, 0x16, 0, 0, 0, 0, 0]);
+    press(&mut e, "s", false, 8);
+    press(&mut e, "lsft", true, 9);
+    press(&mut e, "spc", true, 10);
+    assert_eq!(e.report().boot(), [2, 0, 0x2c, 0, 0, 0, 0, 0]);
+    for id in ["spc", "lsft", "ralt"] {
+        press(&mut e, id, false, 11);
+    }
+    assert_eq!(e.report(), Report::default());
+
+    // Space switched back to inherited is an ordinary chord.
+    let mut map = DEFAULT;
+    map.keys[1][key("spc")] = keyboard_core::Binding::TRANSPARENT;
+    for id in ["ralt", "spc"] {
+        e.change(&map, key(id), true, 12, &mut |_| {});
+    }
+    assert_eq!(e.report().boot(), [64, 0, 0x2c, 0, 0, 0, 0, 0]);
+}

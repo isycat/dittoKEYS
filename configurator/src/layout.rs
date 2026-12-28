@@ -1,10 +1,6 @@
 //! Layout files are separate from the HID editor and its undo stack.
 use super::*;
-use compost_components::{
-    md3::{text::TextAlign, theme::TextStyle},
-    modifier::ModifierExt as _,
-};
-use compost_foundation::{alignment::Alignment as ContentAlignment, modifier::ClickableArgs};
+use compost_foundation::modifier::InteractionState;
 #[path = "layout_data.rs"]
 mod data;
 #[path = "source_editor.rs"]
@@ -14,6 +10,7 @@ use std::sync::OnceLock;
 
 #[derive(Clone)]
 pub(super) struct Workspace {
+    preset: usize,
     project: source::Project,
     plan: Arc<Plan>,
     undo: Vec<Arc<Plan>>,
@@ -25,20 +22,87 @@ pub(super) struct Workspace {
     swap: bool,
     message: Option<Result<String>>,
 }
+pub(super) const BOARD_COUNT: usize = 6;
+
+struct Bundle {
+    board: Arc<Board>,
+    sources: [&'static str; 3],
+}
+impl Bundle {
+    fn new(board: &'static str, layout: &'static str, keymap: &'static str) -> Self {
+        Self {
+            board: Arc::new(Board::parse(board).expect("bundled board")),
+            sources: [board, layout, keymap],
+        }
+    }
+}
+fn bundles() -> &'static [Bundle; BOARD_COUNT] {
+    static BOARDS: OnceLock<[Bundle; BOARD_COUNT]> = OnceLock::new();
+    BOARDS.get_or_init(|| {
+        let ansi = |board| {
+            Bundle::new(
+                board,
+                include_str!("../../gmmk-pro/hardware_layout.yaml"),
+                include_str!("../../gmmk-pro/keymap.yaml"),
+            )
+        };
+        let iso = |board| {
+            Bundle::new(
+                board,
+                include_str!("../../gmmk-pro/iso/hardware_layout.yaml"),
+                include_str!("../../gmmk-pro/iso/keymap.yaml"),
+            )
+        };
+        [
+            Bundle::new(
+                isycat::descriptor(0).unwrap(),
+                isycat::descriptor(1).unwrap(),
+                isycat::descriptor(2).unwrap(),
+            ),
+            ansi(include_str!("../../gmmk-pro-rev1/board.yaml")),
+            iso(include_str!("../../gmmk-pro-rev1/iso/board.yaml")),
+            ansi(include_str!("../../gmmk-pro-rev2/board.yaml")),
+            iso(include_str!("../../gmmk-pro-rev2/iso/board.yaml")),
+            Bundle::new(
+                include_str!("../../ak820-pro/board.yaml"),
+                include_str!("../../ak820-pro/hardware_layout.yaml"),
+                include_str!("../../ak820-pro/keymap.yaml"),
+            ),
+        ]
+    })
+}
+fn bundled(index: usize) -> Arc<Workspace> {
+    let b = &bundles()[index];
+    let plan = Plan::load_with_board(b.sources[1], Some(b.board.clone())).expect("bundled layout");
+    Arc::new(Workspace {
+        preset: index,
+        ..Workspace::new(plan)
+    })
+}
+
+fn switch_board(files: &mut Files, index: usize) {
+    let previous = files.layout.as_ref().map_or(0, |w| w.preset);
+    if index == previous || index >= BOARD_COUNT {
+        return;
+    }
+    files.layouts[previous] = files.layout.take();
+    files.layout = Some(
+        files.layouts[index]
+            .take()
+            .unwrap_or_else(|| bundled(index)),
+    );
+    files.result[Kind::Layout as usize] = None;
+    files.result[Kind::Board as usize] = None;
+}
+
 fn template() -> Arc<Workspace> {
     static LOCAL: OnceLock<Arc<Workspace>> = OnceLock::new();
-    LOCAL
-        .get_or_init(|| {
-            let board = Board::parse(isycat::descriptor(0).unwrap()).expect("bundled board");
-            let plan = Plan::load_with_board(isycat::descriptor(1).unwrap(), Some(Arc::new(board)))
-                .expect("bundled hardware layout");
-            Arc::new(Workspace::new(plan))
-        })
-        .clone()
+    LOCAL.get_or_init(|| bundled(0)).clone()
 }
 impl Workspace {
     fn new(plan: Plan) -> Self {
         Self {
+            preset: 0,
             project: source::Project::default(),
             fields: plan.keys[0].fields.clone(),
             plan: Arc::new(plan),
@@ -120,6 +184,7 @@ impl Workspace {
             return;
         };
         self.fields = Fields::default();
+        self.fields[13] = "1".into();
         self.fields[..6].clone_from_slice(&[
             "".into(),
             r.to_string(),
@@ -153,9 +218,15 @@ fn edit(ui: Ui, f: impl FnOnce(&mut Workspace)) {
 fn current(ui: Ui) -> Arc<Workspace> {
     ui.with(|s| s.files.layout.clone().unwrap_or_else(template))
 }
+/// For another thread: none once the window has closed.
+fn current_if_open(ui: Ui) -> Option<Arc<Workspace>> {
+    ui.try_with(|s| s.files.layout.clone().unwrap_or_else(template))
+}
 pub(super) fn load(ui: Ui, kind: Kind, name: &str, data: &[u8]) -> Result<String> {
     let input = std::str::from_utf8(data).map_err(|_| "Expected UTF-8 YAML.")?;
-    let previous = current(ui);
+    let Some(previous) = current_if_open(ui) else {
+        return closed();
+    };
     if kind == Kind::Board && previous.project.open {
         return source::load(ui, name, input);
     }
@@ -204,7 +275,8 @@ pub fn history(ui: Ui, undo: bool) {
         edit(ui, |s| s.history(undo))
     }
 }
-pub fn header(ui: Ui) {
+/// The page's own row over its cards, where other pages have the keyboard.
+pub fn header(ui: Ui, width: f64) {
     let w = current(ui);
     if w.project.open {
         source::header(ui);
@@ -212,267 +284,407 @@ pub fn header(ui: Ui) {
     }
     let dirty = w.dirty();
     let (back, forward) = (!w.undo.is_empty(), !w.redo.is_empty());
-    wrap(move || {
-        symbol(round::GRID_VIEW_SVG, ACCENT, 28.);
-        title("Hardware layout", 20., INK);
-        badge("Offline", ACCENT_BG, ACCENT);
-        for (undo, enabled, icon, label) in [
-            (true, back, round::UNDO_SVG, "Undo layout"),
-            (false, forward, round::REDO_SVG, "Redo layout"),
-        ] {
-            icon_button(icon, label, enabled && !dirty, move || {
-                edit(ui, |s| s.history(undo))
-            });
-        }
-        button("Export layout YAML", true, !dirty, move || export(ui));
-        button("Edit source files", false, !dirty, move || source::open(ui));
-    });
+    page_header(
+        vec![
+            Crumb::new("Device", move || ui.with_mut(|s| s.navigate(Page::Device))),
+            Crumb::new("Hardware layout", || {}),
+        ],
+        move || {
+            badge("Offline");
+            for (undo, enabled, icon, label) in [
+                (true, back, DittoIcons::UNDO, "Undo layout"),
+                (false, forward, DittoIcons::REDO, "Redo layout"),
+            ] {
+                icon_button(icon, label, move || edit(ui, |s| s.history(undo)))
+                    .enabled(enabled && !dirty);
+            }
+            if width >= NARROW_HEADER {
+                actions(ui, dirty);
+            }
+        },
+    );
+    if width < NARROW_HEADER {
+        wrap(move || actions(ui, dirty));
+    }
+}
+fn actions(ui: Ui, dirty: bool) {
+    button("Edit source files", move || source::open(ui))
+        .icon(DittoIcons::CODE)
+        .enabled(!dirty);
+    button("Export layout YAML", move || export(ui))
+        .kind(ButtonKind::Main)
+        .icon(icons::SAVE)
+        .enabled(!dirty);
 }
 fn preview(ui: Ui, width: f64) {
-    card(width, PANEL, move || {
+    card(move || {
         let w = current(ui);
         let plan = w.plan.clone();
         let matrix = w.matrix;
-        let selected = w.index;
         let dirty = w.dirty();
         let swapping = w.swap;
-        let board = plan
-            .board
-            .as_ref()
-            .map_or_else(|| "Layout only".to_string(), |b| b.name.clone());
+        let preset = w.preset;
+        let select = move || {
+            select_field(
+                bundles().iter().enumerate().map(|(i, b)| Pickable::new(i, b.board.name.clone())).collect(),
+                preset,
+                move |index: usize| ui.with_mut(|s| switch_board(&mut s.files, index)),
+                "Offline board",
+            ).modifier(Modifier::new().width(Dp(inside(width).clamp(1., 260.))));
+        };
         let description = format!(
-            "{} keys   ·   {} × {} matrix   ·   {} underglow LEDs",
+            "{} keys · {} × {} matrix · {} underglow LEDs",
             plan.keys.len(),
             plan.rows,
             plan.cols,
             plan.edge
         );
-        wrap(move || {
-            title(board.clone(), 18., INK);
-            badge(description.clone(), CHIP, TEAL);
-            for (show, label) in [(false, "Physical"), (true, "Matrix")] {
-                chip(label, show == matrix, move || edit(ui, |w| w.matrix = show));
-            }
-        });
-        let (dx, dy) = if matrix {
-            (plan.cols as f64, plan.rows as f64)
+        let views = move || {
+            segmented_choice(
+                vec![Choice::new(false, "Physical"), Choice::new(true, "Matrix")],
+                matrix,
+                move |matrix: bool| edit(ui, |w| w.matrix = matrix),
+            );
+        };
+        if width >= TWO_COLUMNS {
+            row()
+                .modifier(wide())
+                .item_spacing(Dp(GAP))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(move || {
+                    select();
+                    text(description.clone()).modifier(weight(1.)).style(Ditto::types().caption).color(quiet());
+                    views();
+                });
         } else {
-            (plan.right - plan.left, plan.bottom - plan.top)
-        };
-        let unit = ((width - 40.) / dx).min(320. / dy).clamp(1., 80.);
-        let stride = if matrix {
-            ((width - 40.) / dx).min(120.)
+            wrap(move || { select(); views(); });
+            note(description);
+        }
+        if let Some(board) = &plan.board && board.name != bundles()[preset].board.name {
+            note(format!("Checking against {}", board.name));
+        }
+        if matrix {
+            grid(ui, &w, inside(width));
         } else {
-            unit
-        };
-        let gap = (unit * 0.09).clamp(0.5, 4.);
-        let left = (width - 40. - dx * stride).max(0.) / 2.;
-        let font = (unit * 0.41).clamp(8., 14.);
-        let height = (unit - gap).max(1.);
-        let shape = rounded((unit / 5.).min(9.));
-        let style = TextStyle {
-            font_size: Dp(font),
-            line_height: Some(Dp((font * 1.2).round())),
-            font_weight: 400,
-            font_family: Some("Roboto"),
-            letter_spacing: Dp(0.),
-        };
+            drawing(ui, &w, inside(width));
+        }
         let removable = !dirty && !swapping && plan.keys.len() > 1;
-        boxed()
-            .modifier(size(width - 40., dy * unit))
-            .alignment(Alignment::TopStart)
-            .children(move || {
-                for (i, k) in plan.keys.iter().enumerate() {
-                    let (x, y, wide) = if matrix {
-                        (k.col as f64, k.row as f64, 1.)
-                    } else {
-                        (k.x - plan.left, k.y - plan.top, k.w)
-                    };
-                    let active = selected == Some(i);
-                    let bg = if active {
-                        ACCENT
-                    } else if swapping {
-                        0x1e4652
-                    } else if k.fields[8].is_empty() {
-                        HIGH
-                    } else {
-                        ACCENT_BG
-                    };
-                    let key_width = (wide * stride - gap).max(1.);
-                    // Put drawing, interaction and semantics on the label itself.
-                    // This also keeps dense matrix hit boxes within their cells.
-                    let cell = Modifier::new()
-                        .offset(Dp((left + x * stride).round()), Dp((y * unit).round()))
-                        .size(Dp(key_width), Dp(height))
-                        .background_with_shape(color(bg), shape)
-                        .clickable(ClickableArgs {
-                            label: Some(format!(
-                                "Layout key {} row {} column {}",
-                                k.id, k.row, k.col
-                            )),
-                            on_click: (move || edit(ui, |w| w.choose(i))).into(),
-                            ..Default::default()
-                        });
-                    if unit < 11. {
-                        spacer().modifier(cell);
-                    } else {
-                        let limit = (key_width * 1.52 / font) as usize;
-                        let end =
-                            k.id.char_indices()
-                                .nth(limit)
-                                .map_or(k.id.len(), |(i, _)| i);
-                        text(&k.id[..end])
-                            .modifier(cell.wrap_content_height(ContentAlignment::Center, false))
-                            .style(style)
-                            .text_align(TextAlign::Center)
-                            .color(color(if active { DARK } else { INK }))
-                            .single_line(true);
-                    }
-                }
-            });
-        wrap(move || {
-            button("Add key", false, !dirty && !swapping, move || {
-                edit(ui, Workspace::add)
-            });
-            button(
-                if swapping {
+        let tools = move || {
+            button("Add key", move || edit(ui, Workspace::add)).icon(DittoIcons::ADD).enabled(!dirty && !swapping);
+            button(if swapping {
                     "Cancel swap"
                 } else {
                     "Swap matrix positions"
-                },
-                swapping,
-                !dirty,
-                move || edit(ui, |w| w.swap = !w.swap),
-            );
-            button("Remove key", false, removable, move || {
-                edit(ui, |w| {
-                    if let Some(i) = w.index {
-                        w.commit(w.plan.remove(i), i)
-                    }
-                })
-            });
-        });
-        if swapping {
-            note(
-                "Select a second key to exchange row and column addresses. Physical positions stay fixed.",
-                TEAL,
-            );
+                }, move || edit(ui, |w| w.swap = !w.swap)).icon(if swapping {
+                    DittoIcons::CLOSE
+                } else {
+                    DittoIcons::SWAP_HORIZ
+                }).enabled(!dirty);
+            button("Remove key", move || {
+                    edit(ui, |w| {
+                        if let Some(i) = w.index {
+                            w.commit(w.plan.remove(i), i)
+                        }
+                    })
+                }).icon(DittoIcons::DELETE).enabled(removable);
+        };
+        let hint = "Select a second key to exchange row and column addresses. Physical positions stay fixed.";
+        if swapping && width >= TWO_COLUMNS {
+            row()
+                .modifier(wide())
+                .item_spacing(Dp(GAP))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(move || {
+                    tools();
+                    stretch();
+                    text(hint).style(Ditto::types().small).color(Ditto::colors().tertiary);
+                });
         } else {
-            note(
-                "Select a key to edit it. One key unit is 19.05 mm. Matrix positions start at zero.",
-                MUTED,
-            );
+            wrap(tools);
         }
-    })
+        if swapping {
+            if width < TWO_COLUMNS {
+                note(hint);
+            }
+        } else {
+            note("Select a key to edit it. One key unit is 19.05 mm. Matrix positions start at zero.");
+        }
+    }).modifier(Modifier::new().width(Dp(width)));
 }
-fn inputs(ui: Ui, indices: &'static [usize]) {
-    let workspace = current(ui);
-    row()
-        .modifier(Modifier::new().fill_max_width())
-        .item_spacing(Dp(8.))
+/// The keys where they stand on the board.
+fn drawing(ui: Ui, w: &Arc<Workspace>, room: f64) {
+    let w = w.clone();
+    let plan = &w.plan;
+    let (dx, dy) = (plan.right - plan.left, plan.bottom - plan.top);
+    let unit = (room / dx).clamp(1., LAYOUT_PITCH);
+    let gap = (unit * 0.09).clamp(0.5, controls::board::SPACE);
+    let left = (room - dx * unit).max(0.) / 2.;
+    let height = (unit - gap).max(1.);
+    boxed()
+        .modifier(size(room, dy * unit))
+        .alignment(Alignment::TopStart)
         .children(move || {
-            for &i in indices {
-                let w = workspace.clone();
-                column()
-                    .modifier(Modifier::new().weight(1.))
-                    .item_spacing(Dp(5.))
+            for (i, k) in w.plan.keys.iter().enumerate() {
+                let place = |rect: data::Rect| {
+                    let (x, y) = (rect.x - w.plan.left, rect.y - w.plan.top);
+                    Modifier::new()
+                        .offset(Dp((left + x * unit).round()), Dp((y * unit).round()))
+                        .size(
+                            Dp((rect.w * unit - gap).max(1.)),
+                            Dp((rect.h * unit - gap).max(1.)),
+                        )
+                };
+                key(
+                    ui,
+                    &w,
+                    i,
+                    place(k.primary),
+                    k.secondary.map(place),
+                    (height / 6.).min(RADIUS),
+                    unit >= LETTERED,
+                );
+            }
+        });
+}
+/// The keys at their row and column.
+fn grid(ui: Ui, w: &Arc<Workspace>, room: f64) {
+    const HEAD: f64 = MATRIX[0];
+    const ROW: f64 = MATRIX[1];
+    let w = w.clone();
+    let cell = ((room - HEAD) / w.plan.cols as f64 - GAP_XS).max(1.);
+    // Too many columns to name each with a word.
+    let short = cell < HEAD;
+    let head = if short { ROW } else { HEAD };
+    let cell = if short {
+        ((room - head) / w.plan.cols as f64 - GAP_XS).max(1.)
+    } else {
+        cell
+    };
+    let heading = move |name: &str, i: usize| {
+        if short {
+            i.to_string()
+        } else {
+            format!("{name} {i}")
+        }
+    };
+    let place = move |row: usize, col: usize| {
+        (
+            head + GAP_XS + col as f64 * (cell + GAP_XS),
+            (row + 1) as f64 * (ROW + GAP_XS) - GAP_XS,
+        )
+    };
+    boxed()
+        .modifier(size(room, place(w.plan.rows, 0).1))
+        .alignment(Alignment::TopStart)
+        .children(move || {
+            for col in 0..w.plan.cols {
+                let m = Modifier::new()
+                    .offset(Dp(place(0, col).0), Dp(0.))
+                    .size(Dp(cell), Dp(ROW));
+                boxed()
+                    .modifier(m)
+                    .alignment(Alignment::Center)
                     .children(move || {
-                        let label = w.plan.label(i);
-                        title(label, 13., MUTED);
-                        field(label, w.fields[i].clone(), move |text| {
-                            edit(ui, |s| {
-                                s.fields[i] = text;
-                                s.message = None;
-                            })
-                        })
+                        text(heading("Col", col))
+                            .style(Ditto::types().caption)
+                            .color(quiet())
                     });
             }
+            for row in 0..w.plan.rows {
+                let m = Modifier::new()
+                    .offset(Dp(0.), Dp(place(row, 0).1))
+                    .size(Dp(head), Dp(ROW));
+                boxed()
+                    .modifier(m)
+                    .alignment(Alignment::CenterStart)
+                    .children(move || {
+                        text(heading("Row", row))
+                            .style(Ditto::types().caption)
+                            .color(quiet())
+                    });
+            }
+            for (i, k) in w.plan.keys.iter().enumerate() {
+                let (x, y) = place(k.row, k.col);
+                let m = Modifier::new().offset(Dp(x), Dp(y)).size(Dp(cell), Dp(ROW));
+                key(ui, &w, i, m, None, GAP_S, cell >= LETTERED);
+            }
         });
 }
+fn key(
+    ui: Ui,
+    w: &Workspace,
+    i: usize,
+    m: Modifier,
+    second: Option<Modifier>,
+    radius: f64,
+    lettered: bool,
+) {
+    let k = &w.plan.keys[i];
+    let active = w.index == Some(i);
+    let colors = Ditto::colors();
+    let (ground, ink) = if active {
+        (colors.primary, colors.on_primary)
+    } else if w.swap {
+        (colors.tertiary_container, colors.on_tertiary_container)
+    } else if k.fields[8].is_empty() {
+        // No light of its own.
+        (colors.well, colors.on_surface)
+    } else {
+        (colors.raised, colors.on_surface)
+    };
+    let interaction = remember(InteractionState::new);
+    if let Some(m) = second {
+        boxed()
+            .modifier(press(
+                grounded(m, ground, interaction, radius),
+                format!("Layout key {} extension", k.id),
+                true,
+                interaction,
+                move || edit(ui, |w| w.choose(i)),
+            ))
+            .children(|| {});
+    }
+    let m = grounded(m, ground, interaction, radius);
+    let name = k.id.clone();
+    boxed()
+        .modifier(press(
+            m,
+            format!("Layout key {} row {} column {}", k.id, k.row, k.col),
+            true,
+            interaction,
+            move || edit(ui, |w| w.choose(i)),
+        ))
+        .alignment(Alignment::Center)
+        .children(move || {
+            if lettered {
+                text(name.clone())
+                    .style(Ditto::types().label)
+                    .color(ink)
+                    .lines(1);
+            }
+        });
+}
+/// What each number of a key counts.
+fn is_dimension(index: usize) -> bool {
+    matches!(index, 3..=5 | 13..=17)
+}
+fn unit_of(index: usize) -> Option<Measure> {
+    is_dimension(index).then(|| Measure::new("u", ditto::Kind::Other, 1.))
+}
+fn inputs(ui: Ui, indices: &'static [usize]) {
+    let w = current(ui);
+    for &i in indices {
+        // The unit stands in the field itself.
+        let label = w.plan.label(i).trim_end_matches(" (u)");
+        let text = w.fields[i].clone();
+        let set = move |text: String| {
+            edit(ui, |s| {
+                s.fields[i] = text;
+                s.message = None;
+            })
+        };
+        property_row(label, move || {
+            if matches!(i, 0 | 8) {
+                let Typed { types, keeps } = draft(&text, set);
+                field(text.clone(), move |v: String| keeps(v), label)
+                    .modifier(weight(1.))
+                    .on_draft(move |v: Option<String>| types(v));
+                return;
+            }
+            // Only the key's place and size may be parts of a whole.
+            number_field(
+                text.trim().parse().map_or(Shared::Mixed, Shared::Same),
+                move |v: f64| set(v.to_string()),
+                label,
+            )
+            .modifier(weight(1.))
+            .placeholder("None")
+            .unit_optional(unit_of(i))
+            .decimals(if is_dimension(i) { 4 } else { 0 })
+            .step(if is_dimension(i) { 0.25 } else { 1. })
+            .on_live(move |v: f64| set(v.to_string()))
+            .on_blank(move || set(String::new()));
+        });
+    }
+}
 fn inspector(ui: Ui, width: f64) {
-    card(width, PANEL, move || {
+    card(move || {
         let w = current(ui);
-        let label = w.index.map_or_else(
-            || "New key".into(),
-            |i| format!("Edit {}", w.plan.keys[i].id),
+        titled(
+            w.index.map_or_else(
+                || "New key".into(),
+                |i| format!("Edit {}", w.plan.keys[i].id),
+            ),
+            || {},
         );
-        title(label, 18., INK);
         if let (Some(b), Some(i)) = (&w.plan.board, w.index) {
             let k = &w.plan.keys[i];
-            note(
-                format!("Strobe {}   ·   Read {}", b.rows[k.row], b.cols[k.col]),
-                TEAL,
-            );
+            note(format!("Strobe {} · Read {}", b.rows[k.row], b.cols[k.col]));
         }
-        if let Some(msg) = &w.message {
-            match msg {
-                Ok(s) => note(s, TEAL),
-                Err(e) => note(e, WARN),
-            }
+        if let Some(message) = &w.message {
+            outcome(message.clone());
         }
         if w.swap {
             return;
         }
-        compost_ui::key(w.epoch, || {
-            inputs(ui, &[0, 1, 2]);
-            inputs(ui, &[3, 4, 5]);
+        compost_ui::key((w.preset, w.epoch), || {
+            inputs(ui, &[0, 3, 4]);
+            inputs(ui, &[1, 2]);
+            inputs(ui, &[5, 13]);
+            let shape = remember(|| w.fields[14..].iter().any(|s| !s.is_empty()));
+            if shape.get() {
+                inputs(ui, &[14, 15]);
+                inputs(ui, &[16, 17]);
+                button("Remove second rectangle", move || {
+                    edit(ui, |w| w.fields[14..].fill(String::new()));
+                    shape.set(false);
+                });
+            } else {
+                button("Add second rectangle", move || shape.set(true)).icon(DittoIcons::ADD);
+            }
             let dirty = w.dirty();
             wrap(move || {
-                button("Stage key", true, dirty, move || edit(ui, Workspace::stage));
-                button("Discard", false, dirty, move || {
+                button("Stage key", move || edit(ui, Workspace::stage))
+                    .kind(ButtonKind::Main)
+                    .enabled(dirty);
+                button("Discard", move || {
                     edit(ui, |s| s.select(s.index.unwrap_or(0)))
-                });
+                })
+                .enabled(dirty);
             });
-            title("Key lighting", 16., INK);
+            let matrix_leds = w.plan.matrix_leds;
+            titled("Key lighting", || {});
             inputs(ui, &[6, 7]);
-            if w.plan.matrix_leds {
-                note("The LED follows the key’s matrix position.", MUTED);
+            if matrix_leds {
+                note("The LED follows the key’s matrix position.");
             } else {
                 inputs(ui, &[8, 9]);
                 inputs(ui, &[10, 11, 12]);
             }
         });
-    });
+    })
+    .modifier(Modifier::new().width(Dp(width)));
 }
 fn sources(ui: Ui, width: f64) {
-    card(width, PANEL, move || {
+    card(move || {
         let w = current(ui);
-        title("Layout files", 18., INK);
-        note(
-            "Work on hardware_layout.yaml separately from keyboard settings. Nothing here changes the connected keyboard or bundled firmware.",
-            TEAL,
-        );
+        note("Work on hardware_layout.yaml separately from keyboard settings. Nothing here changes the connected keyboard or bundled firmware.");
         file_controls(ui, Kind::Layout);
-        note(
-            "Open the layout first. Then load board.yaml to check matrix pins, bounds and declared LED drivers.",
-            MUTED,
-        );
+        note("Open the layout first. Then load board.yaml to check matrix pins, bounds and declared LED drivers.");
         file_controls(ui, Kind::Board);
         if w.plan.board.is_none() {
-            note(
-                "Matrix size inferred from the keys. Pin bounds are unchecked.",
-                WARN,
-            );
+            warn("Matrix size inferred from the keys. Pin bounds are unchecked.");
         } else {
-            note(
-                "Matrix assignments checked against the board definition.",
-                TEAL,
-            );
-            button("Detach board checks", false, !w.dirty(), move || {
+            note("Matrix assignments checked against the board definition.");
+            button("Detach board checks", move || {
                 edit(ui, |s| s.commit(s.plan.check(None), s.index.unwrap_or(0)))
-            });
+            }).enabled(!w.dirty());
         }
-        note(
-            "Export writes a new layout file. YAML comments and formatting are lost. Underglow and other fields are retained. Update matching keymaps before rebuilding your board crate.",
-            MUTED,
-        );
+        note("Export writes a new layout file. YAML comments and formatting are lost. Underglow and other fields are retained. Update matching keymaps before rebuilding your board crate.");
         if w.dirty() {
-            note(
-                "Stage or discard the current key to open or export files.",
-                WARN,
-            );
+            warn("Stage or discard the current key to open or export files.");
         }
-    });
+    }).title("Layout files").modifier(Modifier::new().width(Dp(width)));
 }
 pub fn show(ui: Ui, width: f64) {
     if current(ui).project.open {
@@ -480,16 +692,14 @@ pub fn show(ui: Ui, width: f64) {
         return;
     }
     preview(ui, width);
-    if width > 860. {
-        let w = (width - 14.) / 2.;
-        row().item_spacing(Dp(14.)).children(move || {
-            inspector(ui, w);
-            sources(ui, w);
-        });
-    } else {
-        inspector(ui, width);
-        sources(ui, width);
-    }
+    beside(
+        width,
+        TWO_COLUMNS,
+        vec![
+            (1., std::rc::Rc::new(move |w| inspector(ui, w))),
+            (1., std::rc::Rc::new(move |w| sources(ui, w))),
+        ],
+    );
 }
 
 #[cfg(test)]
@@ -498,11 +708,70 @@ mod tests {
     const PAIR: &str = "---\nunits: key\nkeys:\n  a: {m: [0, 0], at: [0, 0], extra: 7}\n  b: {m: [0, 1], at: [1, 0]}\n...\n";
 
     #[test]
+    fn preview_switching_keeps_each_draft_and_undo_history() {
+        let mut files = Files::default();
+        for (i, count) in [87, 83, 84, 83, 84, 82].into_iter().enumerate() {
+            switch_board(&mut files, i);
+            let w = Arc::make_mut(files.layout.get_or_insert_with(template));
+            assert_eq!(w.preset, i);
+            assert_eq!(w.plan.keys.len(), count);
+            assert_eq!(w.plan.board.as_ref().unwrap().name, bundles()[i].board.name);
+            let first = format!("first_{i}");
+            w.fields[0] = first.clone();
+            w.stage();
+            assert_eq!(w.plan.keys[0].id, first);
+            w.fields[0] = format!("draft_{i}");
+        }
+        for i in 0..BOARD_COUNT {
+            switch_board(&mut files, i);
+            let w = Arc::make_mut(files.layout.as_mut().unwrap());
+            assert_eq!(w.fields[0], format!("draft_{i}"));
+            assert_eq!(w.plan.keys[0].id, format!("first_{i}"));
+            w.select(0);
+            w.history(true);
+            assert_eq!(w.plan.keys[0].id, bundled(i).plan.keys[0].id);
+            assert!(w.undo.is_empty());
+        }
+    }
+
+    #[test]
+    fn iso_enter_is_one_switch_with_two_rectangles() {
+        for i in [2, 4] {
+            let w = bundled(i);
+            let plan = &w.plan;
+            let enter = plan.keys.iter().position(|k| k.id == "enter").unwrap();
+            let k = &plan.keys[enter];
+            assert_eq!(k.primary.h, 2.);
+            let top = k.secondary.unwrap();
+            assert_eq!((top.x, top.y, top.w, top.h), (13.5, 2.25, 1.5, 1.));
+            let mut fields = k.fields.clone();
+            fields[14] = "-0.5".into();
+            assert!(
+                plan.edit(Some(enter), &fields)
+                    .unwrap_err()
+                    .contains("overlaps")
+            );
+            fields[14] = "-0.125".into();
+            fields[16] = "1.375".into();
+            let next = plan.edit(Some(enter), &fields).unwrap();
+            let loaded =
+                Plan::load_with_board(&next.export().unwrap(), plan.board.clone()).unwrap();
+            assert_eq!(loaded.keys[enter].fields, fields);
+            assert_eq!(loaded.keys[enter].secondary.unwrap().x, 13.625);
+            for idx in [13, 16, 17] {
+                let mut invalid = fields.clone();
+                invalid[idx] = "0".into();
+                assert!(plan.edit(Some(enter), &invalid).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn additional_board_layouts_keep_driver_wiring_and_unlit_knobs() {
         for (board, source, count, matrix) in [
             (
                 include_str!("../../gmmk-pro-rev1/board.yaml"),
-                include_str!("../../gmmk-pro-rev1/hardware_layout.yaml"),
+                include_str!("../../gmmk-pro/hardware_layout.yaml"),
                 83,
                 false,
             ),
@@ -612,7 +881,11 @@ mod tests {
         assert!(yaml.contains("extra: 7"));
         let parsed = Plan::load(&yaml).unwrap();
         assert_eq!(
-            (&parsed.keys[0].id[..], parsed.keys[0].col, parsed.keys[0].w),
+            (
+                &parsed.keys[0].id[..],
+                parsed.keys[0].col,
+                parsed.keys[0].primary.w
+            ),
             ("alpha", 1, 0.75)
         );
         w.add();
@@ -641,5 +914,72 @@ mod tests {
         assert!(Plan::load(&PAIR.replace("[1, 0]", "[.nan, 0]")).is_err());
         assert!(Plan::load(&PAIR.replace("...", "")).is_err());
         assert!(Board::parse("name: Board\nmatrix: {strobe: [P1], read: [P1]}\n...\n").is_err());
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod rendering {
+    use super::*;
+
+    #[compost]
+    fn editor() {
+        let ui = remember(Editor::default);
+        ditto_theme(move || {
+            column().modifier(wide()).children(move || {
+                preview(ui, 1040.);
+                inspector(ui, 1040.);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires a graphics adapter"]
+    fn select_iso_enter_extension() {
+        use compost_ui::{
+            MOUSE_POINTER_ID, PressKeyEventType, PxPosition, headless::HeadlessConfig,
+        };
+        let mut renderer = EntryPoint::new(editor)
+            .package(ComponentsPackage)
+            .into_headless(HeadlessConfig {
+                width: 1040,
+                height: 1300,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.render_frames(4);
+        for action in [
+            "Offline board",
+            "GMMK Pro rev2 ISO",
+            "Layout key enter extension",
+        ] {
+            let tree = renderer.inspect_components();
+            let bounds = |name: &str| {
+                tree.matching_label(name)
+                    .filter_map(|n| n.bounds())
+                    .last()
+                    .unwrap_or_else(|| panic!("Missing {name}"))
+            };
+            let b = bounds(action);
+            let x = if action.ends_with("extension") {
+                let enter = bounds("Layout key enter row 10 column 4");
+                assert!(b.x < enter.x && enter.height > b.height * 1.9);
+                (b.x + enter.x) * 0.5
+            } else {
+                b.x + b.width * 0.5
+            };
+            let at = PxPosition::from_f32_xy(x, b.y + b.height * 0.5);
+            renderer.pointer_move(MOUSE_POINTER_ID, at);
+            renderer.pointer_press(MOUSE_POINTER_ID, at, PressKeyEventType::Left);
+            renderer.step_frame();
+            renderer.pointer_release(MOUSE_POINTER_ID, at, PressKeyEventType::Left);
+            renderer.render_frames(8);
+        }
+        assert!(
+            renderer
+                .inspect_components()
+                .matching_label("Remove second rectangle")
+                .next()
+                .is_some()
+        );
     }
 }

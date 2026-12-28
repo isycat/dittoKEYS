@@ -1,13 +1,13 @@
 //! Drop CTRL updater. Detection never opens a serial port.
 use super::*;
-#[cfg(any(not(feature = "loader-test"), all(windows, test)))]
+#[cfg(any(not(feature = "loader-test"), all(windows, test, bundled)))]
 use firmware_image::Image;
-#[cfg(any(not(feature = "loader-test"), test))]
+#[cfg(any(not(feature = "loader-test"), all(windows, test, bundled)))]
 use firmware_image::samba::Error as ProbeError;
 #[cfg(target_family = "wasm")]
 #[path = "loader_web.rs"]
 mod web;
-#[cfg(all(windows, any(not(feature = "loader-test"), test)))]
+#[cfg(all(windows, any(not(feature = "loader-test"), all(test, bundled))))]
 use firmware_image::samba::{Preview, Probe};
 #[cfg(windows)]
 use std::{
@@ -24,7 +24,7 @@ mod port;
 mod backup;
 #[cfg(feature = "loader-test")]
 #[path = "loader_job.rs"]
-mod job;
+pub(super) mod job;
 #[cfg(feature = "loader-test")]
 #[path = "loader_ram.rs"]
 mod ram;
@@ -82,7 +82,7 @@ impl Check {
     }
 }
 
-#[cfg(any(not(feature = "loader-test"), test))]
+#[cfg(any(not(feature = "loader-test"), all(windows, test, bundled)))]
 fn reason(e: ProbeError) -> String {
     match e {
         ProbeError::Mismatch(address) => {
@@ -96,7 +96,7 @@ fn reason(e: ProbeError) -> String {
     }
 }
 
-#[cfg(all(windows, any(not(feature = "loader-test"), test)))]
+#[cfg(all(windows, any(not(feature = "loader-test"), all(test, bundled))))]
 fn compare(link: &mut (impl Read + Write), image: &Image, backup: &[u8]) -> Result<Preview> {
     let mut probe = Probe::new(image, backup).map_err(reason)?;
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -210,96 +210,9 @@ impl Check {
     }
 }
 
-use compost_components::md3::list_item::{
-    ListItemDefaults, ListItemPosition, ListItemVerticalAlignment, list_item,
-};
-
-fn item(
-    position: ListItemPosition,
-    asset: Asset,
-    label: &'static str,
-    detail: String,
-    action: impl Fn() + Send + Sync + 'static,
-) {
-    let mut colors = ListItemDefaults::colors(&MaterialColorScheme::dark());
-    colors.container_color = color(PANEL);
-    list_item()
-        .modifier(Modifier::new().fill_max_width())
-        .position(position)
-        .colors(colors)
-        .min_height(Dp(80.))
-        .vertical_alignment(ListItemVerticalAlignment::Center)
-        .leading(move || {
-            surface()
-                .style(fill(CHIP))
-                .shape(rounded(20.))
-                .modifier(size(40., 40.))
-                .content_alignment(Alignment::Center)
-                .child(move || symbol(asset, ACCENT, 22.));
-        })
-        .content(move || weighted(label, 16., INK, 500))
-        .supporting_content(move || {
-            text(detail.clone())
-                .style(compost_components::md3::theme::TextStyle {
-                    font_size: Dp(14.),
-                    line_height: Some(Dp(20.)),
-                    font_weight: 400,
-                    font_family: Some("Roboto"),
-                    letter_spacing: Dp(0.),
-                })
-                .color(color(MUTED));
-        })
-        .trailing(action);
-}
-
-fn action(
-    label: &'static str,
-    name: &'static str,
-    primary: bool,
-    enabled: bool,
-    click: impl Fn() + Send + Sync + 'static,
-) {
-    use compost_components::md3::button::{ButtonSize, ButtonVariant, button};
-    button()
-        .modifier(Modifier::new().width(Dp(152.)))
-        .content_padding(compost_foundation::modifier::Padding::symmetric(
-            Dp(10.),
-            Dp(8.),
-        ))
-        .size(ButtonSize::Small)
-        .variant(if primary {
-            ButtonVariant::Filled
-        } else {
-            ButtonVariant::Tonal
-        })
-        .color(color(if primary { ACCENT } else { 0x343243 }))
-        .content_color(color(if primary { DARK } else { INK }))
-        .animate_pressed_shape(remember(editor::motion_enabled).get())
-        .enabled(enabled)
-        .accessibility_label(name)
-        .on_click(click)
-        .child(move || {
-            text(label).single_line(true);
-        });
-}
-
 fn file(ui: Ui, kind: Kind) {
     let new = kind == Kind::Firmware;
-    let (position, asset, title, name) = if new {
-        (
-            ListItemPosition::First,
-            round::MEMORY_SVG,
-            "New firmware",
-            "Choose new firmware .bin",
-        )
-    } else {
-        (
-            ListItemPosition::Middle,
-            round::KEYBOARD_SVG,
-            "Fallback",
-            "Choose fallback .bin",
-        )
-    };
+    let title = if new { "New firmware" } else { "Fallback" };
     let (detail, selected, enabled) = ui.with(|s| {
         let f = &s.files;
         let selected = f.selected_name(kind);
@@ -325,45 +238,38 @@ fn file(ui: Ui, kind: Kind) {
     } else {
         "Choose fallback"
     };
-    item(position, asset, title, detail, move || {
-        row()
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .item_spacing(Dp(4.))
-            .children(move || {
-                if selected {
-                    use compost_components::md3::button::{ButtonVariant, button};
-                    button()
-                        .variant(ButtonVariant::Text)
-                        .accessibility_label(if new {
-                            "Return to included firmware"
-                        } else {
-                            "Remove fallback"
-                        })
-                        .enabled(enabled)
-                        .modifier(Modifier::new().width(Dp(44.)))
-                        .content_padding(compost_foundation::modifier::Padding::symmetric(
-                            Dp(4.),
-                            Dp(4.),
-                        ))
-                        .on_click(move || reset_file(ui, kind))
-                        .child(move || {
-                            symbol(
-                                if new {
-                                    round::UNDO_SVG
-                                } else {
-                                    round::CLOSE_SVG
-                                },
-                                MUTED,
-                                20.,
-                            )
-                        });
+    let symbol = if new {
+        icons::MEMORY
+    } else {
+        DittoIcons::HISTORY
+    };
+    action_row(symbol, quiet(), title, detail, move || {
+        line_of(GAP_S, move || {
+            if selected {
+                icon_button(
+                    if new {
+                        DittoIcons::UNDO
+                    } else {
+                        DittoIcons::CLOSE
+                    },
+                    if new {
+                        "Return to included firmware"
+                    } else {
+                        "Remove fallback"
+                    },
+                    move || reset_file(ui, kind),
+                )
+                .enabled(enabled);
+            }
+            let click = move || {
+                if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
+                    run_file_action(move || platform::open(ui, kind))
                 }
-                action(label, name, false, enabled, move || {
-                    if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
-                        run_file_action(move || platform::open(ui, kind))
-                    }
-                });
-            });
+            };
+            button(label, click)
+                .icon(DittoIcons::FOLDER_OPEN)
+                .enabled(enabled);
+        });
     });
 }
 
@@ -378,33 +284,10 @@ fn reset_file(ui: Ui, kind: Kind) {
     });
 }
 
-fn progress(percent: Option<u8>) {
-    use compost_components::md3::progress::linear_progress_indicator;
-    column()
-        .modifier(Modifier::new().width(Dp(152.)))
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .item_spacing(Dp(6.))
-        .children(move || {
-            if let Some(value) = percent {
-                weighted(format!("{value}%"), 14., ACCENT, 600);
-                linear_progress_indicator()
-                    .accessibility_label("Firmware progress")
-                    .modifier(size(152., 4.))
-                    .progress(f32::from(value) / 100.);
-            } else if editor::motion_enabled() {
-                linear_progress_indicator()
-                    .accessibility_label("Firmware progress")
-                    .modifier(size(152., 4.));
-            } else {
-                weighted("Please wait", 14., MUTED, 500);
-            }
-        });
-}
-
-pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
+pub(super) fn panel(ui: Ui) {
     #[cfg(windows)]
     port::watch(ui);
-    let (state, ready, idle, fallback) = ui.with(|s| {
+    let (state, ready, idle) = ui.with(|s| {
         let f = &s.files;
         let backup = f.simulation.backup.is_some();
         let recovery_ok = cfg!(feature = "loader-test") || backup;
@@ -412,7 +295,6 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
             f.loader.clone(),
             !f.loader.running && recovery_ok && f.flash_image().is_ok(),
             !s.busy && !s.connected && !f.loader.running && !f.loader.reviewing(),
-            backup,
         )
     });
     #[cfg(windows)]
@@ -520,99 +402,103 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
     let dismissible = error || (!verified && result.is_some());
     let generation = state.generation;
     let reviewing = state.reviewing();
-    column()
-        .modifier(Modifier::new().fill_max_width())
-        .item_spacing(ListItemDefaults::SEGMENTED_GAP)
-        .children(move || {
-            file(ui, Kind::Firmware);
-            file(ui, Kind::Recovery);
+    joined(move || {
+        file(ui, Kind::Firmware);
+        file(ui, Kind::Recovery);
+        let port = port.clone();
+        let (symbol, tint) = if error {
+            (DittoIcons::ERROR, Ditto::colors().error)
+        } else if verified {
+            (DittoIcons::CHECK_CIRCLE, Ditto::colors().success)
+        } else {
+            (icons::USB, quiet())
+        };
+        action_row(symbol, tint, status, detail.clone(), move || {
+            if running {
+                line_of(GAP_L, move || {
+                    progress_bar(
+                        percent.map_or(Progress::Unknown, |p| Progress::Share(f32::from(p) / 100.)),
+                    )
+                    .modifier(Modifier::new().width(Dp(BAR)));
+                    if let Some(percent) = percent {
+                        text(format!("{percent}%")).style(Ditto::types().label);
+                    }
+                });
+                return;
+            }
+            if reviewing {
+                return;
+            }
             let port = port.clone();
-            item(
-                ListItemPosition::Last,
-                if error {
-                    round::ERROR_OUTLINE_SVG
-                } else if verified {
-                    round::CHECK_CIRCLE_SVG
-                } else {
-                    round::USB_SVG
-                },
-                status,
-                detail.clone(),
-                move || {
-                    if running {
-                        progress(percent);
-                        return;
-                    }
-                    if reviewing {
-                        return;
-                    }
-                    let port = port.clone();
-                    row()
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .item_spacing(Dp(4.))
-                        .children(move || {
-                            if dismissible {
-                                icon_button(
-                                    round::CLOSE_SVG,
-                                    "Dismiss firmware message",
-                                    true,
-                                    move || {
-                                        if discovery_error {
-                                            #[cfg(windows)]
-                                            dismissed.set(
-                                                ui.with(|s| s.files.loader.port_error.clone()),
-                                            );
-                                        } else {
-                                            ui.with_mut(|s| {
-                                                let current = &mut s.files.loader;
-                                                if current.generation == generation
-                                                    && !current.running
-                                                {
-                                                    current.status = None;
-                                                }
-                                            });
-                                        }
-                                    },
-                                );
-                            }
-                            if verified && !detected {
-                                return;
-                            }
-                            let name = port.clone();
-                            action(label, label, true, single && idle && ready, move || {
-                                #[cfg(feature = "loader-test")]
-                                job::review(ui, name.clone(), false);
-                                #[cfg(not(feature = "loader-test"))]
-                                check(ui, name.clone());
+            line_of(GAP_S, move || {
+                if dismissible {
+                    icon_button(DittoIcons::CLOSE, "Dismiss firmware message", move || {
+                        if discovery_error {
+                            #[cfg(windows)]
+                            dismissed.set(ui.with(|s| s.files.loader.port_error.clone()));
+                        } else {
+                            ui.with_mut(|s| {
+                                let current = &mut s.files.loader;
+                                if current.generation == generation && !current.running {
+                                    current.status = None;
+                                }
                             });
-                        });
-                },
-            );
-        });
-    #[cfg(feature = "loader-test")]
-    if state.reviewing() && !running {
-        let review = state.clone();
-        card(width, PANEL, move || job::controls(ui, &review));
-    }
-    if ports.len() > 1 {
-        for port in &ports {
-            let name = port.clone();
-            button(
-                format!("{label} · {port}"),
-                true,
-                idle && ready,
-                move || {
+                        }
+                    });
+                }
+                // With several keyboards each has its own button below.
+                if detected && !single || verified && !detected {
+                    return;
+                }
+                let name = port.clone();
+                button(label, move || {
                     #[cfg(feature = "loader-test")]
                     job::review(ui, name.clone(), false);
                     #[cfg(not(feature = "loader-test"))]
                     check(ui, name.clone());
-                },
-            );
-        }
+                })
+                .kind(ButtonKind::Main)
+                .enabled(single && idle && ready);
+            });
+        });
+    });
+    if ports.len() > 1 {
+        let ports = ports.clone();
+        wrap(move || {
+            for port in &ports {
+                let name = port.clone();
+                button(format!("{label} · {port}"), move || {
+                    #[cfg(feature = "loader-test")]
+                    job::review(ui, name.clone(), false);
+                    #[cfg(not(feature = "loader-test"))]
+                    check(ui, name.clone());
+                })
+                .kind(ButtonKind::Main)
+                .enabled(idle && ready);
+            }
+        });
     }
-    #[cfg(feature = "loader-test")]
-    if advanced {
-        weighted("Recovery", 18., INK, 500);
+}
+/// Saving and restoring what is on the keyboard.
+#[cfg(feature = "loader-test")]
+pub(super) fn recovery(ui: Ui) {
+    part("Recovery");
+    joined(move || {
+        let (state, idle, fallback) = ui.with(|s| {
+            let f = &s.files;
+            (
+                f.loader.clone(),
+                !s.busy && !s.connected && !f.loader.running && !f.loader.reviewing(),
+                f.simulation.backup.is_some(),
+            )
+        });
+        #[cfg(windows)]
+        let ports = state.ports.clone();
+        #[cfg(target_family = "wasm")]
+        let ports = vec![String::new()];
+        #[cfg(target_family = "wasm")]
+        let _ = state;
+        let (detected, single) = (!ports.is_empty(), ports.len() == 1);
         let port = ports.first().cloned().unwrap_or_default();
         let enabled = single && idle;
         let hint = if !detected {
@@ -622,62 +508,41 @@ pub(super) fn panel(ui: Ui, width: f64, advanced: bool) {
         } else {
             "Save the installed firmware as a .bin file"
         };
-        column()
-            .modifier(Modifier::new().fill_max_width())
-            .item_spacing(ListItemDefaults::SEGMENTED_GAP)
-            .children(move || {
-                let name = port.clone();
-                item(
-                    ListItemPosition::First,
-                    round::SAVE_SVG,
-                    "Back up firmware",
-                    hint.into(),
-                    move || {
-                        let name = name.clone();
-                        action("Save backup", "Save backup", false, enabled, move || {
-                            job::export(ui, name.clone())
-                        });
-                    },
-                );
-                let name = port.clone();
-                let detail = ui
-                    .with(|s| s.files.selected_name(Kind::Recovery))
-                    .unwrap_or_else(|| "Choose a fallback file above".into());
-                item(
-                    ListItemPosition::Middle,
-                    round::KEYBOARD_SVG,
-                    "Install fallback",
-                    detail,
-                    move || {
-                        let name = name.clone();
-                        action(
-                            "Review fallback",
-                            "Review fallback",
-                            false,
-                            enabled && fallback,
-                            move || job::fallback(ui, name.clone()),
-                        );
-                    },
-                );
-                let name = port.clone();
-                item(
-                    ListItemPosition::Last,
-                    round::UNDO_SVG,
-                    "Restore last backup",
-                    "Use the copy saved automatically before flashing".into(),
-                    move || {
-                        let name = name.clone();
-                        action(
-                            "Review restore",
-                            "Review restore",
-                            false,
-                            enabled,
-                            move || job::review(ui, name.clone(), true),
-                        );
-                    },
-                );
-            });
-    }
+        let name = port.clone();
+        action_row(icons::SAVE, quiet(), "Back up firmware", hint, move || {
+            let name = name.clone();
+            button("Save backup", move || job::export(ui, name.clone())).enabled(enabled);
+        });
+        let name = port.clone();
+        let detail = ui
+            .with(|s| s.files.selected_name(Kind::Recovery))
+            .unwrap_or_else(|| "Choose a fallback file above".into());
+        action_row(
+            DittoIcons::KEYBOARD,
+            quiet(),
+            "Install fallback",
+            detail,
+            move || {
+                let name = name.clone();
+                button("Review fallback", move || job::fallback(ui, name.clone()))
+                    .enabled(enabled && fallback);
+            },
+        );
+        let name = port.clone();
+        action_row(
+            DittoIcons::UNDO,
+            quiet(),
+            "Restore last backup",
+            "Use the copy saved automatically before flashing",
+            move || {
+                let name = name.clone();
+                button("Review restore", move || {
+                    job::review(ui, name.clone(), true)
+                })
+                .enabled(enabled);
+            },
+        );
+    });
 }
 #[cfg(all(test, bundled, windows))]
 mod tests {
@@ -694,9 +559,27 @@ mod tests {
             assert!(editor.files.simulation.backup.is_none());
             editor
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
-            .child(move || crate::workspace(ui, 1120.));
+        ditto_theme(move || crate::workspace(ui, 1120.));
+    }
+
+    /// Whether pressing what bears this name would do something. The name and
+    /// the press can stand on two nodes, one within the other.
+    #[cfg(feature = "loader-test")]
+    fn acts(r: &compost_ui::headless::HeadlessRenderer, label: &str) -> bool {
+        use compost_ui::accesskit::Action;
+        let tree = r.inspect_components();
+        let named = tree
+            .matching_label(label)
+            .find_map(|n| n.bounds())
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let (x, y) = (named.x + named.width / 2., named.y + named.height / 2.);
+        tree.nodes().iter().any(|n| {
+            n.semantics()
+                .is_some_and(|s| !s.disabled && s.actions.contains(&Action::Click))
+                && n.bounds().is_some_and(|b| {
+                    (b.x..b.x + b.width).contains(&x) && (b.y..b.y + b.height).contains(&y)
+                })
+        })
     }
 
     #[cfg(feature = "loader-test")]
@@ -718,13 +601,8 @@ mod tests {
         renderer.render_frames(6);
         let tree = renderer.inspect_components();
         assert!(tree.matching_label("Update mode detected").next().is_some());
-        assert!(tree.matching_label("Choose fallback .bin").next().is_some());
-        let flash = tree
-            .matching_label("Flash firmware")
-            .filter_map(|n| n.semantics())
-            .find(|s| !s.actions.is_empty())
-            .expect("Flash firmware must be actionable");
-        assert!(!flash.disabled);
+        assert!(tree.matching_label("Choose fallback").next().is_some());
+        assert!(acts(&renderer, "Flash firmware"));
         write_png_file(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../target/firmware-screen-detected.png"),
@@ -750,6 +628,7 @@ mod tests {
         }))
         .unwrap();
         let read = crate::connection::Read {
+            identity: String::new(),
             snapshot: (Config::default(), 0, 0),
             device: Arc::new(device),
             link: None,
@@ -841,19 +720,7 @@ mod tests {
             assert!(editor.page == Page::Update);
             editor
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
-            .child(move || {
-                surface()
-                    .style(fill(BG))
-                    .modifier(Modifier::new().fill_max_size())
-                    .child(move || {
-                        column().children(move || {
-                            crate::host::bar(ui);
-                            crate::workspace(ui, 1120.);
-                        });
-                    });
-            });
+        crate::window(ui);
     }
 
     #[cfg(feature = "loader-test")]
@@ -1041,24 +908,22 @@ mod tests {
         for label in ["New firmware", "Fallback", "Update firmware", "74%"] {
             assert!(tree.matching_label(label).next().is_some(), "{label}");
         }
+        // These have no disabled look. Changing the page and closing are
+        // refused while an update runs, as is all that the menu holds.
+        for label in ["Menu", "Keymap", "Lighting", "Advanced options", "Close"] {
+            assert!(tree.matching_label(label).next().is_some(), "{label}");
+        }
         for label in [
             "Device settings",
             "Firmware tools",
-            "Keymap",
-            "Lighting",
-            "Advanced options",
-            "Choose new firmware .bin",
-            "Choose fallback .bin",
+            "Choose firmware",
+            "Choose fallback",
             "Connect keyboard",
-            "Main menu",
             "Undo",
             "Redo",
-            "Close",
         ] {
             assert!(
-                tree.matching_label(label)
-                    .filter_map(|n| n.semantics())
-                    .any(|s| s.disabled),
+                tree.matching_label(label).next().is_some() && !acts(&renderer, label),
                 "{label} must remain visible and disabled"
             );
         }

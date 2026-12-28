@@ -107,12 +107,16 @@ pub(super) struct Port {
 impl Port {
     #[cfg(feature = "loader-test")]
     async fn send_bytes(&mut self, data: &[u8]) -> Result<()> {
+        // writer.write() can resolve when bytes have only reached the browser
+        // pipe. Give the monitor separate turns for the S header, its binary
+        // payload and the following command, as mdloader does on buffered I/O.
+        self.pause_ms(1).await?;
         let bytes = Uint8Array::from(data);
         let operation = call(&self.writer, "write", &Array::of1(&bytes))?;
         timed(&operation, 1000)
             .await?
             .ok_or("Firmware transfer timed out.")?;
-        Ok(())
+        self.pause_ms(1).await
     }
 
     #[cfg(feature = "loader-test")]
@@ -285,6 +289,9 @@ async fn with_port<T>(
     validate(&port)?;
     let opts = options(&[
         ("baudRate", 115200.into()),
+        // The default 255-byte pipe can wrap in the first helper payload.
+        // Accommodate a complete CTRL session even with a full firmware image.
+        ("bufferSize", (1024 * 1024).into()),
         ("dataBits", 8.into()),
         ("stopBits", 1.into()),
         ("parity", "none".into()),

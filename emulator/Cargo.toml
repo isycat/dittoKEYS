@@ -7,8 +7,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# Test-only Cortex-M instruction emulation, kept outside firmware and app builds.
-unicorn-engine = "=2.0.1"
 serde_json = "1"
 drop-ctrl-v1 = { path = "../drop-ctrl-v1" }
 isycat = { path = "../isycat", default-features = false, features = ["native"] }

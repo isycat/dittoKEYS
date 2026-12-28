@@ -33,9 +33,33 @@ fn restore(storage: &isycat::board::mcu::storage::Storage, live: &mut Config) ->
     }
 }
 
+/// Stable across firmware updates and USB resets. FNV-1a over the full chip
+/// number gives the host a board identifier without exposing the raw words.
+#[cfg(feature = "native")]
+fn usb_serial() -> [u8; 16] {
+    let chip = isycat::board::mcu::hal::serial_number();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in b"dittoKEYS-CTRL".iter().chain(&chip) {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+    }
+    let mut serial = [0; 16];
+    for digit in serial.iter_mut().rev() {
+        *digit = b"0123456789ABCDEF"[(hash & 15) as usize];
+        hash >>= 4;
+    }
+    serial
+}
+
 #[cortex_m_rt::entry]
 fn main() -> ! {
     let mut hw = hardware::init();
+    #[cfg(feature = "native")]
+    let serial = usb_serial();
+    let strings = StringDescriptors::default()
+        .manufacturer(hardware::MAKER)
+        .product(hardware::PRODUCT);
+    #[cfg(feature = "native")]
+    let strings = strings.serial_number(core::str::from_utf8(&serial).unwrap());
     let bus = &hw.bus;
     let mut keyboard = Hid::new(bus, KEYBOARD, 8);
 
@@ -43,9 +67,7 @@ fn main() -> ! {
     let mut consumer = Hid::new(bus, CONSUMER, 2);
     let mut nkro = Hid::new(bus, NKRO, 29);
     let mut device = UsbDeviceBuilder::new(bus, UsbVidPid(isycat::board::VID, isycat::board::PID))
-        .strings(&[StringDescriptors::default()
-            .manufacturer(hardware::MAKER)
-            .product(hardware::PRODUCT)])
+        .strings(&[strings])
         .unwrap()
         .device_release(isycat::board::RELEASE)
         .supports_remote_wakeup(true)
@@ -57,6 +79,7 @@ fn main() -> ! {
     let mut config = config;
     let writable = restore(&hw.storage, config);
     hw.leds.paint = config.paint;
+    hw.leds.edge_paint = config.edge_colours();
     hw.leds.fps = config.fps;
     let mut dirty = None;
     let mut save_failed = false;
@@ -175,19 +198,29 @@ fn main() -> ! {
                         | (u8::from(dirty.is_some() || hw.storage.saving()) << 6),
                     game: game.active,
                 };
-                let commit = cfg!(feature = "native") && p[0] == 0xd5;
+                let commit = cfg!(feature = "native") && matches!(p[0], 0xd5 | 0xd8);
                 #[cfg(feature = "native")]
                 if commit {
-                    applying = session.prepare_commit(config, candidate, p, status, |data| {
+                    let accepted = session.prepare_commit(config, candidate, p, status, |data| {
                         save_failed = !writable
                             || !isycat::persistence::save(data, |b| {
                                 hw.storage.begin_save(b).is_ok()
                             });
                         !save_failed
                     });
-                    journal_step = applying;
+                    journal_step = accepted;
+                    if accepted && p[0] == 0xd8 {
+                        // Any older autosave owns a separate copy. Let it finish
+                        // independently while the new settings await idle time.
+                        core::mem::swap(&mut config, &mut candidate);
+                        game.active = config.game.active;
+                        dirty = Some(now);
+                        changed = true;
+                    } else {
+                        applying = accepted;
+                    }
                 }
-                if !commit && session.request(config, p, status, |_| false) {
+                if !commit && session.transfer(config, p, status) {
                     changed = true;
                     match p[..3] {
                         [7, 0, 16] => paint_at = now,
@@ -211,6 +244,7 @@ fn main() -> ! {
             game = config.game;
             game.active = active;
             hw.leds.paint = config.paint;
+            hw.leds.edge_paint = config.edge_colours();
             hw.leds.fps = config.fps;
         }
         if online {

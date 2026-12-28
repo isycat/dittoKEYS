@@ -139,9 +139,16 @@ fn wiring(board: &Yaml) -> Result<Wiring, String> {
     }
     // Board declarations own their pins even if the corresponding bus is
     // not in use by the selected firmware build.
-    let mut reserve = |value: &Yaml| -> Result<(), String> {
-        if !value.is_badvalue() {
-            pin(value)?;
+    let mut reserve = |group: &Yaml, name: &str, signals: &[&str]| -> Result<(), String> {
+        // Indexing a scalar or a sequence yields BadValue, just like an
+        // absent signal. Reject a malformed group before looking up pins.
+        if group.as_hash().is_none() {
+            return Err(format!("expected {name} mapping"));
+        }
+        for &signal in signals {
+            if !group[signal].is_badvalue() {
+                pin(&group[signal])?;
+            }
         }
         Ok(())
     };
@@ -151,22 +158,36 @@ fn wiring(board: &Yaml) -> Result<Wiring, String> {
             .ok_or("expected buses mapping")?
             .values()
         {
-            for name in ["scl", "sda", "sck", "mosi", "miso", "cs", "tx", "rx"] {
-                reserve(&bus[name])?;
-            }
+            reserve(
+                bus,
+                "bus",
+                &["scl", "sda", "sck", "mosi", "miso", "cs", "tx", "rx"],
+            )?;
         }
     }
-    for (group, field) in [
-        ("encoder", "a"),
-        ("encoder", "b"),
-        ("leds", "enable"),
-        ("leds", "data"),
+    for (name, signals) in [
+        ("encoder", &["a", "b"][..]),
+        ("leds", &["enable", "data"]),
+        ("flash", &["cs"]),
+        ("lcd", &["cs", "dc", "reset", "backlight"]),
     ] {
-        reserve(&board[group][field])?;
+        if !board[name].is_badvalue() {
+            reserve(&board[name], name, signals)?;
+        }
     }
-    if let Some(chips) = board["leds"]["chips"].as_hash() {
-        for cs in chips.values() {
-            reserve(cs)?;
+    for (name, group) in [
+        ("leds.chips", &board["leds"]["chips"]),
+        ("switches", &board["switches"]),
+        ("charge", &board["charge"]),
+        ("indicators", &board["indicators"]),
+    ] {
+        if !group.is_badvalue() {
+            let signals = group
+                .as_hash()
+                .ok_or_else(|| format!("expected {name} mapping"))?;
+            for signal in signals.values() {
+                pin(signal)?;
+            }
         }
     }
     let mut pins = |name: &str| -> Result<Vec<u8>, String> {
@@ -203,6 +224,48 @@ fn wiring(board: &Yaml) -> Result<Wiring, String> {
         used,
         count: n,
     })
+}
+
+#[test]
+fn peripheral_pins_are_reserved_for_editor_scanner_and_uf2() {
+    let board = include_str!("../tests/compile/rp2350.yaml").replace(
+        "...",
+        "uf2: { family: rp2350-arm-secure, flash_bytes: 8192, application_start: 0x10000000, application_end: 0x10001000, rp2350_e10: 0x10001000 }
+buses: { spi0: { sck: GP10, mosi: GP11 } }
+flash: { bus: spi0, cs: GP12 }
+lcd: { bus: spi0, cs: GP13, dc: GP14, reset: GP15, backlight: GP16, size: [128, 128] }
+switches: { bluetooth: GP17 }
+charge: { standby: GP18 }
+indicators: { caps_lock: GP19 }
+...",
+    );
+    let free = available_pins(&document(&board).unwrap()).unwrap();
+    assert!(free.contains(&20));
+    assert!(inputs(&board).is_ok());
+    assert!(crate::flash::parse(&board).is_ok());
+    for pin in 10..=19 {
+        assert!(!free.contains(&pin), "GP{pin}");
+        let conflict = board.replace("GP32", &format!("GP{pin}"));
+        assert!(inputs(&conflict).is_err(), "GP{pin}");
+        assert!(crate::flash::parse(&conflict).is_err(), "GP{pin}");
+    }
+}
+
+#[test]
+fn malformed_pin_groups_cannot_hide_a_matrix_conflict() {
+    let board = include_str!("../tests/compile/rp2040.yaml");
+    for group in [
+        "buses: { spi0: GP1 }",
+        "encoder: [GP1, GP2]",
+        "leds: { chips: [GP1] }",
+        "lcd: GP1",
+        "flash: { cs: GP30 }",
+    ] {
+        assert!(
+            inputs(&board.replace("...", &format!("{group}\n..."))).is_err(),
+            "{group}"
+        );
+    }
 }
 
 #[test]

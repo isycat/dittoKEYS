@@ -3,11 +3,8 @@
 //! checkouts in target/ and a local keyboard-firmware checkout adjacent.
 //! The hooks below trace erase commands and flash stores. They model
 //! successful automatic writes, not programming timing, faults or power loss.
+use ctrl_emulator::cpu::{self, On, Reg, Rights};
 use std::fs;
-use unicorn_engine::{
-    RegisterARM as Reg, Unicorn,
-    unicorn_const::{Arch, HookType, Mode, Permission},
-};
 const NVM: u64 = 0x41004000;
 const MAIL: u64 = 0x20018040;
 const RET: u64 = 0x2001ffe0;
@@ -17,7 +14,7 @@ struct Nvm {
     erase: Vec<u64>,
     writes: Vec<(u64, usize)>,
 }
-type Cpu<'a> = Unicorn<'a, Nvm>;
+type Cpu = cpu::Cpu<Nvm>;
 fn word(b: &[u8], at: usize) -> u64 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as u64
 }
@@ -31,10 +28,10 @@ fn call(c: &mut Cpu, data: &[u8], command: u32, args: [u32; 3]) -> Vec<u32> {
         &m.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>(),
     )
     .unwrap();
-    c.reg_write(Reg::SP, word(data, 0)).unwrap();
-    c.reg_write(Reg::LR, RET | 1).unwrap();
-    let r = c.emu_start(word(data, 4), RET, 0, 2_000_000);
-    let pc = c.reg_read(Reg::PC).unwrap();
+    c.set_reg(Reg::Sp, word(data, 0));
+    c.set_reg(Reg::Lr, RET | 1);
+    let r = c.run(word(data, 4), RET, Some(2_000_000));
+    let pc = c.reg(Reg::Pc);
     let reply = c.mem_read_as_vec(MAIL, 36).unwrap();
     let words = (0..9)
         .map(|i| word(&reply, i * 4) as u32)
@@ -57,8 +54,7 @@ fn main() {
         md.windows(data.len()).position(|w| w == data).unwrap()
     );
     let qmk = fs::read("../keyboard-firmware/isycat/massdrop_ctrl_isycat_v12_emdash.bin").unwrap();
-    let mut c =
-        Unicorn::new_with_data(Arch::ARM, Mode::THUMB | Mode::MCLASS, Nvm::default()).unwrap();
+    let mut c = Cpu::new(Nvm::default());
     for (a, l) in [
         (0, 0x40000),
         (0x20000000, 0x20000),
@@ -67,10 +63,10 @@ fn main() {
         (0xe0000000, 0x10000),
         (0x800000, 0x10000),
     ] {
-        c.mem_map(a, l, Permission::ALL).unwrap();
+        c.mem_map(a, l, Rights::ALL);
     }
-    c.mem_map(0x41010000, 0x10000, Permission::ALL).unwrap();
-    c.mem_map(0x42000000, 0x10000, Permission::ALL).unwrap();
+    c.mem_map(0x41010000, 0x10000, Rights::ALL);
+    c.mem_map(0x42000000, 0x10000, Rights::ALL);
     c.mem_write(0x20018000, &data).unwrap();
     c.mem_write(0x4000, &qmk).unwrap();
     for (a, v) in [
@@ -82,20 +78,16 @@ fn main() {
     ] {
         c.mem_write(a, &v.to_le_bytes()).unwrap();
     }
-    c.add_mem_hook(HookType::MEM_WRITE, NVM, NVM + 0x3f, |c, _, a, _, v| {
-        if a == NVM + 4 && v == 0xa501 {
+    c.hook_memory(On::Write, NVM..=NVM + 0x3f, |c, access| {
+        if access.address == NVM + 4 && access.value == 0xa501 {
             let dst = word(&c.mem_read_as_vec(NVM + 0x14, 4).unwrap(), 0);
             c.get_data_mut().erase.push(dst);
             c.mem_write(dst & !8191, &[0xff; BLOCK]).unwrap();
         }
-        true
-    })
-    .unwrap();
-    c.add_mem_hook(HookType::MEM_WRITE, 0, 0x3ffff, |c, _, a, l, _| {
-        c.get_data_mut().writes.push((a, l));
-        true
-    })
-    .unwrap();
+    });
+    c.hook_memory(On::Write, 0..=0x3ffff, |c, access| {
+        c.get_data_mut().writes.push((access.address, access.size));
+    });
     let init = call(&mut c, &data, 0, [0; 3]);
     assert_eq!(
         init,

@@ -2,7 +2,7 @@
 //! scenario inputs, not measured flash timings. The ARM image itself polls
 //! NVMCTRL and consumes the simulated time. No host sleeps or skipped scans.
 use super::{CTRL, SEE};
-use crate::{Cpu, HookType, Machine};
+use crate::{Cpu, Machine, On};
 
 pub(super) fn delay(name: &str) -> u64 {
     std::env::var(name)
@@ -180,39 +180,32 @@ pub(super) fn configure(cpu: &mut Cpu, start: u64, bytes: usize, stat: u32) {
     // The device polls STATUS.READY for page writes and block erases, and
     // SEESTAT.BUSY for SmartEEPROM. Preserve AFIRST, SBLK, PSZ and LOAD.
     let register = CTRL + if see { 0x2c } else { 0x12 };
-    cpu.add_mem_hook(
-        HookType::MEM_READ,
-        register,
-        register,
-        move |cpu, _, _, _, _| {
-            let m = cpu.get_data_mut();
-            let now = m.elapsed_us();
-            let busy = &mut m.nvm.busy;
-            let Some(until) = busy.until else {
-                return true;
-            };
-            let waiting = now < until;
-            if waiting {
-                busy.polls += 1;
-            } else {
-                busy.until = None;
-            }
-            if see {
-                let value = stat | if busy.flushing { 0 } else { 2 } | if waiting { 4 } else { 0 };
-                cpu.mem_write(register, &value.to_le_bytes()).unwrap();
-            } else {
-                cpu.mem_write(register, &[if waiting { 0x10 } else { 0x11 }, 0])
-                    .unwrap();
-            }
-            true
-        },
-    )
-    .unwrap();
-    cpu.add_mem_hook(
-        HookType::MEM_READ,
-        start,
-        start + bytes as u64 - 1,
-        move |cpu, _, address, size, _| {
+    cpu.hook_memory(On::Read, register..=register, move |cpu, _| {
+        let m = cpu.get_data_mut();
+        let now = m.elapsed_us();
+        let busy = &mut m.nvm.busy;
+        let Some(until) = busy.until else {
+            return;
+        };
+        let waiting = now < until;
+        if waiting {
+            busy.polls += 1;
+        } else {
+            busy.until = None;
+        }
+        if see {
+            let value = stat | if busy.flushing { 0 } else { 2 } | if waiting { 4 } else { 0 };
+            cpu.mem_write(register, &value.to_le_bytes()).unwrap();
+        } else {
+            cpu.mem_write(register, &[if waiting { 0x10 } else { 0x11 }, 0])
+                .unwrap();
+        }
+    });
+    cpu.hook_memory(
+        On::Read,
+        start..=start + bytes as u64 - 1,
+        move |cpu, access| {
+            let (address, size) = (access.address, access.size);
             let n = &mut cpu.get_data_mut().nvm;
             assert!(n.busy.until.is_none(), "journal read while NVM busy");
             // All fixtures target slot zero. Require a full CPU read after
@@ -225,10 +218,8 @@ pub(super) fn configure(cpu: &mut Cpu, start: u64, bytes: usize, stat: u32) {
                     n.busy.readback[word / 64] |= 1u64 << (word % 64);
                 }
             }
-            true
         },
-    )
-    .unwrap();
+    );
 }
 
 // Fill both erase blocks with valid successive snapshots. The last slot

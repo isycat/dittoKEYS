@@ -13,8 +13,10 @@ Specify `chip: rp2040` or `chip: rp2350` with `package: A` or `package: B`
 for RP2350. List pins as GP numbers in `matrix.strobe` and `matrix.read`.
 Set `diodes: col_to_row`, a positive `settle` duration and a `release`
 duration in microseconds, including the unit suffix. The compiler reserves
-declared bus signals, knob contacts, LED control pins and any additional
-`reserved_pins`. Include onboard connections that must remain untouched.
+declared bus signals, knob contacts, LED control pins, external `flash.cs`
+and the LCD's `cs`, `dc`, `reset` and `backlight`. The named values in
+`leds.chips`, `switches`, `charge` and `indicators` are GPIOs. Put any
+other onboard connections that must remain untouched in `reserved_pins`.
 
 When the board's flash geometry is known, add its [UF2 settings](../firmware-image/README.md#export-and-verify-rp2040-or-rp2350-uf2)
 under `uf2` in the same file. Pin selection, scanner generation and UF2

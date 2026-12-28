@@ -57,7 +57,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         string(&board["name"]),
         keys.len()
     );
-    let mut widths = vec![1.0; count];
+    let mut shapes = vec![(1., 1., None); count];
     let mut positions = Vec::new();
     let mut ids = std::collections::BTreeMap::new();
     let mut used = vec![false; count];
@@ -70,14 +70,30 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         used[i] = true;
         ids.insert(id, i);
         let (x, y) = (number(&key["at"][0]), number(&key["at"][1]));
-        let w = if key["w"].is_badvalue() {
-            1.0
-        } else {
-            number(&key["w"])
+        let dim = |name: &str, default| {
+            if key[name].is_badvalue() {
+                default
+            } else {
+                number(&key[name])
+            }
         };
-        widths[i] = w;
+        let (w, h) = (dim("w", 1.), dim("h", 1.));
+        assert!(w > 0. && h > 0., "invalid size for {id}");
+        let secondary = if ["x2", "y2", "w2", "h2"]
+            .iter()
+            .any(|name| !key[*name].is_badvalue())
+        {
+            let (w2, h2) = (dim("w2", w), dim("h2", h));
+            assert!(w2 > 0. && h2 > 0., "invalid second rectangle for {id}");
+            Some([dim("x2", 0.), dim("y2", 0.), w2, h2])
+        } else {
+            None
+        };
+        shapes[i] = (w, h, secondary);
         positions.push((y, x, i));
-        out += &format!("keyboard_core::Key{{id:{id:?},index:{i},x:{x:?},y:{y:?},width:{w:?}}},");
+        out += &format!(
+            "keyboard_core::Key{{id:{id:?},index:{i},x:{x:?},y:{y:?},width:{w:?},height:{h:?},secondary:{secondary:?}}},"
+        );
     }
     positions.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let map = parse(map);
@@ -221,7 +237,7 @@ pub fn generate(board: &str, layout: &str, map: &str) {
         via::export(
             &board,
             &positions,
-            &widths,
+            &shapes,
             &texts,
             &custom,
             (rows, cols),
@@ -304,6 +320,7 @@ fn builtin(name: &str) -> Option<u16> {
         "F22" => 0x71,
         "F23" => 0x72,
         "F24" => 0x73,
+        "NonUsBackslash" => 0x64,
         "App" => 0x65,
         "Ctrl+Transparent" => 0x101,
         "Ctrl+Keypad5" => 0x15d,
@@ -366,8 +383,12 @@ fn ms(y: &Yaml) -> u32 {
 }
 mod migrations;
 
-pub fn settings(board: &str, layout: &str, board_features: &str, features: &str, keymap: &str) {
-    let map = parse(keymap);
+/// Compile the shared input engine and text timings independently of board-specific features.
+pub fn engine_settings(board: &str, features: &str, keymap: &str) -> String {
+    engine_settings_for(&parse(board), &parse(features), &parse(keymap))
+}
+
+fn engine_settings_for(b: &Yaml, f: &Yaml, map: &Yaml) -> String {
     let altgr = &map["layers"]["altgr"];
     let enabled = altgr["enabled"].as_bool().unwrap_or(true);
     let plain = altgr["plain_right_alt"].as_bool().unwrap_or(false);
@@ -383,8 +404,6 @@ pub fn settings(board: &str, layout: &str, board_features: &str, features: &str,
         None | Some("nothing") => false,
         _ => panic!("tap_alone must be nothing or RAlt"),
     };
-    let b = parse(board);
-    let f = parse(features);
     let debounce = ms(&b["matrix"]["debounce"]["time"]);
     let th = &f["tap_hold"];
     let td = &f["tap_dance"]["pause"];
@@ -424,16 +443,36 @@ pub fn settings(board: &str, layout: &str, board_features: &str, features: &str,
     );
     let w = &f["type_text"]["windows"];
     let lock = &w["num_lock"];
-    let game = &f["custom"]["settings"]["game"]["items"];
-    let toggle = |name: &str| game[name]["default"].as_bool().unwrap();
     let host = match string(&f["type_text"]["host"]) {
         "windows" => "Windows",
         "linux" => "Linux",
         "macos" => "Mac",
         name => panic!("Unknown host {name}"),
     };
-    let out=out+&format!("pub const TIMING:keyboard_core::typing::Timing=keyboard_core::typing::Timing{{host:keyboard_core::typing::Host::{host},key_ms:{},confirm_ms:{},restore_ms:{}}};
- pub const GAME:game_mode::GameMode=game_mode::GameMode{{active:false,follow:{},swap:{},target:{},bypass:{},led:{}}};",ms(&w["key_delay"]),ms(&lock["confirm_with_host"]),ms(&lock["restore_after"]),toggle("follow_num_lock"),toggle("f1_swap"),chord(&game["f1_target"]["default"]),toggle("bypass"),toggle("led"));
+    out + &format!(
+        "pub const TIMING:keyboard_core::typing::Timing=keyboard_core::typing::Timing{{host:keyboard_core::typing::Host::{host},key_ms:{},confirm_ms:{},restore_ms:{}}};",
+        ms(&w["key_delay"]),
+        ms(&lock["confirm_with_host"]),
+        ms(&lock["restore_after"])
+    )
+}
+
+pub fn settings(board: &str, layout: &str, board_features: &str, features: &str, keymap: &str) {
+    let b = parse(board);
+    let f = parse(features);
+    let out = engine_settings_for(&b, &f, &parse(keymap));
+    let remaps = &f["remaps"];
+    let game = &f["custom"]["settings"]["game"]["items"];
+    let toggle = |name: &str| game[name]["default"].as_bool().unwrap();
+    let out = out
+        + &format!(
+            "\n pub const GAME:game_mode::GameMode=game_mode::GameMode{{active:false,follow:{},swap:{},target:{},bypass:{},led:{}}};",
+            toggle("follow_num_lock"),
+            toggle("f1_swap"),
+            chord(&game["f1_target"]["default"]),
+            toggle("bypass"),
+            toggle("led")
+        );
     let paint = &f["lighting"]["paint"]["palette"];
     let group_labels: Vec<_> = remaps["groups"]
         .as_hash()

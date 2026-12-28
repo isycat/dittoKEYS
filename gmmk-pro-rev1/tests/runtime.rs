@@ -188,8 +188,22 @@ fn fn_layer_controls_knob_and_only_notifies_bootloader_request() {
     r.change("fn", false);
     r.change("knob", false);
     r.change("fn", true);
-    r.change("backslash", true);
-    r.change("backslash", false);
+    r.change(
+        if cfg!(feature = "iso") {
+            "non_us_backslash"
+        } else {
+            "backslash"
+        },
+        true,
+    );
+    r.change(
+        if cfg!(feature = "iso") {
+            "non_us_backslash"
+        } else {
+            "backslash"
+        },
+        false,
+    );
     r.change("fn", false);
     assert_eq!(r.keys.layer(), 0);
     for (i, usage) in [0xe2, 0, 0xb6, 0, 0xb5, 0, 0xcd, 0].into_iter().enumerate() {

@@ -290,6 +290,30 @@ fn advertising_reselect_and_usb_do_not_replay_typed_data() {
 }
 
 #[test]
+fn same_slot_wait_begins_when_the_temporary_profile_reaches_uart() {
+    let start = u32::MAX - 1000;
+    let mut r = bluetooth(start);
+    rx(&mut r, start + 1, &[0x5b, 0x31, 0x8c]);
+    let key = Button::Select(Slot::One);
+    r.button(key, true, start + 2).unwrap();
+    assert_eq!(r.poll(start + 2, |_| false), Transmission::Busy);
+    r.button(key, false, start + 10).unwrap();
+    // Busy for longer than the entire interval. The temporary profile
+    // must still go out first, then remain selected across timer wrap.
+    let sent = start + 800;
+    send(&mut r, sent, &[0xa6, 0x32, 0xd8]);
+    deliver(&mut r, sent + 10, &[0xa6, 0x32, 0xd8]);
+    rx(&mut r, sent + 11, &[0x5b, 0x32, 0x8d]);
+    assert_eq!(r.status().state, State::Linking);
+    assert_eq!(
+        r.poll(sent.wrapping_add(699), |_| panic!()),
+        Transmission::Idle
+    );
+    assert_eq!(r.consumer(0xe9), Err(QueueError::Switching));
+    deliver(&mut r, sent.wrapping_add(700), &[0xa6, 0x31, 0xd7]);
+}
+
+#[test]
 fn backpressure_never_silently_drops_the_release() {
     let mut r = bluetooth(0);
     for n in 1..=23 {

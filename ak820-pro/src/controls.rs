@@ -42,7 +42,7 @@ impl Panel {
     }
 }
 
-/// Fn+knob and Mac knob. The default Windows base layer uses Play / Next.
+/// Stock knob press. A custom map may replace this with Play / Next.
 pub const MUTE: u16 = 0xe2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

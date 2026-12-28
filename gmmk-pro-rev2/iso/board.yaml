@@ -1,0 +1,23 @@
+---
+name: GMMK Pro rev2 ISO
+id: gmmk-pro-rev2-iso
+chip: wb32f3g71
+bootloader: wb32-dfu
+usb: { vid: 0x320F, pid: 0x5044, release: 0.0.2 }
+matrix:
+  strobe: [PB0, PB1, PB2, PB3, PB4, PB5, PB6, PB7, PB8, PB9, PB10]
+  read: [PA0, PA1, PA2, PA3, PA4, PA8, PA9, PA10]
+  debounce: { time: 5ms }
+  diodes: col_to_row
+  settle: 1us
+  release: 30us
+encoder: { a: PC15, b: PC14, press: knob }
+buses:
+  qspi: { sck: PA5, mosi: PA6, miso: PA7 }
+flash: { bus: qspi, cs: PB12 }
+leds:
+  driver: aw20216s
+  bus: qspi
+  enable: PC13
+  chips: { a: PB13, b: PB14 }
+...

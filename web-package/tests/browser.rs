@@ -6,6 +6,11 @@ use std::{path::Path, process::Command};
 #[ignore = "requires target/web, Node.js 20+ and the DITTOKEYS_BUNDLE used to build it"]
 fn packaged_configurator() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let web = root.join("target/web");
+    let html = std::fs::read_to_string(web.join("index.html")).unwrap();
+    assert!(html.contains(r#"rel="icon" type="image/png" href="./dittoKEYS.png""#));
+    let icon = std::fs::read(web.join("dittoKEYS.png")).unwrap();
+    assert!(icon == include_bytes!("../../configurator/icons/dittoKEYS.png"));
     let bundle = std::env::var_os("DITTOKEYS_BUNDLE").expect("missing firmware bundle");
     // Load the actual generated bindings in memory. Only expose the import
     // factory to the test so it can instantiate without starting a browser UI.

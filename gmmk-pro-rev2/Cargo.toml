@@ -1,0 +1,41 @@
+[package]
+name = "gmmk-pro-rev2"
+version = "0.1.0"
+edition = "2024"
+description = "Glorious GMMK Pro rev2 ANSI and ISO matrix, layout and lighting"
+
+[workspace]
+
+[dependencies]
+gmmk-pro = "0.1.0"
+aw20216s = "0.1.0"
+keyboard-core = "0.1.0"
+wb32f3g71 = "0.1.0"
+
+[build-dependencies]
+gmmk-pro = "0.1.0"
+keyboard-config = "0.1.0"
+wb32f3g71 = { version = "0.1.0", features = ["build"] }
+
+[features]
+iso = []
+via = ["gmmk-pro/via", "keyboard-core/via", "keyboard-config/via"]
+firmware = ["gmmk-pro/usb", "wb32f3g71/usb", "dep:cortex-m-rt"]
+
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m-rt = { version = "0.7", optional = true }
+
+[[example]]
+name = "keyboard"
+required-features = ["firmware"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+
+[patch.crates-io]
+gmmk-pro = { path = "../gmmk-pro" }
+aw20216s = { path = "../aw20216s" }
+keyboard-core = { path = "../keyboard-core" }
+keyboard-config = { path = "../keyboard-config" }
+wb32f3g71 = { path = "../wb32f3g71" }

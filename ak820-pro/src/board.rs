@@ -9,6 +9,18 @@ pub struct Pin {
     pub port: u8,
     pub bit: u8,
 }
+impl Pin {
+    pub(crate) const fn bank(self) -> sn32f290::Port {
+        use sn32f290::Port;
+        match self.port {
+            b'A' => Port::A,
+            b'B' => Port::B,
+            b'C' => Port::C,
+            b'D' => Port::D,
+            _ => panic!("GPIO ports checked at build time"),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Lcd {
     pub madctl: u8,

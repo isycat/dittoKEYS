@@ -129,8 +129,7 @@ pub fn install(ui: Ui) {
         };
         if !ui.with(|s| {
             (s.page == Page::Keymap
-                || (s.page == Page::Lighting
-                    && s.painting
+                || (s.painting()
                     && s.paint_until
                         .is_some_and(|until| compost_ui::time::Instant::now() < until)))
                 && !s.busy

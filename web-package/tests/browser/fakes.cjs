@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fixture = require(process.argv[2]);
 const via = require(process.argv[3]);
 const usb = {usbVendorId: 0x03eb, usbProductId: 0x6124};
+const serialBufferSize = 1024 * 1024;
+const writtenBySession = [];
 const raw = {vendorId: 0x04d8, productId: 0xeed2, usagePage: 0xff60, usage: 0x61};
 const stalled = () => new Promise(() => {});
 let mode, opened, closed, reports, listener, selections, sessions;
@@ -27,13 +29,18 @@ const serial = {
                 if (closed && mode === 'unplugged') throw new DOMException('Disconnected', 'NetworkError');
                 sessions++;
                 closed = false;
-                assert.deepEqual(opts, {baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none'});
+                assert.deepEqual(opts, {
+                    baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none',
+                    flowControl: 'none', bufferSize: serialBufferSize
+                });
+                writtenBySession.push(0);
                 opened = true;
                 this.readable = new ReadableStream({start(c) { reader = c; }});
                 this.writable = new WritableStream({
                     write(data) {
                         reports++;
                         if (mode === 'firmware') {
+                            writtenBySession[sessions - 1] += data.byteLength;
                             const reply = fixture.monitor_packet(data);
                             for (let i = 0; i < reply.length; i += 61) reader.enqueue(reply.slice(i, i + 61));
                             return;
@@ -56,14 +63,22 @@ const serial = {
 };
 
 const hid = {
+    async getDevices() {
+        if (mode === 'revoked') return [];
+        return this.devices();
+    },
     async requestDevice(options) {
         assert.deepEqual(options, {filters: [raw]});
+        assert.notEqual(mode, 'resume', 'automatic connection must never prompt');
         if (session) assert.equal(++selections, 1);
         if (mode === 'denied') throw new DOMException('Denied', 'NotAllowedError');
         if (mode === 'cancelled') return [];
+        return this.devices();
+    },
+    devices() {
         const standard = {...raw, collections: [{usagePage: 1, usage: 6}]};
         const device = {
-            ...raw, collections: [raw], opened,
+            ...raw, productName: mode === 'replacement' ? 'Other' : 'CTRL', collections: [raw], opened,
             async open() { assert(!opened); opened = true; },
             async close() {
                 closed = true;
@@ -112,10 +127,11 @@ globalThis.install = (kind, scenario) => {
     mode = scenario;
     reports = 0;
     selections = sessions = 0;
+    writtenBySession.length = 0;
     opened = mode === 'opened';
     closed = false;
     globalThis.isSecureContext = mode !== 'insecure';
-    const navigator = {userActivation: {isActive: mode !== 'inactive'}};
+    const navigator = {userActivation: {isActive: !['inactive', 'resume'].includes(mode)}};
     if (mode !== 'missing') navigator[kind] = kind === 'hid' ? hid : serial;
     Object.defineProperty(globalThis, 'navigator', {configurable: true, value: navigator});
 };
@@ -142,6 +158,7 @@ function sessionReply(data) {
     if (mode === 'interruption' && cmd === 0xd4 && data[1] !== 0)
         throw new DOMException('Disconnected', 'NetworkError');
     const reply = (mode === 'via' ? via.via_reply : fixture.native_reply)(data);
+    if (mode === 'legacy' && [0xd0, 0xd6].includes(cmd)) reply[28] = 3;
     if (mode === 'bad-readback' && cmd === 0xd3 && session.commands.includes(0xd5)
         && data[1] === 0 && data[2] === 0) reply[4] ^= 1;
     if (cmd === 0xd0) {
@@ -155,18 +172,21 @@ globalThis.session_closed = async () => {
     await session.done;
     const commands = session.commands;
     assert(opened && closed && !listener);
-    assert.equal(selections, 1);
+    assert.equal(selections, mode === 'resume' ? 0 : 1);
     if (['via', 'layout', 'version'].includes(mode)) {
         assert.deepEqual(commands, [0xd0]);
     } else {
         const count = cmd => commands.filter(c => c === cmd).length;
-        const committed = ['commit', 'bad-readback'].includes(mode);
+        const committed = ['commit', 'bad-readback', 'legacy'].includes(mode);
         const upload = committed || ['stale', 'failed-save'].includes(mode);
         const chunks = Math.ceil(1952 / 28);
         assert.equal(count(0xd7), 1);
         assert.equal(count(0xd3), committed ? 2 * chunks : chunks);
-        assert.equal(count(0xd4), upload ? chunks : mode === 'interruption' ? 2 : 0);
+        // The first live edit touches one key and the separate edge paint
+        // extension. A second key changes before the first acknowledgement.
+        assert.equal(count(0xd4), upload ? chunks : mode === 'live' ? 3 : mode === 'interruption' ? 2 : 0);
         assert.equal(count(0xd5), upload ? 1 : 0);
+        assert.equal(count(0xd8), mode === 'live' ? 2 : 0);
     }
     session = undefined;
 };
@@ -183,6 +203,16 @@ fixture.session_exercise().then(() => via.exercise_probe()).then(() => fixture.e
         assert.equal(selections, 2);
         assert.equal(sessions, 4);
         assert(closed);
-        console.log('Web Serial review, install and restore passed with', reports, 'stream writes');
+        for (const n of writtenBySession) assert(n > 0 && n < serialBufferSize);
+        console.log('Web Serial review, install and restore passed with', reports,
+            'stream writes, bytes per session:', writtenBySession);
+        for (const fault of ['transient', 'persistent', 'adjacent']) {
+            install('serial', 'firmware');
+            await fixture.serial_helper_review(fault === 'persistent', fault === 'adjacent');
+            assert.equal(selections, 1);
+            assert.equal(sessions, 1);
+            assert(closed);
+            console.log('Web Serial helper corruption', fault, fault === 'transient' ? 'repaired' : 'rejected');
+        }
     })
     .then(() => require('./backup.cjs')(fixture)).finally(() => clearTimeout(watchdog));

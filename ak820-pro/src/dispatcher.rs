@@ -59,6 +59,7 @@ const DEFAULT_WINDOW: u8 = 30;
 /// Feed events in scan order. On Full retry the same event before accepting
 /// another input. Mode changes always take priority over a backed-up queue.
 pub struct Dispatcher {
+    pub(crate) map: &'static board::Map,
     radio: Radio,
     panel: Panel,
     knob: Knob,
@@ -83,9 +84,21 @@ pub struct Dispatcher {
 
 impl Dispatcher {
     pub fn new(panel: Panel, knob: Knob, saved: Slot, timing: TextTiming, now: u32) -> Self {
+        Self::with_keymap(&board::DEFAULT, panel, knob, saved, timing, now)
+    }
+
+    pub fn with_keymap(
+        map: &'static board::Map,
+        panel: Panel,
+        knob: Knob,
+        saved: Slot,
+        timing: TextTiming,
+        now: u32,
+    ) -> Self {
         let mut radio = Radio::new(saved, now);
         radio.mode(panel.mode, now);
         Self {
+            map,
             radio,
             panel,
             knob,
@@ -134,6 +147,10 @@ impl Dispatcher {
     #[must_use]
     pub fn receive(&mut self, byte: u8, now: u32) -> Option<[u8; 3]> {
         self.radio.receive(byte, now)
+    }
+
+    pub(crate) fn line_error(&mut self) {
+        self.radio.rx = Default::default();
     }
 
     pub fn set_panel(&mut self, panel: Panel) {
@@ -290,7 +307,7 @@ impl Dispatcher {
             Platform::Windows => (0, 2),
             Platform::Mac => (3, 4),
         };
-        let button = match board::DEFAULT.keys[function][index].code {
+        let button = match self.map.keys[function][index].code {
             legacy::BT1 => Some(Button::Select(Slot::One)),
             legacy::BT2 => Some(Button::Select(Slot::Two)),
             legacy::BT3 => Some(Button::Select(Slot::Three)),
@@ -300,7 +317,7 @@ impl Dispatcher {
         };
         if (row, col) == board::KNOB {
             let layer = if layers.function { function } else { base };
-            let code = board::DEFAULT.keys[layer][index].code;
+            let code = self.map.keys[layer][index].code;
             if down && code == legacy::PLAY_NEXT {
                 self.play_next(now)?;
             } else if down && code != 0xa8 {
@@ -335,7 +352,7 @@ impl Dispatcher {
             if !layers.swedish {
                 return Ok(false);
             }
-            let Some(text) = board::DEFAULT.keys[1][index].text(layers.shift) else {
+            let Some(text) = self.map.keys[1][index].text(layers.shift) else {
                 return Ok(false);
             };
             if text.chars().count() > self.available() {

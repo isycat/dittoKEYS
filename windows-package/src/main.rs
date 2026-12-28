@@ -76,7 +76,10 @@ fn publish(dist: &Path, bytes: &[u8]) -> Result<()> {
     }
     for entry in fs::read_dir(dist)? {
         let entry = entry?;
-        if entry.file_name() != EXE || !entry.file_type()?.is_file() {
+        // A portable installation can already have a local pairing. Leave
+        // that record untouched when replacing the executable in place.
+        let name = entry.file_name();
+        if (name != EXE && name != "dittoKEYS.paired") || !entry.file_type()?.is_file() {
             return Err(format!(
                 "Unexpected {}. Use an empty packaging directory.",
                 entry.path().display()
@@ -93,6 +96,23 @@ fn publish(dist: &Path, bytes: &[u8]) -> Result<()> {
         return Err(e.into());
     }
     Ok(())
+}
+
+#[test]
+fn updating_a_portable_install_preserves_pairing() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("portable-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let pair = dir.join("dittoKEYS.paired");
+    fs::write(&pair, b"example").unwrap();
+    publish(&dir, b"first").unwrap();
+    publish(&dir, b"second").unwrap();
+    assert_eq!(fs::read(&pair).unwrap(), b"example");
+    assert_eq!(fs::read(dir.join(EXE)).unwrap(), b"second");
+    fs::remove_file(pair).unwrap();
+    fs::remove_file(dir.join(EXE)).unwrap();
+    fs::remove_dir(dir).unwrap();
 }
 
 fn invalid() -> io::Error {

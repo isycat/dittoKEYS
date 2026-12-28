@@ -1,15 +1,42 @@
-# GMMK Pro rev1 ANSI
+# GMMK Pro rev1
 
-This board crate describes the original STM32F303 ANSI keyboard. It compiles
+This board crate describes the original STM32F303 keyboard.
+The default plate is ANSI. Enable `iso` for the ISO plate. It compiles
 the switch matrix, key positions, generic keymap, optional VIA layout and
 two AW20216S PWM buffers. The knob press is a switch without a key LED.
 VIA can change clockwise and counterclockwise bindings independently.
 The [input driver](src/input.rs) scans all eleven rows and reads both knob
 contacts. It resolves a full turn step through the active layer's current
-parent chain. The [runtime](src/runtime.rs) feeds this input to the shared
-keyboard engine and queues boot keyboard and consumer reports. The MCU
-entry point, USB endpoint driver, physical storage backend and ROM DFU transport
-still need integration. This crate does not yet produce a flashable image.
+parent chain. The [runtime](../gmmk-pro/src/runtime.rs) feeds this input to the shared
+keyboard engine and queues boot keyboard and consumer reports.
+
+## Firmware and offline replay
+
+The [keyboard example](examples/keyboard.rs) links a generic STM32F303xC
+application with USB keyboard and consumer interfaces, lock lights,
+optional VIA raw HID and Fn + backslash to request ROM DFU. ISO uses
+the backslash beside left Shift. This example keeps edits in RAM.
+It has no physical persistence or update transport. It has only been
+tested in software and is not qualified for physical flashing.
+
+From the repository root in PowerShell, use the same target directory
+for the standalone board and emulator crates.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'target'
+cargo build --manifest-path gmmk-pro-rev1/Cargo.toml --release --example keyboard --features firmware,via --target thumbv7em-none-eabihf --locked
+cargo run --manifest-path emulator/Cargo.toml --release --example gmmk_pro --locked -- target/thumbv7em-none-eabihf/release/examples/keyboard --via
+```
+
+Add `iso` to the firmware features and `--iso` to the emulator arguments
+for the ISO plate. Remove `via` and `--via` together for keyboard and
+consumer reports only. The interpreter runs the linked Thumb code with
+simulated clock, GPIO, USB packet RAM, SPI status and reset registers.
+It checks device and configuration descriptors, Esc press/release, the
+extra PWM page after a Caps Lock report and, with VIA, a live remap of
+Esc to A. The final bootloader gesture must request a software reset.
+The second boot uses a synthetic ROM vector and stops at handoff.
+These checks do not exercise ROM code, real USB timing or flash writes.
 
 ## Runtime integration
 
@@ -48,7 +75,7 @@ still need integration. This crate does not yet produce a flashable image.
 
 ## Saving VIA edits
 
-The [storage adapter](src/storage.rs) requires the `via` feature. Supply
+The [storage adapter](../gmmk-pro/src/storage.rs) requires the `via` feature. Supply
 two independent slots through `runtime::storage::Storage`. Call
 `keyboard.restore(&mut store)` before scanning. A fresh store returns
 `Ok(false)` and keeps the application defaults. After a successful edit
@@ -85,7 +112,8 @@ The matrix, LED routing and pin assignments follow the
 [rev1 ANSI hardware data](https://github.com/qmk/qmk_firmware/tree/3d4da6de29c8635c9cd232ce456d8fec8d31921b/keyboards/gmmk/pro/rev1/ansi)
 and the [shared pin definitions](https://github.com/qmk/qmk_firmware/blob/3d4da6de29c8635c9cd232ce456d8fec8d31921b/keyboards/gmmk/pro/config.h).
 Credit to Glorious and Gigahawk. The reference VIA file confirms 320F:5044
-and the 11 by 8 matrix. The ISO plate needs its own layout. The rev2 uses
+and the 11 by 8 matrix. The [ISO layout](../gmmk-pro/iso/hardware_layout.yaml)
+uses the extra switch beside left Shift and a two-row Enter key. The rev2 uses
 a different MCU and bootloader.
 
 ## LED output

@@ -62,7 +62,8 @@ impl Transfer {
             script.len() as u64 * 2 + 60
         };
         t.end_us = (t.press_ms + 180) * 1000;
-        if !qmk && mode.ends_with("via") && !reboot {
+        // VIA saves and the combined build's D8 paint edit wait for idle time.
+        if !qmk && (mode.ends_with("via") || mode == "both-native") && !reboot {
             t.end_us += 1_050_000;
         }
         t.script = Some(script);
@@ -165,6 +166,13 @@ impl Transfer {
         self.pending = false;
         if let Some(script) = &mut self.script {
             let (command, expected) = script.pop_front().unwrap();
+            if command[0] == 0xd6 {
+                // Uptime, ADC and power telemetry vary between frames.
+                assert_eq!(p[0], 0xd6);
+                assert_eq!(p[28] & 15, expected[28], "live edit capabilities");
+                assert_eq!(p[31] & 0x70, expected[31], "live edit storage status");
+                return;
+            }
             assert_eq!(
                 p, expected,
                 "live layout transaction {} ({command:02x?})",
@@ -193,7 +201,7 @@ impl Transfer {
                 assert_eq!(p[13], 1);
                 assert_eq!(u16::from_le_bytes([p[18], p[19]]) as usize, SIZE);
                 assert_eq!(p[20..24], digest(DOCS[1]));
-                assert_eq!(p[28] & 3, 3, "macro and commit guard flags");
+                assert_eq!(p[28] & 7, 7, "macro, commit guard and live edit flags");
                 if info { Directory } else { Commit }
             }
             Directory => {

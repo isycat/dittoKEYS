@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "isycat-ak820-pro"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+via = ["ak820-pro/via", "keyboard-config/via", "keyboard-core/via"]
+
+[dependencies]
+keyboard-core = { path = "../../keyboard-core" }
+ak820-pro = { path = "../../ak820-pro" }
+sn32f290 = { path = "../../sn32f290" }
+
+[build-dependencies]
+keyboard-config = { path = "../../keyboard-config" }
+yaml-rust = "0.4.5"
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+serde_json = "1"
+
+[patch.crates-io]
+keyboard-core = { path = "../../keyboard-core" }
+keyboard-config = { path = "../../keyboard-config" }
+sn32f290 = { path = "../../sn32f290" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

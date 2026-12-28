@@ -37,6 +37,15 @@ const DOCUMENTS: [u8; 32] = {
     }
     reply
 };
+#[cfg(feature = "native")]
+#[derive(Default)]
+enum Snapshot {
+    #[default]
+    Idle,
+    Read,
+    Write,
+    Patch([u8; 4]),
+}
 pub struct Session {
     #[cfg(feature = "via")]
     upload: crate::via_macros::Upload,
@@ -45,7 +54,7 @@ pub struct Session {
     #[cfg(feature = "native")]
     next: usize,
     #[cfg(feature = "native")]
-    snapshot: u8,
+    snapshot: Snapshot,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -57,7 +66,7 @@ impl Default for Session {
             #[cfg(feature = "native")]
             next: 0,
             #[cfg(feature = "native")]
-            snapshot: 0,
+            snapshot: Snapshot::Idle,
         }
     }
 }
@@ -72,8 +81,8 @@ pub struct Status {
     pub game: bool,
 }
 impl Session {
-    /// Validate D5 into an inactive configuration. Only swap it into use
-    /// after the journal has verified the entire record.
+    /// Validate into an inactive configuration. D8 can swap immediately.
+    /// D5 must wait until the journal has verified the entire record.
     #[cfg(feature = "native")]
     #[inline(never)]
     pub fn prepare_commit(
@@ -84,42 +93,52 @@ impl Session {
         status: Status,
         persist: impl FnOnce(&[u8]) -> bool,
     ) -> bool {
-        let valid = p[0] == 0xd5
-            && self.snapshot == 0xd4
-            && self.next == SIZE
-            && p[5] <= 2
-            && p[1..5] == digest(&self.bytes).to_le_bytes();
-        self.snapshot = 0;
-        if valid
-            && p[6] == 1
-            && c.encode()
-                .is_none_or(|current| digest(&current).to_le_bytes() != p[7..11])
+        let base = match (p[0], core::mem::take(&mut self.snapshot)) {
+            (0xd5, Snapshot::Write) if self.next == SIZE => None,
+            (0xd8, Snapshot::Patch(base)) if p[6] == 1 => Some(base),
+            _ => {
+                p[0] = 0xff;
+                return false;
+            }
+        };
+        if p[5] > 2 || p[1..5] != digest(&self.bytes).to_le_bytes() {
+            p[0] = 0xff;
+            return false;
+        }
+        if p[6] == 1
+            && (base.is_some_and(|start| start != p[7..11])
+                || c.encode()
+                    .is_none_or(|current| digest(&current).to_le_bytes() != p[7..11]))
         {
             p[0] = 0xfd;
             return false;
         }
-        if valid {
-            *candidate = Config::default();
-            if candidate.read_snapshot(&self.bytes).is_none() {
-                p[0] = 255;
-                return false;
-            }
-            candidate.game.active = match p[5] {
-                1 | 2 if !candidate.game.follow => p[5] == 2,
-                _ => status.game,
-            };
-            if !persist(&self.bytes) {
-                p[0] = 0xfe;
-                return false;
-            }
-
-            return true;
+        *candidate = Config::default();
+        // D8's echo replaces a full readback. Reject ignored padding or legacy
+        // encodings that would produce a different digest on the next edit.
+        if candidate.read_snapshot(&self.bytes).is_none()
+            || (base.is_some() && candidate.encode().as_ref() != Some(&self.bytes))
+        {
+            p[0] = 0xff;
+            return false;
         }
-        p[0] = 255;
-        return false;
+        candidate.game.active = match p[5] {
+            1 | 2 if !candidate.game.follow => p[5] == 2,
+            _ => status.game,
+        };
+        let accepted = if base.is_some() {
+            status.flags & (1 << 4) == 0
+        } else {
+            persist(&self.bytes)
+        };
+        if !accepted {
+            p[0] = 0xfe;
+        }
+        accepted
     }
 
-    /// Uploads are staged in order. Only the final command can change running settings.
+    /// Synchronous host adapter. Firmware reuses its inactive buffer and
+    /// calls prepare_commit directly to avoid another Config on the stack.
     pub fn request(
         &mut self,
         c: &mut Config,
@@ -127,6 +146,22 @@ impl Session {
         status: Status,
         persist: impl FnOnce(&[u8]) -> bool,
     ) -> bool {
+        #[cfg(feature = "native")]
+        if matches!(p[0], 0xd5 | 0xd8) {
+            let mut candidate = Config::default();
+            if self.prepare_commit(c, &mut candidate, p, status, persist) {
+                *c = candidate;
+                return true;
+            }
+            return false;
+        }
+        #[cfg(not(feature = "native"))]
+        let _ = persist;
+        self.transfer(c, p, status)
+    }
+
+    /// Handle status, staged transfers and VIA commands without committing.
+    pub fn transfer(&mut self, c: &mut Config, p: &mut [u8; 32], status: Status) -> bool {
         #[cfg(feature = "native")]
         match p[0] {
             0xd7 => {
@@ -143,12 +178,12 @@ impl Session {
                 p[18..20].copy_from_slice(&(SIZE as u16).to_le_bytes());
                 p[20..24].copy_from_slice(&LAYOUT_ID.to_le_bytes());
                 p[24..28].copy_from_slice(&status.uptime.to_le_bytes());
-                p[28] = 3; // Macro extension and optional compare-before-commit
+                p[28] = 7 | crate::EDGE_PAINT; // Macros, guarded commit, live patches and edge paint
                 p[29..31].copy_from_slice(&status.adc.to_le_bytes());
                 p[31] = status.flags;
                 if p[0] == 0xd0 {
                     self.next = 0;
-                    self.snapshot = 0;
+                    self.snapshot = Snapshot::Idle;
                 }
                 return false;
             }
@@ -156,17 +191,22 @@ impl Session {
                 #[cfg(feature = "via")]
                 self.upload.cancel();
                 self.next = 0;
-                self.snapshot = 0;
-                if p[1] == 0 {
+                self.snapshot = Snapshot::Idle;
+                if p[1] == 0 || (p[1] == 2 && &p[2..14] == SIGNATURE) {
                     let Some(bytes) = c.encode() else {
                         p[0] = 255;
                         return false;
                     };
                     self.bytes = bytes;
-                    self.snapshot = 0xd3;
-                    p[2..6].copy_from_slice(&digest(&self.bytes).to_le_bytes());
+                    let base = digest(&self.bytes).to_le_bytes();
+                    p[2..6].copy_from_slice(&base);
+                    self.snapshot = if p[1] == 0 {
+                        Snapshot::Read
+                    } else {
+                        Snapshot::Patch(base)
+                    };
                 } else if p[1] == 1 && &p[2..14] == SIGNATURE {
-                    self.snapshot = 0xd4
+                    self.snapshot = Snapshot::Write
                 } else {
                     p[0] = 255
                 }
@@ -175,14 +215,14 @@ impl Session {
             0xd3 | 0xd4 => {
                 let off = u16::from_le_bytes([p[1], p[2]]) as usize;
                 let n = usize::from(p[3]);
-                if self.snapshot != p[0]
-                    || off != self.next
-                    || n == 0
-                    || n > CHUNK
-                    || off + n > SIZE
-                {
+                let ordered = match (&self.snapshot, p[0]) {
+                    (Snapshot::Read, 0xd3) | (Snapshot::Write, 0xd4) => off == self.next,
+                    (Snapshot::Patch(_), 0xd4) => off >= self.next,
+                    _ => false,
+                };
+                if !ordered || n == 0 || n > CHUNK || off + n > SIZE {
                     p[0] = 255;
-                    self.snapshot = 0;
+                    self.snapshot = Snapshot::Idle;
                     return false;
                 }
                 if p[0] == 0xd3 {
@@ -190,26 +230,18 @@ impl Session {
                 } else {
                     self.bytes[off..off + n].copy_from_slice(&p[4..4 + n])
                 }
-                self.next += n;
-                return false;
-            }
-            0xd5 => {
-                let mut candidate = Config::default();
-                if self.prepare_commit(c, &mut candidate, p, status, persist) {
-                    *c = candidate;
-                    return true;
-                }
+                self.next = off + n;
                 return false;
             }
             _ => {}
         }
-        #[cfg(not(feature = "native"))]
-        let _ = (&status, persist);
+        #[cfg(not(any(feature = "native", feature = "via")))]
+        let _ = status;
         #[cfg(feature = "via")]
         if matches!(p[0], 0x0c..=0x10) {
             #[cfg(feature = "native")]
             if matches!(p[0], 0x0f | 0x10) {
-                self.snapshot = 0;
+                self.snapshot = Snapshot::Idle;
             }
             return self.upload.handle(c, p);
         }

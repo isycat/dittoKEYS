@@ -20,10 +20,13 @@ yaml-rust = "0.4.5"
 # Read machine-exported VIA layouts. Editable profiles stay in YAML.
 serde_json = "1"
 keyboard-core = {path="../keyboard-core"}
-compost-ui = "0.1.4"
-compost-components = { package = "compost-ui-components", version = "0.1.2", default-features = false }
+compost-ui = "0.3.2"
+compost-components = { package = "compost-ui-components", version = "0.3.1", default-features = false }
 isycat = { path = "../isycat", default-features = false, features = ["native"] }
-compost-foundation = { package = "compost-ui-foundation", version = "0.1.0" }
+compost-foundation = { package = "compost-ui-foundation", version = "0.3.1" }
+futures-channel = "0.3"
+# Every control, dialog and window part of the configurator.
+ditto = { package = "compost-ditto-components", git = "https://github.com/isycat/compost-ditto-components.git", rev = "39362169c7ad473fedf123f996510e136d3f814a" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
@@ -31,7 +34,6 @@ web-sys = { version = "0.3", features = ["Window","Document","Element","HtmlElem
 # WebHID promises and byte arrays are bound directly from Rust.
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
-futures-channel = "0.3"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 build-vm = { path = "../build-vm" }
@@ -40,17 +42,19 @@ hidapi = { version = "2.6", default-features = false, features = ["windows-nativ
 pollster = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-# Common dialogs are provided by Windows. No external picker runtime.
-windows = { version = "0.62.2", features = ["Win32_UI_Shell_Common", "Win32_System_Com"] }
 windows-sys = { version = "0.61.2", features = [
-    "Win32_UI_Controls_Dialogs", "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Time", "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Communication", "Win32_System_Registry", "Win32_Foundation",
     "Win32_System_Ioctl", "Win32_Storage_FileSystem",
 ] }
 
+[target.'cfg(not(any(windows, target_family = "wasm")))'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 firmware-image = { path = "../firmware-image" }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 # Desktop UI snapshot tests use Compost's own renderer.
-compost-ui = { version = "0.1.4", features = ["headless", "testing"] }
+compost-ui = { version = "0.3.2", features = ["headless", "testing"] }

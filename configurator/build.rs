@@ -12,6 +12,10 @@ fn inputs(root: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             let kind = entry.file_type().unwrap();
             if kind.is_dir() && entry.file_name() != "target" {
+                // Standalone personal board crates have their own firmware builds.
+                if dir == root.join("isycat") && path.join("Cargo.toml").is_file() {
+                    continue;
+                }
                 visit(&path, root, files);
             } else if kind.is_file()
                 && matches!(
@@ -61,6 +65,34 @@ fn check_sources(staged: &Path) {
 }
 mod windows_icon;
 
+fn artwork(path: &str) -> image::RgbaImage {
+    println!("cargo:rerun-if-changed={path}");
+    let mut source = image::open(path).expect("read app icon").into_rgba8();
+    assert_eq!(source.width(), source.height(), "{path} must be square");
+    // Filter coverage and colour together so the edges don't pick up black.
+    for pixel in source.pixels_mut() {
+        let alpha = pixel[3] as u16;
+        for channel in &mut pixel.0[..3] {
+            *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
+        }
+    }
+    source
+}
+
+fn rgba(source: &image::RgbaImage, size: u32) -> Vec<u8> {
+    let mut icon = image::imageops::resize(source, size, size, image::imageops::Lanczos3);
+    // Compost and the Windows bitmap resource both take straight alpha.
+    for pixel in icon.pixels_mut() {
+        let alpha = pixel[3] as u16;
+        if alpha != 0 {
+            for channel in &mut pixel.0[..3] {
+                *channel = ((*channel as u16 * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    icon.into_raw()
+}
+
 #[path = "ctrl-helper/build.rs"]
 mod helper;
 
@@ -71,10 +103,17 @@ fn main() {
     {
         helper::build("ctrl-helper");
     }
-    println!("cargo:rerun-if-changed=src/keyboard_icon.rs");
-    println!("cargo:rerun-if-changed=windows_icon.rs");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        windows_icon::embed();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let mark = artwork("icons/dittoKEYS-transparent.png");
+    fs::write(out.join("mark.rgba"), rgba(&mark, 64)).unwrap();
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
+        let source = artwork("icons/dittoKEYS.png");
+        let app = image::imageops::resize(&source, 256, 256, image::imageops::Lanczos3);
+        fs::write(out.join("window.rgba"), rgba(&app, 64)).unwrap();
+        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+            println!("cargo:rerun-if-changed=windows_icon.rs");
+            windows_icon::embed(&app);
+        }
     }
     println!("cargo:rerun-if-env-changed=DITTOKEYS_BUNDLE");
     println!("cargo:rustc-check-cfg=cfg(bundled)");
@@ -85,7 +124,6 @@ fn main() {
         .canonicalize()
         .expect("DITTOKEYS_BUNDLE must point to a completed build-check directory");
     check_sources(&dir.join("source"));
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let via_definition = dir.join("via/via.json");
     println!("cargo:rerun-if-changed={}", via_definition.display());
     for name in [

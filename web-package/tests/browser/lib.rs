@@ -183,7 +183,7 @@ extern "C" {
 }
 
 async fn keyboard() -> Result<()> {
-    let mut link = hid::open(hid::request()?).await?;
+    let mut link = hid::open(hid::request()?, None).await?;
     let response = (&mut link).exchange([0xd0; 32]).await;
     link.close().await;
     assert_eq!(response?, [0x73; 32]);
@@ -216,6 +216,28 @@ pub async fn exercise_probe() {
 
 #[wasm_bindgen]
 pub async fn exercise() {
+    for mode in [
+        "missing",
+        "insecure",
+        "revoked",
+        "wrong",
+        "standard_only",
+        "ambiguous",
+    ] {
+        install("hid", mode);
+        assert!(hid::available().await.is_none(), "{mode}");
+        verify(false, 0);
+    }
+    install("hid", "inactive");
+    let paired = hid::available().await.unwrap();
+    verify(false, 0);
+    install("hid", "replacement");
+    assert!(
+        hid::open(hid::granted().unwrap(), Some(&paired))
+            .await
+            .is_err()
+    );
+    verify(false, 0);
     #[cfg(feature = "loader-test")]
     for (mode, expected, count) in [
         ("normal", "", 4),

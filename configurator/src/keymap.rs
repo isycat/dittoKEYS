@@ -160,6 +160,12 @@ fn preview(e: &Editor, led: Led) -> Preview {
     let c = &*e.config;
     let mut light = c.light;
     light.show_paint |= c.paint_mode;
+    let alone = e.page == Page::Lighting && e.lights == crate::editor::Lights::Indicators;
+    if alone && (light.zone != 3 || light.indicators_over_off) {
+        // Their own tab shows them without the effect around them.
+        light.zone = 3;
+        light.indicators_over_off = true;
+    }
     let d = &e.info().defaults;
     let game = e.game_active();
     let indicator = match led.key {
@@ -181,7 +187,11 @@ fn preview(e: &Editor, led: Led) -> Preview {
         light,
         led,
         hit,
-        paint: led.key.and_then(|k| c.paint[k]),
+        paint: match led.key {
+            _ if alone => None,
+            Some(k) => c.paint[k],
+            None => c.edge_paint[isycat::board::edge_index(led.perimeter)].colour(&c.palette),
+        },
         indicator,
     }
 }
@@ -270,7 +280,6 @@ fn compact(label: &str) -> String {
         "Boot hold" => "B½",
         "Boot" => "BT",
         "Mute" => "M",
-        "Play" => "▶",
         "Stop" => "■",
         "Debug" => "Dbg",
         "USB port" => "USB",
@@ -406,7 +415,7 @@ fn matches_query(c: &Config, id: u16, cat: &str, label: &str, q: &str) -> bool {
         227 => "left windows command gui",
         228 => "right control",
         229 => "right shift",
-        230 => "altgr",
+        230 => "altgr right alt",
         231 => "right windows command gui",
         0x7821..=0x7822 => "effect",
         0x7825..=0x7826 => "saturation",
@@ -433,7 +442,7 @@ fn picker_finds_full_shift_text_and_aliases() {
     assert!(matches_query(&c, 80, "Navigation", "←", "left"));
     assert!(name(&c, 0x7e15).starts_with('⇧'));
 }
-use stage::{info, legends, origin, shorten};
+use stage::origin;
 fn physical(e: &Editor) -> String {
     key_position(e, e.key)
 }
@@ -448,244 +457,364 @@ fn key_position(e: &Editor, k: usize) -> String {
     }
     name(&e.config, code)
 }
-fn section(width: f64, content: impl Fn() + Send + Sync + 'static) {
-    let content = std::sync::Arc::new(content);
-    surface()
-        .modifier(Modifier::new().width(Dp(width)))
-        .style(fill(WELL))
-        .shape(rounded(28.))
-        .child(move || {
-            let content = content.clone();
-            column()
-                .modifier(Modifier::new().fill_max_width().padding_all(Dp(20.)))
-                .item_spacing(Dp(12.))
-                .children(move || content());
-        });
+/// What the picker's target sends now.
+fn current(e: &Editor) -> u16 {
+    let c = &*e.config;
+    match e.target {
+        Target::Key => c.map.keys[e.layer][e.key].code,
+        Target::Tap(i) => c.settings.tap_hold[i].0,
+        Target::Hold(i) => c.settings.tap_hold[i].1,
+        Target::Dance(i) => c.settings.dance[i],
+        Target::Game => c.game.target,
+        Target::Mask => c.settings.mask.into(),
+        Target::Macro => e.sequence.key,
+    }
 }
-fn choice(label: &'static str, selected: bool, click: impl Fn() + Send + Sync + 'static) {
-    surface()
-        .shape(rounded(if selected { 18. } else { 8. }))
-        .modifier(Modifier::new().height(Dp(36.)))
-        .style(if selected {
-            fill(0x37364b)
-        } else {
-            SurfaceStyle::Outlined {
-                color: color(0x363545),
-                width: Dp(1.),
-            }
-        })
-        .content_alignment(Alignment::Center)
-        .accessibility_label(label)
-        .on_click(click)
-        .child(move || {
-            row()
-                .modifier(Modifier::new().padding_symmetric(Dp(14.), Dp(0.)))
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .item_spacing(Dp(4.))
-                .children(move || {
-                    if selected {
-                        symbol(round::CHECK_SVG, 0xe4ddff, 16.)
-                    }
-                    weighted(label, 14., if selected { 0xe4ddff } else { INK }, 500)
-                });
-        });
-}
-fn tile(ui: Ui, e: &Editor, id: u16, label: String, width: f64) {
-    let code = if (1..=255).contains(&id) && e.mods & 15 != 0 {
+fn assignable(ui: Ui, e: &Editor, id: u16, label: String) {
+    let code = if (2..=255).contains(&id) && e.mods & 15 != 0 {
         id | (e.mods << 8)
     } else {
         id
     };
     let enabled = e.target.accepts(code);
     let bg = match origin(e, id) {
-        Some(0x5fb3cc) => 0x1e4652,
-        Some(_) => ACCENT_BG,
-        _ => HIGH,
+        Some(board::FROM_BOARD) => Ditto::colors().tertiary_container,
+        Some(_) => Ditto::colors().track,
+        _ => Ditto::colors().surface_highest,
     };
-    let m = size(width, 58.);
+    let m = Modifier::new();
     let m = if enabled && e.target == Target::Key {
         m.push_pointer_preview_input(Drag(ui, Source::Picker(code)))
     } else {
         m
     };
-    let text = match id {
-        0 => "∅".into(),
-        1 => "▽".into(),
-        0x7e10..=0x7e1f if label.starts_with('+') => label.clone(),
-        _ => legends(e, id).0,
+    let (title, extra) = match id {
+        0 => ("Nothing".to_owned(), String::new()),
+        1 | 0x5221..=0x5224 => (label.clone(), String::new()),
+        0x7e0a..=0x7e0d => (name(&e.config, id), stage::legends(e, id).0),
+        0x7e10..=0x7e1f => {
+            let text = &e.config.texts[(id - 0x7e10) as usize];
+            if text == &isycat::Text::EMPTY {
+                (label.clone(), String::new())
+            } else {
+                let plain = text_label(text, false);
+                let shift = label
+                    .strip_prefix(&plain)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                (plain, shift)
+            }
+        }
+        _ => (name(&e.config, id), String::new()),
     };
-    let caption = match id {
-        0 => "Nothing".into(),
-        1 => "Transparent".into(),
-        0x7e10..=0x7e1f if label.starts_with('+') => "Paste anything".into(),
-        _ if code != id => name(&e.config, code),
-        _ => label.clone(),
+    let chord = (id != code).then(|| name(&e.config, code));
+    let accessible = if let Some(chord) = &chord {
+        format!("Assign {chord}")
+    } else if extra.is_empty() {
+        format!("Assign {title}")
+    } else {
+        format!("Assign {title}, {extra}")
     };
-    let text = shorten(&text, width - 18., 15.);
-    let caption = shorten(&caption, width - 18., 11.5);
-    let m = m.background_with_shape(color(bg), rounded(16.)).clickable(
-        compost_foundation::modifier::ClickableArgs {
+    let active = current(e) == code;
+    let draw = move || {
+        picker_chip(
+            m.clone(),
+            bg,
+            [title.clone(), extra.clone()],
+            accessible.clone(),
+            active,
             enabled,
-            label: Some(format!("Assign {label}")),
-            on_click: (move || ui.with_mut(|s| s.assign(code))).into(),
-            ..Default::default()
-        },
-    );
-    column()
-        .modifier(m.padding_symmetric(Dp(10.), Dp(8.)))
-        .item_spacing(Dp(8.))
-        .children(move || {
-            weighted(&text, 15., if enabled { INK } else { MUTED }, 700);
-            weighted(&caption, 11.5, MUTED, 400)
-        });
+            move || ui.with_mut(|s| s.assign(code)),
+        )
+    };
+    if let Some(chord) = chord {
+        ditto::tooltip(chord, draw);
+    } else {
+        draw();
+    }
 }
-fn picker(ui: Ui, width: f64) {
-    section(width, move || {
+
+// Group indices are also the bits in Editor::key_groups.
+const FILTERS: [(&str, &[usize]); 4] = [
+    ("Keys", &[0, 1, 2, 3, 4, 5]),
+    ("Controls", &[6, 7, 8, 12]),
+    ("Text", &[9, 13]),
+    ("Firmware", &[10, 11]),
+];
+
+fn includes(mask: u16, group: usize) -> bool {
+    mask == 0 || mask & (1 << group) != 0
+}
+
+fn filter_label(name: &str, groups: &[usize], mask: u16) -> (String, usize) {
+    let mut chosen = groups.iter().copied().filter(|i| mask & (1 << i) != 0);
+    match (chosen.next(), chosen.count()) {
+        (None, _) => (name.to_owned(), 0),
+        (Some(group), 0) => (GROUPS[group].0.to_owned(), 1),
+        (_, others) => (name.to_owned(), others + 1),
+    }
+}
+
+#[test]
+fn filters_cover_every_group_once_and_combine_across_menus() {
+    let mut indices: Vec<_> = FILTERS
+        .iter()
+        .flat_map(|(_, groups)| groups.iter().copied())
+        .collect();
+    indices.sort();
+    assert_eq!(indices, (0..GROUPS.len()).collect::<Vec<_>>());
+    assert!(indices.iter().all(|i| includes(0, *i)));
+    let mask = 1 << 2 | 1 << 3 | 1 << 13;
+    let labels = FILTERS.map(|(name, groups)| filter_label(name, groups, mask));
+    assert_eq!(
+        labels,
+        [
+            ("Keys".into(), 2),
+            ("Controls".into(), 0),
+            ("Macros".into(), 1),
+            ("Firmware".into(), 0)
+        ]
+    );
+    assert_eq!(
+        indices
+            .into_iter()
+            .filter(|i| includes(mask, *i))
+            .collect::<Vec<_>>(),
+        [2, 3, 13]
+    );
+}
+
+fn picker_filters(ui: Ui, room: f64) {
+    let e = ui.get();
+    // Keep the open menu when a longer selected name moves the filters
+    // below the search field.
+    let active_menu = remember(|| None::<usize>);
+    let measurer = compost_components::canvas::TextMeasurer::default();
+    let labels = FILTERS.map(|(name, groups)| filter_label(name, groups, e.key_groups));
+    let filters_width = labels
+        .iter()
+        .map(|(title, active)| {
+            let w = measurer
+                .measure_style(title, Ditto::types().label)
+                .metrics()
+                .size[0];
+            let padding = if Ditto::touch() { GAP_XL } else { CARD_GAP };
+            let icon = CARD_ICON_GAP + GAP_S;
+            Dp::from_pixels_f32(w as f32).0.ceil()
+                + 2. * padding
+                + icon
+                + if *active > 1 { ICON_L + GAP_S } else { 0. }
+                + GAP_S
+        })
+        .sum::<f64>();
+    let single = room >= filters_width + PICKER_SEARCH_MIN;
+    let search = move || {
         let e = ui.get();
+        compost_ui::key(e.epoch, || {
+            search_field(
+                &e.query,
+                move |s: String| ui.with_mut(|e| e.query = s),
+                "Search keys…",
+            )
+            .modifier(if single { weight(1.) } else { wide() })
+        });
+    };
+    let menus = move || {
+        for (i, (_, groups)) in FILTERS.into_iter().enumerate() {
+            compost_ui::key(i, || {
+                let (title, active) = labels[i].clone();
+                boxed().children(move || {
+                    chip(title.clone(), active > 0, move |_| {
+                        active_menu.set((active_menu.get() != Some(i)).then_some(i))
+                    })
+                    .opens_menu(true)
+                    .count_optional((active > 1).then_some(active));
+                    if active_menu.get() == Some(i) {
+                        menu(
+                            move || active_menu.set(None),
+                            move || {
+                                let mask = ui.with(|s| s.key_groups);
+                                groups
+                                    .iter()
+                                    .map(|&group| {
+                                        let bit = 1 << group;
+                                        MenuItem::new(GROUPS[group].0, move || {
+                                            ui.with_mut(|s| s.key_groups ^= bit)
+                                        })
+                                        .toggle(mask & bit != 0)
+                                        .into()
+                                    })
+                                    .collect::<Vec<MenuEntry>>()
+                            },
+                        );
+                    }
+                });
+            });
+        }
+    };
+    if single {
         row()
-            .modifier(Modifier::new().fill_max_width())
-            .item_spacing(Dp(8.))
+            .modifier(wide())
+            .item_spacing(Dp(GAP_S))
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children(move || {
-                let e = ui.get();
-                let target = if e.target == Target::Key {
-                    physical(&e)
-                } else {
-                    e.target_label(e.target)
-                };
-                weighted(format!("Assign to {target}"), 18., INK, 600);
-                if width > 470. && e.target == Target::Key {
-                    spacer().modifier(Modifier::new().weight(1.));
-                    weighted("click or drag onto any key", 13., MUTED, 400)
-                }
+                search();
+                menus();
             });
-        compost_ui::key(e.epoch, || {
-            compost_components::md3::text_field::text_field()
-                .modifier(Modifier::new().fill_max_width().height(Dp(52.)))
-                .min_width(Dp(0.))
-                .min_height(Dp(52.))
-                .padding(Dp(10.))
-                .horizontal_padding(Dp(20.))
-                .font_size(Dp(16.))
-                .initial_text(e.query.clone())
-                .accessibility_label("Search keys, actions, characters…")
-                .placeholder("Search keys, actions, characters…")
-                .show_scrollbar(false)
-                .show_indicator(false)
-                .background_color(color(CHIP))
-                .text_color(color(INK))
-                .shape(rounded(26.))
-                .on_change(move |s: String| {
-                    ui.with_mut(|e| e.query = s.clone());
-                    s
-                });
-        });
-        flow_row()
-            .item_spacing(Dp(8.))
-            .line_spacing(Dp(8.))
+    } else {
+        column()
+            .modifier(wide())
+            .item_spacing(Dp(GAP))
             .children(move || {
-                let e = ui.get();
-                for (i, (cat, _)) in GROUPS.iter().enumerate() {
-                    choice(cat, e.category == i && e.query.is_empty(), move || {
-                        ui.with_mut(|s| {
-                            s.category = i;
-                            s.query.clear();
-                            s.epoch += 1;
-                        })
-                    });
+                search();
+                flow_row()
+                    .modifier(wide())
+                    .item_spacing(Dp(GAP_S))
+                    .line_spacing(Dp(GAP_S))
+                    .children(menus.clone());
+            });
+    }
+}
+
+fn keymap_card(width: f64, contents: impl Fn() + 'static) {
+    use ditto::DittoModifier as _;
+    let contents = std::rc::Rc::new(contents);
+    let surface = Modifier::new()
+        .width(Dp(width))
+        .card()
+        .padding(Padding::new(
+            Dp(GAP_XL),
+            Dp(CARD_GAP),
+            Dp(GAP_XL),
+            Dp(GAP_XL),
+        ));
+    ditto::card_content(move || {
+        let contents = contents.clone();
+        column()
+            .modifier(surface.clone())
+            .item_spacing(Dp(GAP_L))
+            .children(move || contents());
+    });
+}
+
+fn picker(ui: Ui, width: f64) {
+    keymap_card(width, move || {
+        let e = ui.get();
+        let target = if e.target == Target::Key {
+            physical(&e)
+        } else {
+            e.target_label(e.target)
+        };
+        let drag = e.target == Target::Key;
+        row()
+            .modifier(wide())
+            .item_spacing(Dp(GAP))
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .children(move || {
+                text(format!("Assign to {target}"))
+                    .modifier(weight(1.))
+                    .style(Ditto::types().panel_title)
+                    .color(Ditto::colors().primary);
+                if drag {
+                    text("click or drag onto any key")
+                        .style(Ditto::types().caption)
+                        .color(quiet());
                 }
             });
-        if e.target == Target::Key
-            && GROUPS[e.category].0 == "Type text"
-            && e.query.trim().is_empty()
-        {
-            info(
-                "Select a text to assign it. ⇧ shows what the key types with Shift.",
-                13.,
-                MUTED,
-            );
+        picker_filters(ui, width - 2. * GAP_XL);
+        if e.target == Target::Key && e.key_groups == 1 << 9 && e.query.trim().is_empty() {
+            note("Select a text to assign it. ⇧ shows what the key types with Shift.");
         }
-        let cols = ((width - 32.) / 104.).floor().max(1.);
-        let tile_width = ((width - 32.) / cols).floor() - 8.;
-        let scroll = remember(ScrollableController::new);
-        flow_row()
-            .modifier(
-                Modifier::new()
-                    .fill_max_width()
-                    .height(Dp(340.))
-                    .vertical_scroll(scroll),
-            )
-            .item_spacing(Dp(8.))
-            .line_spacing(Dp(8.))
-            .children(move || {
-                let e = ui.get();
-                let mut count = 0;
-                let q = e.query.trim().to_lowercase();
-                for (i, (cat, ranges)) in GROUPS.iter().enumerate() {
-                    if q.is_empty() && i != e.category {
-                        continue;
-                    }
-                    for &(start, end) in *ranges {
-                        for id in start..=end {
-                            let custom = e.info().custom_key(id);
-                            let label = match id {
-                                0x5221..=0x5224 => format!("Hold {}", name(&e.config, id)),
-                                0xe6 => "Right Alt".into(),
-                                0x7e10..=0x7e1f => {
-                                    let index = (id - 0x7e10) as usize;
-                                    let t = &e.config.texts[index];
-                                    if t == &isycat::Text::EMPTY {
-                                        if q.is_empty()
-                                            && e.config.texts[..index]
-                                                .contains(&isycat::Text::EMPTY)
-                                        {
-                                            continue;
-                                        }
-                                        if q.is_empty() {
-                                            "+ New text".into()
-                                        } else {
-                                            format!("+ Text {}", index + 1)
-                                        }
-                                    } else {
-                                        text_label(t, true)
-                                    }
-                                }
-                                _ => {
-                                    custom.map_or_else(|| name(&e.config, id), |k| k.title.clone())
-                                }
-                            };
-                            if !matches_query(&e.config, id, cat, &label, &q)
-                                && !custom.is_some_and(|k| {
-                                    k.help.to_lowercase().contains(&q)
-                                        || name(&e.config, id).to_lowercase().contains(&q)
-                                })
-                            {
+        compost_ui::key((e.key_groups, e.query.clone()), || {
+            picker_rows(move || {
+                flow_row()
+                    .modifier(wide())
+                    .item_spacing(Dp(GAP_S))
+                    .line_spacing(Dp(GAP_S))
+                    .children(move || {
+                        let e = ui.get();
+                        let mut count = 0;
+                        let q = e.query.trim().to_lowercase();
+                        for &i in FILTERS.iter().flat_map(|(_, groups)| groups.iter()) {
+                            let (cat, ranges) = GROUPS[i];
+                            if !includes(e.key_groups, i) {
                                 continue;
                             }
+                            let mut new_text = None;
+                            for &(start, end) in ranges {
+                                for id in start..=end {
+                                    let custom = e.info().custom_key(id);
+                                    let label = match id {
+                                        1 if e.layer == 0 || e.target != Target::Key => continue,
+                                        1 => same_as(&e),
+                                        0x5221..=0x5224 => format!("Hold {}", name(&e.config, id)),
+                                        0xe6 => "AltGr".into(),
+                                        0x7e10..=0x7e1f => {
+                                            let index = (id - 0x7e10) as usize;
+                                            let t = &e.config.texts[index];
+                                            if t == &isycat::Text::EMPTY {
+                                                if q.is_empty() {
+                                                    new_text.get_or_insert(id);
+                                                    continue;
+                                                }
+                                                format!("+ Text {}", index + 1)
+                                            } else {
+                                                text_label(t, true)
+                                            }
+                                        }
+                                        _ => custom.map_or_else(
+                                            || name(&e.config, id),
+                                            |k| k.title.clone(),
+                                        ),
+                                    };
+                                    if !matches_query(&e.config, id, cat, &label, &q)
+                                        && !custom.is_some_and(|k| {
+                                            k.help.to_lowercase().contains(&q)
+                                                || name(&e.config, id).to_lowercase().contains(&q)
+                                        })
+                                    {
+                                        continue;
+                                    }
 
-                            tile(ui, &e, id, label, tile_width);
-                            count += 1;
+                                    compost_ui::key(id, || assignable(ui, &e, id, label));
+                                    count += 1;
+                                }
+                            }
+                            if let Some(id) = new_text {
+                                button("New text", move || ui.with_mut(|s| s.assign(id)))
+                                    .modifier(Modifier::new().height(Dp(PICKER_KEY_HEIGHT)))
+                                    .icon(DittoIcons::ADD)
+                                    .enabled(e.target.accepts(id));
+                                count += 1;
+                            }
                         }
-                    }
-                }
-                if count == 0 {
-                    note("Nothing matches.", MUTED)
-                }
+                        if count == 0 {
+                            text("Nothing matches.").color(quiet());
+                        }
+                    });
             });
+        });
         if e.target != Target::Mask {
             wrap(move || {
-                title("Add modifiers", 13., MUTED);
+                text("Add modifiers").color(quiet());
                 for (i, m) in ["Ctrl", "Shift", "Alt", "Win", "Right side"]
                     .into_iter()
                     .enumerate()
                 {
-                    choice(m, e.mods & (1 << i) != 0, move || {
+                    chip(m, e.mods & (1 << i) != 0, move |_| {
                         ui.with_mut(|s| s.mods ^= 1 << i)
-                    })
+                    });
                 }
             });
         }
     });
+}
+/// What the firmware calls its tap dance. The key itself shows both taps.
+fn dance_title(e: &Editor) -> String {
+    e.info()
+        .custom_key(0x7e07)
+        .map_or_else(|| name(&e.config, 0x7e07), |k| k.title.clone())
 }
 fn full_name(e: &Editor, code: u16) -> (String, String) {
     let c = &*e.config;
@@ -698,7 +827,7 @@ fn full_name(e: &Editor, code: u16) -> (String, String) {
     };
     match code {
         0x7e07 => (
-            format!("Tap dance “{}”", legends(e, code).0),
+            format!("Tap dance “{}”", dance_title(e)),
             format!("1 tap = {}, 2 taps = {}", tap(first), tap(second)),
         ),
         0x7e0a..=0x7e0d => {
@@ -710,12 +839,19 @@ fn full_name(e: &Editor, code: u16) -> (String, String) {
         }
         0x5221..=0x5224 => (format!("Hold for {} layer", name(c, code)), String::new()),
         0 => ("Nothing".into(), String::new()),
-        1 => ("Transparent".into(), String::new()),
+        1 => (same_as(e), String::new()),
         _ => e.info().custom_key(code).map_or_else(
             || (name(c, code), String::new()),
             |k| (k.title.clone(), k.help.clone()),
         ),
     }
+}
+fn parent_name(e: &Editor) -> &'static str {
+    let layers = &e.config.map.layers;
+    layer(layers[layers[e.layer].parent].name)
+}
+fn same_as(e: &Editor) -> String {
+    format!("Same as {}", parent_name(e))
 }
 fn description(e: &Editor, code: u16) -> String {
     let (name, help) = full_name(e, code);
@@ -725,249 +861,380 @@ fn description(e: &Editor, code: u16) -> String {
         format!("{name}: {help}")
     }
 }
-fn detail(ui: Ui, width: f64) {
-    section(width, move || {
-        let e = ui.get();
-        let (k, l) = (e.key, e.layer);
-        let c = &*e.config;
-        let key = physical(&e);
-        if e.target != Target::Key {
-            title(e.target_label(e.target), 18., INK);
-            note("Choose a key or chord for this action.", MUTED);
-            chip("Cancel", false, move || {
-                ui.with_mut(|s| {
-                    s.navigate(if s.target == Target::Macro {
-                        Page::Macros
-                    } else if s.target == Target::Game {
-                        Page::Game
-                    } else {
-                        Page::Behaviour
-                    })
-                })
+fn key_context(e: &Editor, label: &str, inherited: bool) -> String {
+    let name = layer(e.config.map.layers[e.layer].name);
+    if inherited {
+        return format!("{name} layer · same as {}", parent_name(e));
+    }
+    let key = physical(e);
+    if key == label {
+        format!("{name} layer")
+    } else {
+        format!("{name} layer · key “{key}”")
+    }
+}
+fn binding_chip(label: String, inherited: bool) {
+    const HEIGHT: f64 = 28.;
+    const FONT: f64 = 15.;
+    let colors = Ditto::colors();
+    let mut style = Ditto::types().key;
+    style.font_size = Dp(FONT);
+    style.line_height = Ditto::types().panel_title.line_height;
+    let shape = rounded(GAP_S);
+    boxed()
+        .modifier(
+            Modifier::new()
+                .size_in(Some(Dp(HEIGHT)), None, None, None)
+                .height(Dp(HEIGHT))
+                .background_with_shape(colors.surface_highest, shape)
+                .border_with_shape(Dp(HAIR), colors.edge, shape)
+                .padding_symmetric(Dp(CARD_GAP), Dp::ZERO),
+        )
+        .alignment(Alignment::Center)
+        .children(move || {
+            text(label.clone())
+                .lines(1)
+                .style(style)
+                .color(if inherited {
+                    colors.on_surface_variant
+                } else {
+                    colors.on_surface
+                });
+        });
+}
+fn binding_header(e: &Editor, label: String, bound: u16, inherited: bool) {
+    let context = key_context(e, &label, inherited);
+    let source = origin(e, bound);
+    let id = e.info().id.clone();
+    row()
+        .modifier(wide())
+        .item_spacing(Dp(GAP))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            let title = label.clone();
+            boxed()
+                .modifier(weight(1.))
+                .alignment(Alignment::CenterStart)
+                .children(move || {
+                    let name = title.clone();
+                    ditto::tooltip(title.clone(), move || binding_chip(name.clone(), inherited));
+                });
+            if let Some(source) = source {
+                source_badge((source == board::FROM_BOARD).then_some(id.as_str()));
+            }
+        });
+    let k = e.key;
+    let code = e.config.map.keys[e.layer][k].code;
+    row()
+        .modifier(wide().size_in(None, None, Ditto::types().body.line_height, None))
+        .item_spacing(Dp(GAP))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            text(context.clone())
+                .modifier(weight(1.))
+                .style(Ditto::types().caption)
+                .color(quiet())
+                .lines(LINES);
+            ditto::tooltip("Key code and matrix position", move || {
+                text(format!(
+                    "0x{code:04X} · [{}, {}]",
+                    k / isycat::COLS,
+                    k % isycat::COLS
+                ))
+                .style(Ditto::types().caption)
+                .color(quiet());
+            });
+        });
+}
+fn binding_field(ui: Ui, label: &'static str, target: Target, code: u16) {
+    column()
+        .modifier(weight(1.))
+        .item_spacing(Dp(GAP_S / 2.))
+        .children(move || {
+            text(label).style(Ditto::types().caption).color(quiet());
+            let (value, title) = ui.with(|s| (name(&s.config, code), s.target_label(target)));
+            single_reference_field(
+                (code != 0).then_some(value),
+                move || ui.with_mut(|s| s.pick(target)),
+                title,
+            )
+            .placeholder("Choose a key");
+        });
+}
+fn linked_line(words: String, link: &'static str, action: impl Fn() + Copy + 'static) {
+    const HELP_LINE: f64 = 17.;
+    row()
+        .modifier(wide())
+        .item_spacing(Dp(GAP))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            if words.is_empty() {
+                stretch();
+            } else {
+                let mut style = Ditto::types().small;
+                style.line_height = Some(Dp(HELP_LINE));
+                text(words.clone())
+                    .modifier(weight(1.))
+                    .style(style)
+                    .color(quiet())
+                    .lines(LINES);
+            }
+            button(link, action).kind(ButtonKind::Text);
+        });
+}
+fn edit_key_text(e: &mut Editor) {
+    // Follow the configured parent, even for an AltGr preset that is temporarily disabled.
+    let c = &e.config;
+    let slot = c
+        .map
+        .resolve(e.layer, e.key)
+        .and_then(|r| r.binding.code.checked_sub(0x7e10))
+        .map(usize::from)
+        .filter(|&i| i < c.texts.len())
+        .or_else(|| c.texts.iter().position(|t| t == &isycat::Text::EMPTY));
+    let Some(slot) = slot else {
+        e.status = "All text slots are in use. Clear a slot in Typing first.".into();
+        return;
+    };
+    e.navigate(Page::Typing);
+    e.load_text(slot);
+}
+
+fn reset_key(e: &mut Editor) {
+    let (layer, key) = (e.layer, e.key);
+    let binding = DEFAULT.keys[layer][key];
+    if let Some(shift) = binding.shift {
+        let slot = usize::from(binding.code - 0x7e10);
+        if e.config.texts[slot] == isycat::Text::EMPTY {
+            // Clearing a text also removes its bindings. Recreate the preset
+            // and the selected binding together, preserving all other keys.
+            let shift = if shift == binding.name { "" } else { shift };
+            if e.config.text_bytes() + binding.name.len() + shift.len() > e.config.text_capacity() {
+                e.status = "Free space in Typing or Macros to restore this text.".into();
+                return;
+            }
+            e.edit(|c| {
+                c.texts[slot] = isycat::Text::new(binding.name, shift).expect("bundled preset");
+                c.map.keys[layer][key] = binding;
             });
             return;
         }
-        let r = c.settings.resolve(&c.map, l, k).unwrap();
-        let code = c.map.keys[l][k].code;
+    }
+    e.assign(binding.code);
+}
 
-        let custom = e.info().custom_key(r.binding.code);
-        let defaults = DEFAULT.keys[l][k].code;
-        // The stock map has no AltGr layer. Translate the layer and hold targets by name.
-        let board = &isycat::board::DEFAULT;
-        let stock = board
-            .layers
-            .iter()
-            .position(|b| b.name == c.map.layers[l].name)
-            .map_or(1, |i| board.keys[i][k].code);
-        let stock = if (0x5221..=0x5224).contains(&stock) {
-            board
-                .layers
-                .get((stock - 0x5220) as usize)
-                .and_then(|b| c.map.layers.iter().position(|l| l.name == b.name))
-                .map_or(stock, |i| 0x5220 + i as u16)
-        } else {
-            stock
-        };
-        let (main, sub) = legends(&e, r.binding.code);
-        let big = shorten(&main, 60., 20.);
-        let subtitle = shorten(&sub, 60., 11.);
-        let (label, help) = full_name(&e, code);
-        let physical = format!("{} layer · key “{}”", layer(c.map.layers[l].name), key);
-        row()
-            .modifier(Modifier::new().fill_max_width())
-            .item_spacing(Dp(16.))
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children(move || {
-                let big = big.clone();
-                let subtitle = subtitle.clone();
-                column()
-                    .modifier(
-                        stage::face(size(84., 84.), 84., 22., 0x1b1a24, None)
-                            .padding_symmetric(Dp(12.), Dp(10.)),
-                    )
-                    .children(move || {
-                        weighted(big.clone(), 20., INK, 600);
-                        spacer().modifier(Modifier::new().weight(1.));
-                        weighted(subtitle.clone(), 11., MUTED, 500);
-                    });
-                let label = label.clone();
-                let help = help.clone();
-                let physical = physical.clone();
-                column()
-                    .modifier(Modifier::new().weight(1.))
-                    .item_spacing(Dp(4.))
-                    .children(move || {
-                        let e = ui.get();
-                        weighted(physical.clone(), 13., MUTED, 400);
-                        if label.chars().count() as f64 * 12. < width - 140. {
-                            weighted(label.clone(), 24., INK, 600)
-                        } else {
-                            info(&label, 21., INK)
-                        }
-                        if !help.is_empty() {
-                            info(&help, 13., MUTED)
-                        }
-                        if let Some(source) = origin(&e, code) {
-                            let board = source == 0x5fb3cc;
-                            let ink = if board { 0xc7ecf9 } else { 0xe3ddff };
-                            surface()
-                                .style(fill(if board { 0x1e4652 } else { ACCENT_BG }))
-                                .shape(rounded(8.))
-                                .child(move || {
-                                    row()
-                                        .modifier(
-                                            Modifier::new().padding_symmetric(Dp(10.), Dp(4.)),
-                                        )
-                                        .item_spacing(Dp(4.))
-                                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                                        .children(move || {
-                                            symbol(
-                                                if board {
-                                                    round::MEMORY_SVG
-                                                } else {
-                                                    round::PERSON_SVG
-                                                },
-                                                ink,
-                                                15.,
-                                            );
-                                            weighted(
-                                                if board {
-                                                    format!(
-                                                        "Board · {}",
-                                                        ui.with(|s| s.info().id.clone())
-                                                    )
-                                                } else {
-                                                    "Yours · isycat".to_string()
-                                                },
-                                                12.,
-                                                ink,
-                                                600,
-                                            )
-                                        });
-                                });
-                        }
-                    });
-            });
-        column()
-            .item_spacing(Dp(6.))
-            .modifier(Modifier::new().fill_max_width())
-            .children(move || {
-                for (label, id) in [("Your default", defaults), ("Board stock", stock)] {
-                    row()
-                        .item_spacing(Dp(14.))
-                        .modifier(Modifier::new().fill_max_width())
-                        .children(move || {
-                            column()
-                                .modifier(Modifier::new().width(Dp(78.)))
-                                .children(move || weighted(label, 14., MUTED, 400));
-                            column()
-                                .modifier(Modifier::new().weight(1.))
-                                .children(move || info(ui.with(|s| description(s, id)), 14., INK));
-                        });
-                }
-            });
-        wrap(move || {
-            if code != defaults {
-                choice("Reset", false, move || ui.with_mut(|s| s.assign(defaults)))
-            }
-            if l > 0 {
-                choice("Make transparent", code == 1, move || {
-                    ui.with_mut(|s| s.assign(1))
-                })
-            }
-            choice("Disable key", code == 0, move || {
-                ui.with_mut(|s| s.assign(0))
-            });
+fn reset_line(ui: Ui, default: String) {
+    let height = Ditto::sizes().row;
+    row()
+        .modifier(wide().height(height))
+        .item_spacing(Dp(GAP))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            let value = default.clone();
+            ditto::tooltip(default.clone(), move || {
+                text(value.clone())
+                    .style(Ditto::types().small)
+                    .color(quiet());
+            })
+            .modifier(weight(1.));
+            button("Reset", move || ui.with_mut(reset_key))
+                .kind(ButtonKind::Text)
+                .icon(DittoIcons::UNDO)
+                .modifier(Modifier::new().height(height));
         });
-        if r.source != l {
-            note(
-                format!(
-                    "From {}{}",
-                    layer(c.map.layers[r.source].name),
-                    if r.mods != 0 {
-                        format!(" with {}", mod_names(r.mods))
-                    } else {
-                        String::new()
-                    }
-                ),
-                TEAL,
-            );
+}
+fn detail(ui: Ui, width: f64) {
+    keymap_card(width, move || {
+        let e = ui.get();
+        if e.target != Target::Key {
+            titled(e.target_label(e.target), || {});
+            note("Choose a key or chord for this action.");
+            wrap(move || {
+                button("Cancel", move || {
+                    ui.with_mut(|s| {
+                        s.navigate(if s.target == Target::Macro {
+                            Page::Macros
+                        } else if s.target == Target::Game {
+                            Page::Game
+                        } else {
+                            Page::Behaviour
+                        })
+                    })
+                });
+            });
+            return;
         }
-        match r.binding.code {
-            0x7700..=0x7707 => chip("Edit macro", false, move || {
-                ui.with_mut(|s| s.open_macro(usize::from(r.binding.code - 0x7700)))
-            }),
-            0x5221..=0x5224 => note("Active while held", TEAL),
-            0x7e00 | 0x7e01 if custom.is_none_or(|k| k.help.is_empty()) => {
-                note("Hold Ctrl and Shift to use this action.", TEAL)
+        let (k, l) = (e.key, e.layer);
+        let c = &*e.config;
+        let r = c.settings.resolve(&c.map, l, k).unwrap();
+        let inherited = r.source != l;
+        let bound = r.binding.code;
+        let code = c.map.keys[l][k].code;
+        let defaults = DEFAULT.keys[l][k].code;
+        let (label, help) = full_name(&e, bound);
+        column()
+            .modifier(wide())
+            .item_spacing(Dp(GAP_S))
+            .children(move || ui.with(|s| binding_header(s, label.clone(), bound, inherited)));
+        if inherited && (r.source != c.map.layers[l].parent || r.mods != 0) {
+            let mut source = format!("From {}", layer(c.map.layers[r.source].name));
+            if r.mods != 0 {
+                source.push_str(&format!(" with {}", mod_names(r.mods)));
             }
-
-            0x7e07 => choice("Edit tap dance", false, move || {
+            note(source);
+        }
+        match bound {
+            0x7e0a..=0x7e0d => {
+                let i = usize::from(bound - 0x7e0a);
+                let (tap, hold) = c.settings.tap_hold[i];
+                column()
+                    .modifier(wide())
+                    .item_spacing(Dp(GAP_S))
+                    .children(move || {
+                        row()
+                            .modifier(wide())
+                            .item_spacing(Dp(GAP))
+                            .children(move || {
+                                binding_field(ui, "Tap", Target::Tap(i), tap);
+                                binding_field(ui, "Hold", Target::Hold(i), hold);
+                            });
+                        let used = format!("Slot TH{}. Every key that uses it changes too.", i + 1);
+                        linked_line(used, "Edit tap/hold", move || {
+                            ui.with_mut(|s| {
+                                s.behaviour = 2;
+                                s.navigate(Page::Behaviour)
+                            })
+                        });
+                    });
+            }
+            0x7700..=0x7707 => linked_line(help, "Edit macro", move || {
+                ui.with_mut(|s| s.open_macro(usize::from(bound - 0x7700)))
+            }),
+            0x7e07 => linked_line(help, "Edit tap dance", move || {
                 ui.with_mut(|s| {
                     s.behaviour = 1;
                     s.navigate(Page::Behaviour)
                 })
             }),
-            0x7e0a..=0x7e0d => choice("Edit tap/hold", false, move || {
-                ui.with_mut(|s| {
-                    s.behaviour = 2;
-                    s.navigate(Page::Behaviour)
-                })
-            }),
-            0x7c00 => info("Enters the bootloader immediately.", 13., WARN),
-            0x7e06 => info(
-                "Hold for 500 ms and release to enter the bootloader.",
-                13.,
-                WARN,
-            ),
-            0x7e0e => choice("Game mode settings", false, move || {
+            0x7e0e => linked_line(help, "Game mode settings", move || {
                 ui.with_mut(|s| s.navigate(Page::Game))
             }),
+            0x5221..=0x5224 => note("Active while held"),
+            0x7e00 | 0x7e01 if help.is_empty() => note("Hold Ctrl and Shift to use this action."),
+            _ if !help.is_empty() => note(help),
             _ => {}
         }
-        chip("Type text", false, move || {
-            ui.with_mut(|s| {
-                s.navigate(Page::Typing);
-                if (0x7e10..=0x7e1f).contains(&code) {
-                    s.load_text(usize::from(code - 0x7e10))
-                } else if let Some(i) = s
-                    .config
-                    .texts
-                    .iter()
-                    .position(|t| t == &isycat::Text::EMPTY)
-                {
-                    s.load_text(i)
+        match bound {
+            0x7c00 => warn("Enters the bootloader immediately."),
+            0x7e06 => warn("Hold for 500 ms and release to enter the bootloader."),
+            _ => {}
+        }
+        if code != defaults {
+            let label = match DEFAULT.keys[l][k].shift {
+                Some(shift) if c.texts[usize::from(defaults - 0x7e10)] == isycat::Text::EMPTY => {
+                    format!("{} · {shift}", DEFAULT.keys[l][k].name)
                 }
-            })
+                _ => description(&e, defaults),
+            };
+            reset_line(ui, format!("Your default · {label}"));
+        }
+        let inherit = (l > 0).then(|| same_as(&e));
+        wrap(move || {
+            if let Some(label) = &inherit {
+                // A modified transparent key still adds modifiers. A disabled
+                // AltGr preset also resolves through its parent temporarily.
+                button(label.clone(), move || ui.with_mut(|s| s.assign(1))).enabled(code != 1);
+            }
+            button("Disable key", move || ui.with_mut(|s| s.assign(0))).enabled(code != 0);
+            button("Type text", move || ui.with_mut(edit_key_text)).icon(icons::TITLE);
         });
-
-        info(
-            format!(
-                "0x{code:04X}   ·   Matrix {}, {}",
-                k / isycat::COLS,
-                k % isycat::COLS
-            ),
-            13.,
-            MUTED,
-        );
     });
 }
 pub fn panel(ui: Ui, width: f64) {
-    if width < 986. {
-        detail(ui, width);
-        picker(ui, width);
-    } else {
-        let left = ((width - 16.) * 5. / 12.).round();
-        row().item_spacing(Dp(16.)).children(move || {
-            detail(ui, left);
-            picker(ui, width - 16. - left);
-        });
-    }
+    beside(
+        width,
+        TWO_COLUMNS,
+        vec![
+            (1., std::rc::Rc::new(move |w| detail(ui, w))),
+            (2., std::rc::Rc::new(move |w| picker(ui, w))),
+        ],
+    );
 }
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     use compost_ui::{MOUSE_POINTER_ID, PxPosition, headless::HeadlessConfig};
+    #[test]
+    fn type_text_follows_inheritance_and_never_opens_an_unrelated_full_slot() {
+        let mut e = Editor::default();
+        e.navigate(Page::Keymap);
+        e.key = KEYS.iter().find(|k| k.id == "a").unwrap().index;
+        e.layer = 3;
+        e.edit(|c| assert!(c.map.set_parent(3, 1)));
+        edit_key_text(&mut e);
+        assert!(e.page == Page::Typing);
+        assert_eq!((&e.draft[..], &e.shift[..]), ("å", "Å"));
+        e.navigate(Page::Keymap);
+        e.layer = 0;
+        e.edit(|c| c.texts.fill(isycat::Text::new("occupied", "").unwrap()));
+        e.load_text(9);
+        edit_key_text(&mut e);
+        assert!(e.page == Page::Keymap);
+        assert!(e.status.contains("All text slots"));
+        assert_eq!(e.text_slot, 9);
+    }
+
+    #[test]
+    fn reset_recreates_a_removed_text_and_binding_as_one_edit() {
+        let mut e = Editor::default();
+        e.navigate(Page::Keymap);
+        e.layer = 1;
+        e.key = KEYS.iter().find(|k| k.id == "a").unwrap().index;
+        let slot = usize::from(DEFAULT.keys[1][e.key].code - 0x7e10);
+        e.load_text(slot);
+        e.clear_text();
+        let before = e.config.clone();
+        reset_key(&mut e);
+        assert!(e.page == Page::Keymap);
+        assert_eq!(e.config.texts[slot].plain(), "å");
+        assert_eq!(e.config.texts[slot].shift(), "Å");
+        assert_eq!(e.config.map.keys[1][e.key], DEFAULT.keys[1][e.key]);
+        e.history(true);
+        assert!(e.config == before);
+    }
+    #[test]
+    fn detail_names_the_physical_key_only_when_its_action_differs() {
+        let mut e = Editor::default();
+        e.layer = 0;
+        e.key = KEYS.iter().find(|k| k.id == "esc").unwrap().index;
+        assert_eq!(key_context(&e, "Esc", false), "Base layer");
+        assert_eq!(
+            key_context(&e, "Tap/hold 1", false),
+            "Base layer · key “Esc”"
+        );
+    }
+
+    #[test]
+    fn inheritance_labels_follow_the_configured_parent_even_across_multiple_layers() {
+        let mut e = Editor::default();
+        e.layer = 2;
+        e.key = KEYS.iter().find(|k| k.id == "a").unwrap().index;
+        let k = e.key;
+        e.edit(|c| {
+            assert!(c.map.set_parent(2, 1));
+            c.map.keys[2][k] = isycat::binding(1);
+            c.map.keys[1][k] = isycat::binding(1);
+        });
+        let r = e.config.map.resolve(2, k).unwrap();
+        assert_eq!(r.source, 0);
+        assert_eq!(same_as(&e), "Same as AltGr");
+        assert_eq!(description(&e, 1), "Same as AltGr");
+        assert_eq!(key_context(&e, "A", true), "Fn layer · same as AltGr");
+        e.edit(|c| assert!(c.map.set_parent(2, 0)));
+        assert_eq!(same_as(&e), "Same as Base");
+        assert_eq!(key_context(&e, "A", true), "Fn layer · same as Base");
+    }
+
     #[test]
     fn fn_uses_the_stock_layer_name_without_altgr_offset() {
         let e = Editor::default();
@@ -1020,33 +1287,80 @@ mod tests {
         assert!(!edge.animated());
     }
     #[compost]
+    fn modified_parent() {
+        let ui = remember(|| {
+            let mut e = Editor::default();
+            e.navigate(Page::Keymap);
+            e.layer = 2;
+            e.key = KEYS.iter().find(|k| k.id == "l").unwrap().index;
+            e
+        });
+        ditto_theme(move || {
+            column().children(move || {
+                detail(ui, 510.);
+                text(ui.with(|e| format!("Binding {}", e.config.map.keys[e.layer][e.key].code)));
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires a graphics adapter"]
+    fn same_as_base_removes_added_ctrl() {
+        let mut renderer = EntryPoint::new(modified_parent)
+            .package(ComponentsPackage)
+            .into_headless(HeadlessConfig {
+                width: 530,
+                height: 600,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer.render_frames(4);
+        let tree = renderer.inspect_components();
+        assert!(tree.matching_label("Binding 257").next().is_some());
+        let b = tree
+            .matching_label("Same as Base")
+            .filter_map(|n| n.bounds())
+            .last()
+            .unwrap();
+        let p = PxPosition::from_f32_xy(b.x + b.width / 2., b.y + b.height / 2.);
+        renderer.pointer_move(MOUSE_POINTER_ID, p);
+        renderer.pointer_press(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+        renderer.step_frame();
+        renderer.pointer_release(MOUSE_POINTER_ID, p, PressKeyEventType::Left);
+        renderer.render_frames(5);
+        assert!(
+            renderer
+                .inspect_components()
+                .matching_label("Binding 1")
+                .next()
+                .is_some()
+        );
+    }
+
+    #[compost]
     fn paint_editor() {
         let ui = remember(|| {
             let mut e = Editor::default();
             e.navigate(Page::Lighting);
             e.animate = false;
-            e.painting = true;
+            e.lights = crate::editor::Lights::Paint;
             e.slot = Some(0);
             e
         });
-        material_theme()
-            .theme(|| MaterialTheme::from_color_scheme(MaterialColorScheme::dark()))
-            .child(move || {
-                column().children(move || {
-                    stage(ui, 498.);
-                    let count = ui.with(|s| {
-                        KEYS.iter()
-                            .filter(|k| {
-                                matches!(k.id, "a" | "s") && s.config.paint_slots[k.index] == 1
-                            })
-                            .count()
-                    });
-                    title(format!("Painted {count}"), 13., INK);
-                    chip("Undo stroke", false, move || {
-                        ui.with_mut(|s| s.history(true))
-                    });
+        ditto_theme(move || {
+            column().children(move || {
+                stage(ui, 498.);
+                let count = ui.with(|s| {
+                    KEYS.iter()
+                        .filter(|k| matches!(k.id, "a" | "s") && s.config.paint_slots[k.index] == 1)
+                        .count()
+                });
+                text(format!("Painted {count}"));
+                chip("Undo stroke", false, move |_| {
+                    ui.with_mut(|s| s.history(true))
                 });
             });
+        });
     }
     #[test]
     #[ignore = "Requires a graphics adapter"]
@@ -1078,6 +1392,9 @@ mod tests {
             (undo, undo, PressKeyEventType::Left, "Painted 0"),
             (a, a, PressKeyEventType::Left, "Painted 1"),
             (a, a, PressKeyEventType::Right, "Painted 0"),
+            (a, s, PressKeyEventType::Left, "Painted 2"),
+            // A drag with the right button erases every key it crosses.
+            (a, s, PressKeyEventType::Right, "Painted 0"),
         ] {
             renderer.pointer_move(pointer, from);
             renderer.pointer_press(pointer, from, button);

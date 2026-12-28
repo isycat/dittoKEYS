@@ -14,18 +14,62 @@ use wasm_bindgen::prelude::*;
 mod peer {
     include!("../../../configurator/src/loader_ram_tests.rs");
 
+    #[derive(Default)]
+    struct Repair {
+        persistent: bool,
+        adjacent: bool,
+        writes: usize,
+        checked: bool,
+        reread: usize,
+    }
+
     thread_local! {
         static MONITOR: std::cell::RefCell<Monitor> = std::cell::RefCell::new(
             boot(original_flash(&synthetic_update().0), Fault::None)
         );
+        static REPAIR: std::cell::RefCell<Repair> = std::cell::RefCell::default();
+    }
+
+    const READER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ctrl-read.bin"));
+
+    pub fn corrupt_upload(persistent: bool, adjacent: bool) {
+        MONITOR.with_borrow_mut(|m| *m = boot(images().0, Fault::BadHelper));
+        REPAIR.with_borrow_mut(|r| {
+            *r = Repair {
+                persistent,
+                adjacent,
+                ..Repair::default()
+            }
+        });
+    }
+
+    pub fn verify_repair(persistent: bool, adjacent: bool) {
+        REPAIR.with_borrow(|r| {
+            assert_eq!(r.writes, 1, "repair only the damaged word once");
+            assert!(r.checked, "missing word readback");
+            if !persistent {
+                assert_eq!(r.reread, READER.len());
+            }
+        });
+        MONITOR.with_borrow(|m| {
+            assert!(m.injected);
+            assert_eq!(m.transfers.is_empty(), persistent || adjacent);
+            assert!(m.board.as_ref().unwrap().programs.is_empty());
+        });
+        verify(&images().0, 0);
     }
 
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn monitor_packet(data: &[u8]) -> Vec<u8> {
         MONITOR.with_borrow_mut(|m| {
             if m.pending.is_some() {
-                assert!(data.len() <= 240);
-                complete(m.send(data)).unwrap();
+                assert!(data.len() <= 500 && !data.len().is_multiple_of(64));
+                // Split payloads independently of the 61-byte reply fragments.
+                // The old first S payload started 12 bytes before a 255-byte
+                // pipe boundary. The receiver can also see short USB writes.
+                for part in data.chunks(12) {
+                    complete(m.send(part)).unwrap();
+                }
                 return Vec::new();
             }
             let cmd = std::str::from_utf8(data).unwrap();
@@ -35,13 +79,44 @@ mod peer {
                 b'w' => 4,
                 b'R' => {
                     let size = hex(cmd.strip_suffix('#').unwrap().split_once(',').unwrap().1);
-                    assert!(size <= 240 && !size.is_multiple_of(64));
+                    assert!(size <= 500 && !size.is_multiple_of(64));
                     size
                 }
                 _ => 0,
             };
             let mut out = vec![0; size];
             complete(m.exchange(cmd, &mut out)).unwrap();
+            // BadHelper flips bit zero of the first S payload and traps G.
+            // Allow execution only after a word repair and a complete reread.
+            if m.fault == Fault::BadHelper && m.injected {
+                REPAIR.with_borrow_mut(|r| {
+                    if cmd.starts_with('W') {
+                        assert!(cmd.starts_with("W20018000,"));
+                        assert_eq!(m.bytes(RAM, 4), &READER[..4]);
+                        r.writes += 1;
+                        if r.persistent {
+                            m.bytes(RAM, 1)[0] ^= 1;
+                        }
+                    } else if cmd == "w20018000,#" && r.writes > 0 {
+                        assert_eq!(out == READER[..4], !r.persistent);
+                        r.checked = true;
+                        if r.adjacent {
+                            // The repaired word passed. Only a complete reread
+                            // can catch a different error in the last packet.
+                            m.bytes(RAM + READER.len() - 1, 1)[0] ^= 1;
+                        }
+                    } else if data[0] == b'R' && r.checked {
+                        assert!(!r.persistent);
+                        assert_eq!(hex(&cmd[1..9]), RAM + r.reread);
+                        let last = r.reread + size == READER.len();
+                        assert_eq!(out != READER[r.reread..r.reread + size], last && r.adjacent);
+                        r.reread += size;
+                        if last && !r.adjacent {
+                            m.fault = Fault::None;
+                        }
+                    }
+                });
+            }
             out
         })
     }
@@ -88,7 +163,7 @@ impl Step {
         } else {
             device::prepare_auto(&mut link, id, &peer::images().1)
                 .await
-                .unwrap()
+                .map_err(|e| e.to_string())?
         };
         if self.confirm {
             let reviewed = self.review.take().unwrap();
@@ -103,6 +178,24 @@ impl Step {
         }
         Ok(String::new())
     }
+}
+
+#[wasm_bindgen]
+pub async fn serial_helper_review(persistent: bool, adjacent: bool) {
+    peer::corrupt_upload(persistent, adjacent);
+    let step = Step {
+        restore: false,
+        confirm: false,
+        review: Rc::default(),
+        record: Rc::default(),
+    };
+    let result = serial::update(Job(Rc::default(), Some(step)), None).await;
+    if persistent || adjacent {
+        assert!(result.unwrap_err().starts_with("Update helper:"));
+    } else {
+        result.unwrap();
+    }
+    peer::verify_repair(persistent, adjacent);
 }
 
 #[wasm_bindgen]
