@@ -263,7 +263,7 @@ fn file(ui: Ui, kind: Kind) {
             }
             let click = move || {
                 if ui.with(|s| !s.files.loader.running() && !s.files.loader.reviewing()) {
-                    run_file_action(move || platform::open(ui, kind))
+                    open_file(ui, kind)
                 }
             };
             button(label, click)

@@ -86,11 +86,13 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
         }
     };
     if rainbow {
-        amount(
+        setting_amount(
             "LED brightness",
-            hsv[2].into(),
-            least,
-            most,
+            (
+                hsv[2].into(),
+                ui.with(|s| s.info().defaults.under_hsv[2].into()),
+            ),
+            least..=most,
             1,
             None,
             move |v, id| {
@@ -102,36 +104,105 @@ fn picker(ui: Ui, which: usize, hsv: [u8; 3], rainbow: bool) {
     }
     let [r, g, b, a] = rgba;
     let colour = Color::from_srgba8(r, g, b, a);
-    let gesture = remember(|| Rc::new(RefCell::new(Arc::new(())))).get();
     // The brush's colour is what the Paint tab is for, so it lies open.
     if which == 2 {
-        // The picker doesn't say where a change ends. A pause does.
-        const PAUSE: std::time::Duration = std::time::Duration::from_millis(600);
-        let last = remember(|| Rc::new(RefCell::new(None::<compost_ui::time::Instant>))).get();
+        use compost_ui::{DownRequirement, PointerEventPass, PressKeyEventType};
+        // Observe the press before the picker edits and the release after
+        // it finishes. A pause mid-drag must not split an undo step.
+        let drag = remember(|| None::<Arc<()>>);
+        let strokes = Modifier::new().pointer_input_once(move |mut input| async move {
+            input
+                .await_each_gesture(move |mut scope| async move {
+                    let Some(down) = scope
+                        .await_first_down(
+                            PointerEventPass::Initial,
+                            Some(PressKeyEventType::Left),
+                            DownRequirement::Any,
+                        )
+                        .await
+                    else {
+                        return;
+                    };
+                    drag.set(Some(Arc::new(())));
+                    scope
+                        .wait_for_up_or_cancellation(
+                            PointerEventPass::Final,
+                            down.change.pointer_id,
+                        )
+                        .await;
+                    drag.set(None);
+                })
+                .await;
+        });
         colour_picker(colour, move |to: Color| {
-            let now = compost_ui::time::Instant::now();
-            if last
-                .replace(Some(now))
-                .is_none_or(|t| now.duration_since(t) > PAUSE)
-            {
-                gesture.replace(Arc::new(()));
-            }
-            change(to.to_srgba8(), gesture.borrow().clone())
+            change(to.to_srgba8(), drag.get().unwrap_or_default())
         })
+        .modifier(strokes)
         .opacity(true);
         return;
     }
+    let gesture = remember(|| Rc::new(RefCell::new(Arc::new(())))).get();
+    let default = ui.with(|s| {
+        let d = &s.info().defaults;
+        match which {
+            0 => d.hsv,
+            1 => d.under_hsv,
+            3 | 4 => d.locks[which - 3].colour,
+            5 => d.game_colour,
+            _ => unreachable!(),
+        }
+    });
+    let set = move |v| {
+        draft.set(None);
+        set_colour(ui, which, v, Arc::new(()));
+    };
     property_row("Colour", move || {
         let (live, ends) = (gesture.clone(), gesture.clone());
-        colour_field(
-            colour,
-            move |to: Color| change(to.to_srgba8(), ends.replace(Arc::new(()))),
-            label,
+        // A colour picker has no initial text focus. Give its popup the
+        // keyboard so Compost can dismiss it on Escape even after a drag.
+        use compost_ui::{FocusRequester, modifier::FocusModifierExt as _};
+        let layers = ditto::Layers::default().frame(|content| {
+            let focus = remember(FocusRequester::new).get();
+            compost_ui::launch((), async move {
+                focus.request_focus();
+            });
+            boxed()
+                .modifier(Modifier::new().focus_requester(focus).focus_target())
+                .propagate_min_constraints(true)
+                .children(move || content.render());
+        });
+        ditto::with_layers(layers, move || {
+            colour_field(
+                colour,
+                move |to: Color| change(to.to_srgba8(), ends.replace(Arc::new(()))),
+                label,
+            )
+            .modifier(weight(1.))
+            .opacity(true)
+            .on_live(move |to: Color| change(to.to_srgba8(), live.borrow().clone()));
+        });
+    })
+    .changed_optional((hsv != default).then(|| hsv_text(default)))
+    .on_back(move || set(default))
+    .menu(move || {
+        setting_menu(
+            hsv,
+            Some(default),
+            hsv_text(hsv),
+            move |s| {
+                let mut values = s.strip_prefix("HSV(")?.strip_suffix(')')?.split(',');
+                let mut channel = || values.next()?.trim().parse::<u8>().ok();
+                let value = [channel()?, channel()?, channel()?];
+                (values.next().is_none() && (least..=most).contains(&u32::from(value[2])))
+                    .then_some(value)
+            },
+            set,
         )
-        .modifier(weight(1.))
-        .opacity(true)
-        .on_live(move |to: Color| change(to.to_srgba8(), live.borrow().clone()));
     });
+}
+// Preserve the hue even for a dark LED and avoid an RGB round trip.
+fn hsv_text([h, s, v]: [u8; 3]) -> String {
+    format!("HSV({h}, {s}, {v})")
 }
 #[test]
 fn led_brightness_and_rgb() {

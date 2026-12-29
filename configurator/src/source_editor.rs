@@ -358,18 +358,20 @@ pub(super) fn history(ui: Ui, undo: bool) {
     edit(ui, |w| w.project.change(true, |d| d.history(undo)))
 }
 
-pub(super) fn load(ui: Ui, name: &str, input: &str) -> Result<String> {
-    let Some(w) = current_if_open(ui) else {
-        return closed();
-    };
-    let index = w.project.active;
+pub(super) fn load(ui: Ui, previous: &Workspace, name: &str, input: &str) -> Result<String> {
+    let index = previous.project.active;
     let doc = Arc::new(Draft::parse(index, name.to_owned(), input)?);
     let mut result = Err(
         "The selected source changed. Save or discard edits before opening another file.".into(),
     );
     edit(ui, |w| {
         let p = &mut w.project;
-        if p.open && p.active == index && p.draft().is_none_or(|d| d.edits.is_empty()) {
+        if p.open
+            && w.preset == previous.preset
+            && p.active == index
+            && p.epoch == previous.project.epoch
+            && p.draft().is_none_or(|d| d.edits.is_empty())
+        {
             p.docs[index] = Some(doc);
             p.epoch = p.epoch.wrapping_add(1);
             p.message = None;
@@ -532,12 +534,14 @@ fn control(ui: Ui, d: &Draft, path: Path, label: String, meta: &Yaml) {
             if number && let Ok(v) = text.parse::<f64>() {
                 number_field(v, move |n: f64| set(n.to_string(), None), name.clone())
                     .modifier(weight(1.))
+                    .on_enter(leave_field)
                     .decimals(if whole { 0 } else { 6 });
                 return;
             }
             let Typed { types, keeps } = draft(&text, move |v| set(v, None));
             field(text.clone(), move |v: String| keeps(v), name.clone())
                 .modifier(weight(1.))
+                .on_enter(leave_field)
                 .on_draft(move |v: Option<String>| types(v));
         });
     }
@@ -845,7 +849,7 @@ fn files_card(ui: Ui, width: f64) {
         wrap(move || {
             button("Open YAML", move || {
                 edit(ui, |w| w.project.message = None);
-                run_file_action(move || platform::open(ui, Kind::Board))
+                open_file(ui, Kind::Board)
             })
             .icon(DittoIcons::FOLDER_OPEN)
             .enabled(!dirty);

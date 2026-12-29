@@ -134,6 +134,7 @@ pub struct Editor {
     pub telemetry: crate::connection::Telemetry,
     pub calibration: String,
     pub text_slot: usize,
+    pub text_selected: bool,
     pub draft: String,
     pub shift: String,
     pub trial: String,
@@ -194,6 +195,7 @@ impl Default for Editor {
             telemetry: Default::default(),
             calibration: String::new(),
             text_slot: 0,
+            text_selected: false,
             trial,
             lights: Lights::Effect,
             paint_until: None,
@@ -452,7 +454,9 @@ impl Editor {
         self.page = page;
         self.target = Target::Key;
         if page == Page::Typing {
-            self.load_text(self.text_slot)
+            // Opening the page must not focus and scroll to an arbitrary
+            // text. A row click or an explicit key binding opens its editor.
+            self.text_selected = false;
         }
         if page != Page::Lighting {
             self.paint_until = None;
@@ -468,6 +472,13 @@ impl Editor {
             self.config.game.active
         }
     }
+    pub fn cancel_pick(&mut self) {
+        self.navigate(match self.target {
+            Target::Macro => Page::Macros,
+            Target::Game => Page::Game,
+            _ => Page::Behaviour,
+        });
+    }
     pub fn pick(&mut self, target: Target) {
         self.navigate(Page::Keymap);
         self.target = target;
@@ -477,7 +488,7 @@ impl Editor {
         self.epoch += 1;
     }
     pub fn assign(&mut self, code: u16) {
-        let (l, k, t) = (self.layer, self.key, self.target);
+        let t = self.target;
         if !t.accepts(code) {
             self.status = "Choose a keyboard or media key.".into();
             return;
@@ -503,6 +514,16 @@ impl Editor {
                 return;
             }
         }
+        self.set_binding(t, code);
+        self.mods = 0;
+        match t {
+            Target::Key => {}
+            Target::Game => self.navigate(Page::Game),
+            _ => self.navigate(Page::Behaviour),
+        }
+    }
+    pub fn set_binding(&mut self, t: Target, code: u16) {
+        let (l, k) = (self.layer, self.key);
         self.edit(|c| match t {
             Target::Key => c.map.keys[l][k] = binding(code),
             Target::Mask => c.settings.mask = code as u8,
@@ -512,12 +533,6 @@ impl Editor {
             Target::Game => c.game.target = code,
             Target::Macro => unreachable!(),
         });
-        self.mods = 0;
-        match t {
-            Target::Key => {}
-            Target::Game => self.navigate(Page::Game),
-            _ => self.navigate(Page::Behaviour),
-        }
     }
     /// Whether every key that is Space on Base also sends a plain Space on AltGr.
     pub fn plain_space(&self) -> bool {
@@ -546,6 +561,7 @@ impl Editor {
     /// back the key they start with.
     pub fn load_text(&mut self, index: usize) {
         self.text_slot = index;
+        self.text_selected = true;
         self.epoch = self.epoch.wrapping_add(1);
         self.draft = self.config.texts[index].plain().into();
         self.shift = self.config.texts[index].shift().into();

@@ -398,6 +398,134 @@ pub fn described(name: &'static str, value: impl Into<String>) {
         read_value(value.clone());
     });
 }
+/// A kept value hands the next key back to the view. Compost only calls
+/// this handler after the field has accepted its contents.
+pub fn leave_field() -> bool {
+    compost_ui::focus::clear_focus(false);
+    true
+}
+
+/// Keep the usual arithmetic and units, but reject invalid typed values
+/// instead of silently clamping or rounding them to fit the firmware.
+pub fn whole_numbers(min: u32, max: u32) -> ditto::AnyMaths {
+    struct Bounded {
+        maths: ditto::AnyMaths,
+        min: u32,
+        max: u32,
+    }
+    impl ditto::Maths for Bounded {
+        fn work(&self, text: &str, unit: Option<&Measure>) -> ditto::Worked {
+            let result = self.maths.work(text, unit);
+            let ditto::Worked::Value { value, plain } = result else {
+                return result;
+            };
+            // Converting seconds to milliseconds can introduce round-off.
+            let whole = value.round();
+            let tolerance = 4. * f64::EPSILON * whole.abs().max(1.);
+            if (value - whole).abs() > tolerance
+                || !(f64::from(self.min)..=f64::from(self.max)).contains(&whole)
+            {
+                return ditto::Worked::Wrong(ditto::Refusal::unfinished(format!(
+                    "Enter a whole number from {} to {}.",
+                    self.min, self.max
+                )));
+            }
+            ditto::Worked::Value {
+                value: whole,
+                plain,
+            }
+        }
+    }
+    ditto::AnyMaths::new(Bounded {
+        maths: ditto::AnyMaths::current(),
+        min,
+        max,
+    })
+}
+
+// Browser clipboard reads are asynchronous. Keep the last setting available
+// between rows there, and keep driven checks off the user's clipboard.
+#[cfg(any(test, target_family = "wasm"))]
+thread_local! {
+    static COPIED_SETTING: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+fn copy_setting(text: &str) {
+    #[cfg(any(test, target_family = "wasm"))]
+    COPIED_SETTING.set(Some(text.to_owned()));
+    #[cfg(not(test))]
+    compost_platform::clipboard::set_text(text);
+}
+fn pasted_setting() -> Option<String> {
+    #[cfg(any(test, target_family = "wasm"))]
+    return COPIED_SETTING.with_borrow(Clone::clone);
+    #[cfg(not(any(test, target_family = "wasm")))]
+    compost_platform::clipboard::get_text()
+}
+pub fn setting_menu<T: Copy + PartialEq + 'static>(
+    value: T,
+    default: Option<T>,
+    text: String,
+    parse: impl Fn(&str) -> Option<T> + 'static,
+    set: impl Fn(T) + Clone + 'static,
+) -> Vec<MenuEntry> {
+    let paste = set.clone();
+    let mut entries = vec![
+        MenuItem::new("Copy", move || copy_setting(&text)).into(),
+        MenuItem::new("Paste", move || {
+            if let Some(v) = pasted_setting().and_then(|s| parse(s.trim()))
+                && v != value
+            {
+                paste(v);
+            }
+        })
+        .into(),
+    ];
+    if let Some(default) = default {
+        entries.push(
+            MenuItem::new("Back to default", move || set(default))
+                .enabled(default != value)
+                .into(),
+        );
+    }
+    entries
+}
+
+#[compost]
+pub fn setting_switch(
+    #[prop(into)] name: String,
+    value: bool,
+    default: bool,
+    set: compost_ui::CallbackWith<bool>,
+    #[prop(into)] about: Option<String>,
+    #[prop(into)] tip: Option<String>,
+    enabled: Option<bool>,
+) {
+    let enabled = enabled.unwrap_or(true);
+    ditto::context_menu(
+        move || {
+            if enabled {
+                setting_menu(
+                    value,
+                    Some(default),
+                    value.to_string(),
+                    |s| s.parse().ok(),
+                    move |v| set.call(v),
+                )
+            } else {
+                Vec::new()
+            }
+        },
+        move || {
+            switch_row(name.clone(), value, move |v| set.call(v))
+                .enabled(enabled)
+                .about_optional(about.clone())
+                .tip_optional(tip.clone())
+                .changed_optional((enabled && value != default).then(|| default.to_string()))
+                .on_back(move || set.call(default));
+        },
+    );
+}
+
 /// A whole number with its name. A drag or a typed number is one edit.
 pub fn amount(
     name: impl Into<String>,
@@ -408,11 +536,21 @@ pub fn amount(
     unit: Option<Measure>,
     set: impl Fn(u32, Arc<()>) + 'static,
 ) {
-    amount_with_tip(name, value, min..=max, step, unit, None, set);
+    amount_with_tip(name, (value, None), min..=max, step, unit, None, set);
+}
+pub fn setting_amount(
+    name: impl Into<String>,
+    (value, default): (u32, u32),
+    range: std::ops::RangeInclusive<u32>,
+    step: u32,
+    unit: Option<Measure>,
+    set: impl Fn(u32, Arc<()>) + 'static,
+) {
+    amount_with_tip(name, (value, Some(default)), range, step, unit, None, set);
 }
 pub fn amount_with_tip(
     name: impl Into<String>,
-    value: u32,
+    (value, default): (u32, Option<u32>),
     range: std::ops::RangeInclusive<u32>,
     step: u32,
     unit: Option<Measure>,
@@ -423,6 +561,7 @@ pub fn amount_with_tip(
     let name = name.into();
     let gesture = remember(|| Rc::new(RefCell::new(Arc::new(())))).get();
     let set = Rc::new(set);
+    let (reset, assign) = (set.clone(), set.clone());
     property_row(name.clone(), move || {
         let (live, ends) = (gesture.clone(), gesture.clone());
         let (shows, keeps) = (set.clone(), set.clone());
@@ -437,11 +576,29 @@ pub fn amount_with_tip(
         .modifier(weight(1.))
         .unit_optional(unit.clone())
         .limits(Limits::new(min.into(), max.into()))
+        .maths(whole_numbers(min, max))
+        .on_enter(leave_field)
         .step(step.into())
         .decimals(0)
         .on_live(move |v: f64| shows(v.round() as u32, live.borrow().clone()));
     })
-    .tip_optional(tip.map(str::to_owned));
+    .tip_optional(tip.map(str::to_owned))
+    .changed_optional(default.filter(|&d| d != value).map(|d| d.to_string()))
+    .on_back(move || {
+        if let Some(d) = default {
+            reset(d, Arc::new(()));
+        }
+    })
+    .menu(move || {
+        let assign = assign.clone();
+        setting_menu(
+            value,
+            default,
+            value.to_string(),
+            move |s| s.parse().ok().filter(|v| (min..=max).contains(v)),
+            move |v| assign(v, Arc::new(())),
+        )
+    });
 }
 /// What is typed shows at once wherever else it is read, and Escape brings
 /// back what stood before.

@@ -617,6 +617,7 @@ fn picker_filters(ui: Ui, room: f64) {
                 move |s: String| ui.with_mut(|e| e.query = s),
                 "Search keys…",
             )
+            .on_enter(|| compost_ui::focus::clear_focus(false))
             .modifier(if single { weight(1.) } else { wide() })
         });
     };
@@ -1050,17 +1051,7 @@ fn detail(ui: Ui, width: f64) {
             titled(e.target_label(e.target), || {});
             note("Choose a key or chord for this action.");
             wrap(move || {
-                button("Cancel", move || {
-                    ui.with_mut(|s| {
-                        s.navigate(if s.target == Target::Macro {
-                            Page::Macros
-                        } else if s.target == Target::Game {
-                            Page::Game
-                        } else {
-                            Page::Behaviour
-                        })
-                    })
-                });
+                button("Cancel", move || ui.with_mut(Editor::cancel_pick));
             });
             return;
         }

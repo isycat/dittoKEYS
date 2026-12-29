@@ -240,7 +240,7 @@ fn measure(scale_factor: f64) {
     click(&mut r, "Keymap");
     const ROUTE: [(&str, &str); 11] = [
         ("Behaviours", "Navigation remaps"),
-        ("Typing", "Save text"),
+        ("Typing", "Your texts"),
         ("Lighting", "Breathing"),
         ("Game mode", "F1 replacement    Alt+F23"),
         ("Device", "Load YAML"),

@@ -820,9 +820,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ditto-components"
-version = "0.5.1"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c35c0fed577a88752c7a4ea0100988a7f8f24a3509a3cfecdabcff17651efb3"
+checksum = "2a5190e1b7f7106aa274ef2634aaa8d07aa212496b7d6f1164060fb2fed14b42"
 dependencies = [
  "compost-ui",
  "compost-ui-components",
@@ -845,9 +845,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui"
-version = "0.3.3"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a469b4b7730ba3f4b111fa3d74b4d162a63a45ac3813651f6d8d61cd1d59aaaf"
+checksum = "9426ca092ece71a8ef49e4095db578944e624a3ce93ee89603850716f2d5dc7e"
 dependencies = [
  "accesskit",
  "bumpalo",
@@ -925,9 +925,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-components"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6905a29aff1405dd1922f0b31b8ebc4cfded84bee1226e7b1cc45fb13c3bcc1"
+checksum = "d669791c60399600eca7ce27a5aa4f57a40794fb640da7933ce0b9d20fd7f214"
 dependencies = [
  "bytemuck",
  "compost-ui",
@@ -1025,9 +1025,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui-platform"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a30717cec09a12c01e7cd82a3fd430ff800fdd23405d69a76ca5d31f98a7906c"
+checksum = "0bcc33e5c998356c79eba4957eb6b9bd05d21dc0c0cbd0e32e8fc508b2b96387"
 dependencies = [
  "arboard",
  "compost-ui",
@@ -1121,6 +1121,7 @@ dependencies = [
  "compost-ui",
  "compost-ui-components",
  "compost-ui-foundation",
+ "compost-ui-platform",
  "firmware-image",
  "futures-channel",
  "hidapi",

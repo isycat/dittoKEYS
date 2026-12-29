@@ -92,17 +92,22 @@ pub(super) fn remaps(ui: Ui, w: f64) {
         let defaults = &e.info().behaviour;
         for (id, label) in e.info().remaps.iter().enumerate() {
             let bit = 1 << id;
-            switch_row(label, s.groups & bit != 0, move |v| {
-                ui.with_mut(|s| {
-                    s.edit(|c| {
-                        if v {
-                            c.settings.groups |= bit
-                        } else {
-                            c.settings.groups &= !bit
-                        }
+            setting_switch(
+                label,
+                s.groups & bit != 0,
+                defaults.groups & bit != 0,
+                move |v| {
+                    ui.with_mut(|s| {
+                        s.edit(|c| {
+                            if v {
+                                c.settings.groups |= bit
+                            } else {
+                                c.settings.groups &= !bit
+                            }
+                        })
                     })
-                })
-            });
+                },
+            );
             let on = s.groups & bit != 0;
             let rules = defaults.rules[id]
                 .lines()
@@ -194,18 +199,22 @@ pub(super) fn try_remaps(ui: Ui, w: f64) {
     card(move || {
         let s = ui.with(|e| e.config.settings);
         choose(ui, "Alt mask key", Target::Mask, s.mask as u16);
-        switch_row("Hide removed modifiers until release", s.hide, move |v| {
-            ui.with_mut(|s| s.edit(|c| c.settings.hide = v))
-        });
-        switch_row(
-            "Add new modifiers before removing old ones",
-            s.add_first,
-            move |v| ui.with_mut(|s| s.edit(|c| c.settings.add_first = v)),
-        );
         let (hide, first) = ui.with(|s| {
             let b = &s.info().behaviour;
             (b.hide, b.add_first)
         });
+        setting_switch(
+            "Hide removed modifiers until release",
+            s.hide,
+            hide,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.hide = v)),
+        );
+        setting_switch(
+            "Add new modifiers before removing old ones",
+            s.add_first,
+            first,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.add_first = v)),
+        );
         button("Reset switches", move || {
             ui.with_mut(|s| {
                 s.edit(|c| {
@@ -321,17 +330,13 @@ fn dance_card(ui: Ui, w: f64) {
         let b = dance.bounds;
         amount_with_tip(
             &dance.label,
-            s.dance_ms,
+            (s.dance_ms, Some(b.default)),
             b.min..=b.max,
             b.step,
             Some(Measure::MILLISECONDS),
             Some("A second tap inside the window sends the second action immediately."),
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.dance_ms = v)),
         );
-        button("Reset window", move || {
-            ui.with_mut(|s| s.edit(|c| c.settings.dance_ms = b.default))
-        })
-        .enabled(s.dance_ms != b.default);
     })
     .title("Pause tap dance")
     .modifier(Modifier::new().width(Dp(w)));
@@ -364,18 +369,18 @@ pub(super) fn timing(ui: Ui, w: f64) {
         let hold = &e.info().behaviour.hold;
         let b = hold.bounds;
         let interrupt = e.info().behaviour.interrupt_hold;
-        amount(
+        setting_amount(
             &hold.label,
-            s.hold_ms,
-            b.min,
-            b.max,
+            (s.hold_ms, b.default),
+            b.min..=b.max,
             b.step,
             Some(Measure::MILLISECONDS),
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.hold_ms = v)),
         );
-        switch_row(
+        setting_switch(
             "Hold when another key is pressed",
             s.interrupt_hold,
+            interrupt,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.interrupt_hold = v)),
         );
         button("Reset hold timing", move || {

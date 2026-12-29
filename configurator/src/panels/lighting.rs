@@ -206,15 +206,20 @@ fn settings(ui: Ui, w: f64) {
     .modifier(Modifier::new().width(Dp(w)));
 }
 fn timing(ui: Ui) {
-    let speed = ui.with(|s| s.config.light.speed);
-    amount("Speed", speed.into(), 0, 255, 1, None, move |v, id| {
-        ui.with_mut(|s| s.adjust(id, |c| c.light.speed = v as u8))
-    });
-    amount(
+    let e = ui.get();
+    let defaults = &e.info().defaults;
+    setting_amount(
+        "Speed",
+        (e.config.light.speed.into(), defaults.speed.into()),
+        0..=255,
+        1,
+        None,
+        move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.light.speed = v as u8)),
+    );
+    setting_amount(
         "LED refresh",
-        ui.with(|s| s.config.fps.into()),
-        10,
-        100,
+        (e.config.fps.into(), defaults.fps.into()),
+        10..=100,
         1,
         Some(Measure::new("fps", ditto::Kind::Frequency, 1.)),
         move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.fps = v as u8)),
@@ -468,9 +473,10 @@ fn brush_card(ui: Ui, w: f64) {
 fn paint(ui: Ui, w: f64) {
     card(move || {
         let e = ui.get();
-        switch_row(
+        setting_switch(
             &e.info().defaults.paint_label,
             e.config.light.show_paint,
+            isycat::lighting::Light::default().show_paint,
             move |v| ui.with_mut(|s| s.edit(|c| c.light.show_paint = v)),
         );
         let count = e.config.paint.iter().flatten().count();
@@ -508,9 +514,10 @@ fn caps_lock(ui: Ui, w: f64) {
     indicator(ui, w, 0, "Caps Lock", 2);
     card(move || {
         let e = ui.get();
-        switch_row(
+        setting_switch(
             "Keep indicators visible when lighting is off",
             e.config.light.indicators_over_off,
+            isycat::lighting::Light::default().indicators_over_off,
             move |v| ui.with_mut(|s| s.edit(|c| c.light.indicators_over_off = v)),
         );
         if !e.connected {
@@ -540,9 +547,10 @@ fn indicator(ui: Ui, w: f64, i: usize, lock: &'static str, bit: u8) {
         let which = i + 3;
         let col = [l.caps, l.scroll][i];
         let default_colour = indicator.colour;
-        switch_row(
+        setting_switch(
             format!("Light the {lock} key when it’s on"),
             col.is_some(),
+            indicator.enabled,
             move |v: bool| {
                 ui.with_mut(|s| {
                     s.edit(|c| {

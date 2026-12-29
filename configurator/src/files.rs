@@ -50,6 +50,44 @@ pub struct Files {
     last: [Option<String>; 6],
     result: [Option<Result<String>>; 6],
 }
+impl Files {
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(super) fn profile_picker(
+        &mut self,
+        save: bool,
+    ) -> std::sync::mpsc::Receiver<Option<std::path::PathBuf>> {
+        let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("docs")
+            .join("rust-mockup");
+        self.profile_picker_at(&start, save)
+    }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(super) fn profile_picker_at(
+        &mut self,
+        start: &std::path::Path,
+        save: bool,
+    ) -> std::sync::mpsc::Receiver<Option<std::path::PathBuf>> {
+        assert!(start.is_dir(), "missing fixture {}", start.display());
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.last[Kind::Profile as usize] = Some(start.to_string_lossy().into_owned());
+        self.asking = Some(Ask {
+            kind: Kind::Profile,
+            save: save.then(|| "draft.yaml".into()),
+            reply,
+        });
+        answer
+    }
+
+    pub fn choosing_file(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        return self.asking.is_some();
+        #[cfg(target_family = "wasm")]
+        false
+    }
+}
 /// A file that a worker waits for. Nothing in reply means none was chosen.
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
@@ -671,7 +709,24 @@ mod via_tests {
 fn closed<T>() -> Result<T> {
     Err("The window was closed.".into())
 }
-fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
+/// Keep the layout we started from across both the picker and the file read.
+struct Opening {
+    kind: Kind,
+    layout: Option<Arc<layout::Workspace>>,
+}
+fn open_file(ui: Ui, kind: Kind) {
+    let layout = if matches!(kind, Kind::Layout | Kind::Board) {
+        let Some(workspace) = layout::staged(ui) else {
+            return;
+        };
+        Some(workspace)
+    } else {
+        None
+    };
+    run_file_action(move || platform::open(ui, Opening { kind, layout }));
+}
+fn stage(ui: Ui, opening: Opening, file: Result<(String, Vec<u8>)>) {
+    let Opening { kind, layout } = opening;
     // A file picker started before confirmation can resolve asynchronously.
     // The window may have closed by then too.
     if ui.try_with(|s| s.files.firmware_locked()) != Some(false) {
@@ -682,7 +737,10 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
             return Err("File is too large.".into());
         }
         match kind {
-            Kind::Layout | Kind::Board => layout::load(ui, kind, &name, &data),
+            Kind::Layout | Kind::Board => {
+                let previous = layout.as_deref().ok_or("The layout is no longer open.")?;
+                layout::load(ui, previous, kind, &name, &data)
+            }
             Kind::ViaLayout => ui
                 .try_with_mut(|s| stage_via(s, &name, &data))
                 .unwrap_or_else(closed),
@@ -714,7 +772,7 @@ fn stage(ui: Ui, kind: Kind, file: Result<(String, Vec<u8>)>) {
             }
         }
     });
-    ui.with_mut(|s| {
+    ui.try_with_mut(|s| {
         if result.is_err() {
             #[cfg(any(windows, target_family = "wasm"))]
             if matches!(kind, Kind::Recovery | Kind::Firmware) {
@@ -835,7 +893,8 @@ mod platform {
         .name(ask.save.unwrap_or_default());
         true
     }
-    pub fn open(ui: Ui, kind: Kind) {
+    pub fn open(ui: Ui, opening: Opening) {
+        let kind = opening.kind;
         let Some(path) = path(ui, kind, None) else {
             return;
         };
@@ -856,7 +915,7 @@ mod platform {
                 data,
             ))
         })();
-        stage(ui, kind, data);
+        stage(ui, opening, data);
     }
     pub fn save(ui: Ui, filename: &str, data: &[u8]) -> Result<String> {
         let (_, ext) = filename.rsplit_once('.').unwrap();
@@ -972,34 +1031,35 @@ mod platform {
             .map_err(|_| error.into())
     }
 
-    async fn read(ui: Ui, kind: Kind, file: web_sys::File) {
-        if file.size() > kind.limit() as f64 {
-            return stage(ui, kind, Err("File is too large.".into()));
+    async fn read(ui: Ui, opening: Opening, file: web_sys::File) {
+        if file.size() > opening.kind.limit() as f64 {
+            return stage(ui, opening, Err("File is too large.".into()));
         }
         let bytes = JsFuture::from(file.array_buffer())
             .await
             .map(|b| (file.name(), js_sys::Uint8Array::new(&b).to_vec()))
             .map_err(|_| "Unable to read the selected file.".into());
-        stage(ui, kind, bytes);
+        stage(ui, opening, bytes);
     }
 
-    pub fn open(ui: Ui, kind: Kind) {
+    pub fn open(ui: Ui, opening: Opening) {
+        let kind = opening.kind;
         // Start synchronously during user activation. Only use the ordinary
         // input when the API is absent, never retry a failed or cancelled pick.
         match picker(kind) {
             Ok(Some(request)) => {
                 return spawn_local(async move {
                     match selected(request).await {
-                        Ok(Some(file)) => read(ui, kind, file).await,
+                        Ok(Some(file)) => read(ui, opening, file).await,
                         Ok(None) => {}
-                        Err(error) => stage(ui, kind, Err(error)),
+                        Err(error) => stage(ui, opening, Err(error)),
                     }
                 });
             }
             Err(_) => {
                 return stage(
                     ui,
-                    kind,
+                    opening,
                     Err("The browser could not open the file picker.".into()),
                 );
             }
@@ -1007,7 +1067,7 @@ mod platform {
         }
         let input: HtmlInputElement = match create("input") {
             Ok(input) => input,
-            Err(e) => return stage(ui, kind, Err(e)),
+            Err(e) => return stage(ui, opening, Err(e)),
         };
         input.set_type("file");
         input.set_accept(
@@ -1039,7 +1099,7 @@ mod platform {
             let Some(file) = input.files().and_then(|list| list.item(0)) else {
                 return;
             };
-            read(ui, kind, file).await;
+            read(ui, opening, file).await;
         });
     }
     pub fn save(_: Ui, filename: &str, data: &[u8]) -> Result<String> {
@@ -1074,22 +1134,14 @@ fn file_controls(ui: Ui, kind: Kind) {
             } else {
                 "Check firmware"
             },
-            move || {
-                run_file_action(move || platform::open(ui, kind));
-            },
+            move || open_file(ui, kind),
         )
         .icon(if kind == Kind::Profile || kind == Kind::ViaLayout {
             DittoIcons::UPLOAD_FILE
         } else {
             DittoIcons::FOLDER_OPEN
         })
-        .enabled(ui.with(|s| {
-            if matches!(kind, Kind::Layout | Kind::Board) {
-                !s.files.layout.as_ref().is_some_and(|w| w.dirty())
-            } else {
-                !s.busy
-            }
-        }));
+        .enabled(matches!(kind, Kind::Layout | Kind::Board) || !ui.with(|s| s.busy));
         if kind == Kind::Profile {
             button("Export YAML", move || {
                 let data = ui.with(|s| profiles::export_for(&s.config, s.info()));

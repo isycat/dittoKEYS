@@ -115,9 +115,20 @@ impl Workspace {
             message: None,
         }
     }
-    pub(super) fn dirty(&self) -> bool {
+    fn dirty(&self) -> bool {
         self.index
             .is_none_or(|i| self.fields != self.plan.keys[i].fields)
+    }
+    fn inspector_id(&self) -> (usize, u32) {
+        (self.preset, self.epoch)
+    }
+    fn set_field(&mut self, inspector: (usize, u32), field: usize, value: String) {
+        // A field can finish losing focus after the click selected another key.
+        // Its live draft was already staged by choose().
+        if self.inspector_id() == inspector && self.fields[field] != value {
+            self.fields[field] = value;
+            self.message = None;
+        }
     }
     fn select(&mut self, index: usize) {
         self.index = Some(index);
@@ -127,11 +138,10 @@ impl Workspace {
         self.message = None;
     }
     fn choose(&mut self, index: usize) {
-        if index >= self.plan.keys.len() {
+        if index >= self.plan.keys.len() || (self.index == Some(index) && !self.swap) {
             return;
         }
-        if self.dirty() {
-            self.message = Some(Err("Stage or discard the current key first.".into()));
+        if !self.stage() {
             return;
         }
         if self.swap && self.index != Some(index) {
@@ -198,37 +208,48 @@ impl Workspace {
         self.message = None;
         self.epoch = self.epoch.wrapping_add(1);
     }
-    fn stage(&mut self) {
+    /// Validate before leaving this key. A failed edit keeps both the fields
+    /// and the selection, with the validation error in the inspector.
+    fn stage(&mut self) -> bool {
+        if !self.dirty() {
+            return true;
+        }
         let index = self.index.unwrap_or(self.plan.keys.len());
-        self.commit(self.plan.edit(self.index, &self.fields), index)
+        self.commit(self.plan.edit(self.index, &self.fields), index);
+        !self.dirty()
     }
 }
-fn edit(ui: Ui, f: impl FnOnce(&mut Workspace)) {
-    ui.with_mut(|s| {
+// A picker or export can finish after the editor window closes.
+fn edit<T: Default>(ui: Ui, f: impl FnOnce(&mut Workspace) -> T) -> T {
+    ui.try_with_mut(|s| {
         let files = &mut s.files;
         let w = Arc::make_mut(files.layout.get_or_insert_with(template));
         let before = w.plan.clone();
-        f(w);
+        let result = f(w);
         if !Arc::ptr_eq(&before, &w.plan) {
             files.result[Kind::Layout as usize] = None;
             files.result[Kind::Board as usize] = None;
         }
+        result
     })
+    .unwrap_or_default()
 }
 fn current(ui: Ui) -> Arc<Workspace> {
     ui.with(|s| s.files.layout.clone().unwrap_or_else(template))
 }
-/// For another thread: none once the window has closed.
-fn current_if_open(ui: Ui) -> Option<Arc<Workspace>> {
-    ui.try_with(|s| s.files.layout.clone().unwrap_or_else(template))
+pub(super) fn staged(ui: Ui) -> Option<Arc<Workspace>> {
+    edit(ui, Workspace::stage).then(|| current(ui))
 }
-pub(super) fn load(ui: Ui, kind: Kind, name: &str, data: &[u8]) -> Result<String> {
+pub(super) fn load(
+    ui: Ui,
+    previous: &Workspace,
+    kind: Kind,
+    name: &str,
+    data: &[u8],
+) -> Result<String> {
     let input = std::str::from_utf8(data).map_err(|_| "Expected UTF-8 YAML.")?;
-    let Some(previous) = current_if_open(ui) else {
-        return closed();
-    };
     if kind == Kind::Board && previous.project.open {
-        return source::load(ui, name, input);
+        return source::load(ui, previous, name, input);
     }
     let next = if kind == Kind::Board {
         previous.plan.check(Some(Arc::new(Board::parse(input)?)))?
@@ -236,9 +257,9 @@ pub(super) fn load(ui: Ui, kind: Kind, name: &str, data: &[u8]) -> Result<String
         Plan::load(input)?
     };
     next.export()?;
-    let mut result=Err("The layout changed while opening this file. Stage or discard any key edits, then reopen it.".into());
+    let mut result = Err("Layout changed while opening the file. Your edits were kept.".into());
     edit(ui, |w| {
-        if !w.dirty() && Arc::ptr_eq(&previous.plan, &w.plan) {
+        if !w.project.open && !w.dirty() && Arc::ptr_eq(&previous.plan, &w.plan) {
             let index = if kind == Kind::Board {
                 w.index.unwrap_or(0)
             } else {
@@ -252,10 +273,9 @@ pub(super) fn load(ui: Ui, kind: Kind, name: &str, data: &[u8]) -> Result<String
     result
 }
 fn export(ui: Ui) {
-    let state = current(ui);
-    if state.dirty() {
+    let Some(state) = staged(ui) else {
         return;
-    }
+    };
     run_file_action(move || {
         let result = state
             .plan
@@ -299,22 +319,24 @@ pub fn header(ui: Ui, width: f64) {
                     .enabled(enabled && !dirty);
             }
             if width >= NARROW_HEADER {
-                actions(ui, dirty);
+                actions(ui);
             }
         },
     );
     if width < NARROW_HEADER {
-        wrap(move || actions(ui, dirty));
+        wrap(move || actions(ui));
     }
 }
-fn actions(ui: Ui, dirty: bool) {
-    button("Edit source files", move || source::open(ui))
-        .icon(DittoIcons::CODE)
-        .enabled(!dirty);
+fn actions(ui: Ui) {
+    button("Edit source files", move || {
+        if edit(ui, Workspace::stage) {
+            source::open(ui);
+        }
+    })
+    .icon(DittoIcons::CODE);
     button("Export layout YAML", move || export(ui))
         .kind(ButtonKind::Main)
-        .icon(icons::SAVE)
-        .enabled(!dirty);
+        .icon(icons::SAVE);
 }
 fn preview(ui: Ui, width: f64) {
     card(move || {
@@ -569,25 +591,22 @@ fn is_dimension(index: usize) -> bool {
     matches!(index, 3..=5 | 13..=17)
 }
 fn unit_of(index: usize) -> Option<Measure> {
-    is_dimension(index).then(|| Measure::new("u", ditto::Kind::Other, 1.))
+    is_dimension(index).then(|| Measure::new("u", ditto::Kind::Length, 0.01905))
 }
 fn inputs(ui: Ui, indices: &'static [usize]) {
     let w = current(ui);
+    let inspector = w.inspector_id();
     for &i in indices {
         // The unit stands in the field itself.
         let label = w.plan.label(i).trim_end_matches(" (u)");
         let text = w.fields[i].clone();
-        let set = move |text: String| {
-            edit(ui, |s| {
-                s.fields[i] = text;
-                s.message = None;
-            })
-        };
+        let set = move |text: String| edit(ui, |s| s.set_field(inspector, i, text));
         property_row(label, move || {
             if matches!(i, 0 | 8) {
                 let Typed { types, keeps } = draft(&text, set);
                 field(text.clone(), move |v: String| keeps(v), label)
                     .modifier(weight(1.))
+                    .on_enter(leave_field)
                     .on_draft(move |v: Option<String>| types(v));
                 return;
             }
@@ -599,6 +618,7 @@ fn inputs(ui: Ui, indices: &'static [usize]) {
             )
             .modifier(weight(1.))
             .placeholder("None")
+            .on_enter(leave_field)
             .unit_optional(unit_of(i))
             .decimals(if is_dimension(i) { 4 } else { 0 })
             .step(if is_dimension(i) { 0.25 } else { 1. })
@@ -627,7 +647,7 @@ fn inspector(ui: Ui, width: f64) {
         if w.swap {
             return;
         }
-        compost_ui::key((w.preset, w.epoch), || {
+        compost_ui::key(w.inspector_id(), || {
             inputs(ui, &[0, 3, 4]);
             inputs(ui, &[1, 2]);
             inputs(ui, &[5, 13]);
@@ -644,9 +664,11 @@ fn inspector(ui: Ui, width: f64) {
             }
             let dirty = w.dirty();
             wrap(move || {
-                button("Stage key", move || edit(ui, Workspace::stage))
-                    .kind(ButtonKind::Main)
-                    .enabled(dirty);
+                button("Stage key", move || {
+                    edit(ui, Workspace::stage);
+                })
+                .kind(ButtonKind::Main)
+                .enabled(dirty);
                 button("Discard", move || {
                     edit(ui, |s| s.select(s.index.unwrap_or(0)))
                 })
@@ -681,9 +703,6 @@ fn sources(ui: Ui, width: f64) {
             }).enabled(!w.dirty());
         }
         note("Export writes a new layout file. YAML comments and formatting are lost. Underglow and other fields are retained. Update matching keymaps before rebuilding your board crate.");
-        if w.dirty() {
-            warn("Stage or discard the current key to open or export files.");
-        }
     }).title("Layout files").modifier(Modifier::new().width(Dp(width)));
 }
 pub fn show(ui: Ui, width: f64) {
@@ -867,16 +886,35 @@ mod tests {
         );
     }
     #[test]
+    fn late_focus_loss_cannot_overwrite_the_next_key_or_clear_an_error() {
+        let mut w = Workspace::new(Plan::load(PAIR).unwrap());
+        let first = w.inspector_id();
+        w.set_field(first, 0, "b".into());
+        w.choose(1);
+        w.set_field(first, 0, "b".into());
+        assert!(matches!(w.message, Some(Err(_))));
+        w.set_field(first, 0, "alpha".into());
+        w.choose(1);
+        w.set_field(first, 0, "alpha".into());
+        w.set_field(first, 5, "0.75".into());
+        assert_eq!(w.fields[0], "b");
+        assert!(!w.dirty());
+        w.history(true);
+        assert_eq!(w.plan.keys[0].id, "a");
+    }
+    #[test]
     fn generic_layout_staging_and_history() {
         let mut w = Workspace::new(Plan::load(PAIR).unwrap());
         w.fields[0] = "alpha".into();
         w.fields[5] = "0.75".into();
         w.choose(1);
-        assert!(w.dirty() && w.index == Some(0));
-        w.stage();
-        assert!(!w.dirty());
+        assert!(!w.dirty() && w.index == Some(1));
+        assert_eq!(w.undo.len(), 1);
+        w.history(true);
+        assert_eq!(w.plan.keys[0].id, "a");
+        w.history(false);
         w.swap = true;
-        w.choose(1);
+        w.choose(0);
         let yaml = w.plan.export().unwrap();
         assert!(yaml.contains("extra: 7"));
         let parsed = Plan::load(&yaml).unwrap();
@@ -902,6 +940,157 @@ mod tests {
         assert_eq!(w.plan.keys[0].col, 0);
         w.history(false);
         assert_eq!(w.plan.export().unwrap(), yaml);
+    }
+    #[test]
+    fn new_keys_and_invalid_values_when_choosing() {
+        let mut w = Workspace::new(Plan::load(PAIR).unwrap());
+        w.add();
+        w.fields[0] = "a".into();
+        w.choose(1);
+        assert_eq!(w.index, None);
+        assert!(w.undo.is_empty());
+        assert_eq!(w.fields[0], "a");
+        assert!(matches!(w.message, Some(Err(ref msg)) if msg.contains("already in use")));
+        w.fields[0] = "third".into();
+        w.choose(1);
+        assert_eq!(w.index, Some(1));
+        assert_eq!(w.plan.keys[2].id, "third");
+        w.history(true);
+        assert_eq!(w.plan.keys.len(), 2);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn file_actions_stage_before_the_picker_and_reject_stale_reads() {
+        let view = compost_ui::testing::UiTest::new();
+        let mut editor = Editor::default();
+        editor.files.layout = Some(Arc::new(Workspace::new(Plan::load(PAIR).unwrap())));
+        let ui = view.state(editor);
+        view.run(|| {
+            edit(ui, |w| w.fields[0] = "b".into());
+            assert!(staged(ui).is_none());
+            assert!(current(ui).undo.is_empty());
+            edit(ui, |w| w.fields[0] = "alpha".into());
+            let first = staged(ui).unwrap();
+            let exported = first.plan.export().unwrap();
+            assert_eq!(Plan::load(&exported).unwrap().keys[0].id, "alpha");
+            assert_eq!(first.undo.len(), 1);
+            edit(ui, |w| w.fields[0] = "beta".into());
+            let second = staged(ui).unwrap();
+            let load_pair = |w: &Workspace| load(ui, w, Kind::Layout, "pair.yaml", PAIR.as_bytes());
+            assert!(load_pair(&first).is_err());
+            assert_eq!(current(ui).plan.keys[0].id, "beta");
+            load_pair(&second).unwrap();
+            assert_eq!(current(ui).plan.keys[0].id, "a");
+            history(ui, true);
+            assert_eq!(current(ui).plan.keys[0].id, "beta");
+            history(ui, true);
+            assert_eq!(current(ui).plan.keys[0].id, "alpha");
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn clicking_a_key_stages_focused_fields_and_undo_restores_the_edit() {
+        use compost_ui::{
+            PxPosition,
+            testing::UiTest,
+            winit::keyboard::{ModifiersState, NamedKey},
+        };
+        let view = UiTest::new().viewport(1440, 1200).scale_factor(1.);
+        let mut e = Editor::default();
+        e.navigate(Page::Layout);
+        e.files.layout = Some(Arc::new(Workspace::new(Plan::load(PAIR).unwrap())));
+        e.files.last[Kind::Layout as usize] = Some(env!("CARGO_MANIFEST_DIR").into());
+        let ui = view.state(e);
+        let mut view = view.content(move || crate::window_checks::fixture(ui));
+        view.frames(8);
+        let click = |v: &mut UiTest, label: &str| {
+            let tree = v.accessibility_snapshot().unwrap();
+            let b = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.label() == Some(label))
+                .filter_map(|(_, n)| n.bounds())
+                .max_by_key(|r| r.width() as u32)
+                .unwrap_or_else(|| panic!("missing {label}"));
+            v.click_at(PxPosition::from_f32_xy(
+                b.x0.midpoint(b.x1) as f32,
+                b.y0.midpoint(b.y1) as f32,
+            ));
+            v.frames(6);
+        };
+        let write = |v: &mut UiTest, field: &str, value: &str| {
+            click(v, field);
+            if field == "Key ID" {
+                v.press_key(NamedKey::Home);
+                v.set_key_modifiers(ModifiersState::SHIFT);
+                v.press_key(NamedKey::End);
+                v.set_key_modifiers(ModifiersState::empty());
+            }
+            v.inject_text(value);
+            v.frames(4);
+        };
+        let state = |v: &UiTest| v.run(|| current(ui));
+        let second = "Layout key b row 0 column 1";
+        write(&mut view, "Width", "0.75");
+        click(&mut view, second);
+        assert_eq!(state(&view).index, Some(1));
+        assert_eq!(state(&view).plan.keys[0].primary.w, 0.75);
+        click(&mut view, "Undo layout");
+        assert_eq!(state(&view).plan.keys[0].primary.w, 1.);
+        assert!(state(&view).undo.is_empty());
+        click(&mut view, "Layout key a row 0 column 0");
+        write(&mut view, "Width", "2");
+        click(&mut view, second);
+        assert_eq!(state(&view).index, Some(0));
+        assert_eq!(state(&view).fields[5], "2");
+        assert!(matches!(state(&view).message, Some(Err(ref msg)) if msg.contains("overlaps")));
+        click(&mut view, "Discard");
+        write(&mut view, "Key ID", "b");
+        assert_eq!(state(&view).fields[0], "b");
+        click(&mut view, second);
+        let invalid = state(&view);
+        assert_eq!(invalid.index, Some(0));
+        assert_eq!(invalid.fields[0], "b");
+        assert!(invalid.undo.is_empty());
+        assert!(matches!(invalid.message, Some(Err(ref msg)) if msg.contains("already in use")));
+        for action in [
+            "Open hardware layout",
+            "Check against board.yaml",
+            "Export layout YAML",
+            "Edit source files",
+        ] {
+            click(&mut view, action);
+            assert!(!view.run(|| ui.with(|s| s.files.choosing_file())));
+            assert!(!state(&view).project.open);
+            assert_eq!(state(&view).fields[0], "b");
+        }
+        click(&mut view, "Discard");
+        assert!(!state(&view).dirty());
+        write(&mut view, "Key ID", "alpha");
+        click(&mut view, second);
+        assert_eq!(state(&view).index, Some(1));
+        assert_eq!(state(&view).plan.keys[0].id, "alpha");
+        assert_eq!(state(&view).fields[0], "b");
+        assert!(!state(&view).dirty());
+        write(&mut view, "Key ID", "beta");
+        click(&mut view, "Open hardware layout");
+        for _ in 0..100 {
+            if view.run(|| ui.with(|s| s.files.choosing_file())) {
+                break;
+            }
+            view.frames(2);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        view.frames(10);
+        assert!(view.run(|| ui.with(|s| s.files.choosing_file())));
+        assert_eq!(state(&view).plan.keys[1].id, "beta");
+        click(&mut view, "Cancel");
+        assert!(!view.run(|| ui.with(|s| s.files.choosing_file())));
+        assert_eq!(state(&view).plan.keys[1].id, "beta");
+        click(&mut view, "Undo layout");
+        assert_eq!(state(&view).plan.keys[1].id, "b");
     }
     #[test]
     fn rejects_lossy_and_invalid_imports() {

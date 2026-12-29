@@ -8,6 +8,12 @@ fn browser_display() {
 }
 
 #[test]
+#[ignore = "requires target/web, Node.js 22+ and a local Chromium browser"]
+fn browser_behaviour() {
+    run(&["--behaviour"]);
+}
+
+#[test]
 #[ignore = "local WASM benchmark, needs target/web, Node.js 22+ and Chromium WebGPU"]
 fn browser_performance() {
     run(&["--benchmark"]);

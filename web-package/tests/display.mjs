@@ -11,6 +11,7 @@ import {setTimeout as delay} from "node:timers/promises";
 
 const exe = process.env.DITTOKEYS_CHROMIUM ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const benchmark = process.argv.includes("--benchmark");
+const behaviour = process.argv.includes("--behaviour");
 const gpu = benchmark && process.env.DITTOKEYS_BENCH_GPU === "1";
 const baseline = benchmark && process.env.DITTOKEYS_BENCH_BASELINE === "1";
 const packageDir = baseline ? "target/web-benchmark-baseline" : "target/web";
@@ -43,7 +44,9 @@ const stopped = new AbortController();
 const cancel = () => stopped.abort();
 process.once("SIGINT", cancel);
 process.once("SIGTERM", cancel);
-const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(benchmark ? 240000 : 90000)]);
+// The display run captures 40 full frames across two scales and widths.
+// Bound the whole run independently of the per-screen checks and frame timings.
+const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(240000)]);
 try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening", {signal});
@@ -110,7 +113,7 @@ try {
     await call("Runtime.enable");
     await call("Page.enable");
     // Read pixels from the composited PNG, never from the app's graphics context.
-    async function sample(data, tabX) {
+    async function readPixels(data, sample, arg) {
         const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
         const image = await createImageBitmap(new Blob([bytes], {type:"image/png"}));
         const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
@@ -118,8 +121,10 @@ try {
         const {width, height} = image;
         const pixels = ctx.getImageData(0, 0, width, height).data;
         const scale = devicePixelRatio;
-        const red = (x, y) => pixels[4 * (Math.round(y * scale) * width + Math.round(x * scale))];
-        const narrow = width === 660 * scale;
+        const pixel = (x, y, channel) =>
+            pixels[4 * (Math.round(y * scale) * width + Math.round(x * scale)) + channel];
+        const red = (x, y) => pixel(x, y, 0);
+        const green = (x, y) => pixel(x, y, 1);
         const ink = (x, y, w, h) => {
             let count = 0;
             for (let j = 0; j < h * scale; j++)
@@ -127,6 +132,15 @@ try {
                     if (red(x + i / scale, y + j / scale) > 125) count++;
             return count;
         };
+        return sample({width, height, scale, red, green, ink}, arg);
+    }
+    async function screenshot(sample, arg = null) {
+        const {data} = await call("Page.captureScreenshot");
+        const values = await evaluate(`(${readPixels})("${data}", ${sample}, ${JSON.stringify(arg)})`);
+        return {data, values};
+    }
+    function sample({width, height, scale, red, ink}, tabX) {
+        const narrow = width === 660 * scale;
         const keys = narrow ? [[161,291], [211,262], [382,262]] : [[234,358], [339,298], [699,298]];
         const tabY = narrow ? 140 : 100;
         const underline = x => red(tabX + x, tabY + 32);
@@ -198,8 +212,7 @@ try {
                 if (!await evaluate(`location.search === "?scale=${scale}" && !document.querySelector("output")
                      && document.querySelector("canvas")?.width === ${width * scale}
                      && document.querySelector("canvas")?.height === ${height * scale}`)) continue;
-                const {data} = await call("Page.captureScreenshot");
-                const p = await evaluate(`(${sample})("${data}", ${start})`);
+                const {data, values:p} = await screenshot(sample, start);
                 assert.equal(p.width, width * scale);
                 assert.equal(p.height, height * scale);
                 if (ready(p)) {
@@ -253,7 +266,10 @@ try {
         const {outsideLight} = await capture("edge-", p => p.edge > 220 && p.neighbour < 80);
         assert.ok(outsideLight < 125, "Edge light fills its pointer target");
     }
-    if (benchmark) {
+    if (behaviour) {
+        const {check} = await import("./behaviour.mjs");
+        await check({call, evaluate, signal, host, errors, screenshot});
+    } else if (benchmark) {
         const {measure} = await import("./performance.mjs");
         const wasm = assets.get("/configurator_bg.wasm")[1];
         await measure({call, evaluate, signal, host, errors, gpu, baseline, wasm});

@@ -159,6 +159,11 @@ fn v12_port_keys_follow_remaps() {
 
 fn usb(ui: Ui, w: f64) {
     card(move || {
+        let (power_limit, nkro) = remember(|| {
+            let defaults = Config::default();
+            (defaults.power_limit, defaults.nkro)
+        })
+        .get();
         let e = ui.get();
         let d = e.info();
         titled_from(
@@ -175,7 +180,7 @@ fn usb(ui: Ui, w: f64) {
             }
             match (field.id.as_str(), field.kind.as_str()) {
                 ("power_limit", "toggle") => {
-                    switch_row(&field.label, e.config.power_limit, move |v| {
+                    setting_switch(&field.label, e.config.power_limit, power_limit, move |v| {
                         ui.with_mut(|s| s.edit(|c| c.power_limit = v))
                     })
                     .about(usb_shortcuts(&e.config, 0x7e01));
@@ -232,20 +237,29 @@ fn usb(ui: Ui, w: f64) {
                 note("Connect to read voltage and port status.");
             }
         });
-        switch_row("N-key rollover", e.config.nkro, move |v| {
+        setting_switch("N-key rollover", e.config.nkro, nkro, move |v| {
             ui.with_mut(|s| s.edit(|c| c.nkro = v))
         });
-        amount(
+        setting_amount(
             "Debounce",
-            e.config.settings.debounce,
-            0,
-            100,
+            (e.config.settings.debounce, isycat::SETTINGS.debounce),
+            0..=100,
             1,
             Some(Measure::MILLISECONDS),
             move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.settings.debounce = v)),
         );
     })
     .modifier(Modifier::new().width(Dp(w)));
+}
+
+fn reference_count(maths: &ditto::AnyMaths, text: &str) -> Result<Option<u16>, ditto::Refusal> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    match ditto::Maths::work(maths, text, None) {
+        ditto::Worked::Value { value, .. } => Ok(Some(value.round() as u16)),
+        ditto::Worked::Wrong(reason) => Err(reason),
+    }
 }
 
 fn calibration(ui: Ui, w: f64) {
@@ -259,22 +273,23 @@ fn calibration(ui: Ui, w: f64) {
             note(format!("Editor reference   {reference} counts at 5.000 V"));
         }
         note("Use the ADC count observed on this keyboard at a measured 5.000 V. Leave this blank without a measured reference. Profiles retain this value.");
-        let value = e
-            .calibration
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|n| (2200..=4095).contains(n));
-        let wrong = value.is_none() && !e.calibration.trim().is_empty();
+        // Set reference must reflect every keystroke, even before a commit.
+        // Never set the editor's measured value on blur or while typing.
+        let maths = whole_numbers(2200, 4095);
+        let value = reference_count(&maths, &e.calibration).ok().flatten();
         property_row("Reference count", move || {
             let text = ui.with(|s| s.calibration.clone());
             let Typed { types, keeps } = draft(&text, move |v| ui.with_mut(|s| s.calibration = v));
-            field(text, move |v: String| keeps(v), "Reference count (2200–4095)")
+            let (check, parse) = (maths.clone(), maths.clone());
+            field(text, move |v: String| {
+                if let Ok(number) = reference_count(&parse, &v) {
+                    keeps(number.map_or_else(String::new, |n| n.to_string()));
+                }
+            }, "Reference count (2200–4095)")
                 .modifier(weight(1.))
                 .placeholder("2200 to 4095")
-                .error_optional(
-                    wrong.then(|| "Enter a whole number from 2200 to 4095.".to_owned()),
-                )
+                .check(move |v: String| reference_count(&check, &v).err())
+                .on_enter(leave_field)
                 .on_draft(move |v: Option<String>| types(v));
         });
         wrap(move || {

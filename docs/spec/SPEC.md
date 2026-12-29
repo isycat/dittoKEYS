@@ -218,6 +218,8 @@ A keymap can declare board-specific actions in an optional `keycodes` mapping fr
 
 The layout editor keeps separate drafts for the CTRL, both layouts on each GMMK revision and both AK820 panel revisions. A preview never changes the connected device or flash target. The layout editor follows the board's lighting driver. On the GMMK Pro each AW20216S assignment uses one SW and three colour CS channels. Keep the unlit knob's explicit null assignment. On the AK820 Pro an LED shares the key's matrix coordinates, so it follows matrix edits and swaps automatically. The CTRL retains one CS and three SW channels per LED.
 
+Selecting another key, opening layout or board files, entering the source editor and exporting a layout first stage any changes to the current key. This is one local undo step, separate from a file import. If validation fails, keep the selection and draft, explain the problem and leave **Discard** available. Cancelling a file picker keeps the staged edit.
+
 The [RP2040 and RP2350 scanners](../../rp2/README.md) use the board's ordered GPIO lists and timing. Require an explicit RP2350 package so the compiler can reject pins unavailable on the smaller package. Reserve onboard connections, buses, external flash, LCD, LED, encoder, switch and status pins before assigning matrix pins. Reject malformed peripheral pin groups. The compiler fixtures supply no defaults for the reference PCB.
 
 The board editor uses the compiler's pin checks for import, editing and export. Opening a matrix row or column shows only unused pins on the selected package. Changing one assignment frees its previous pin and supports undo and redo.
@@ -246,6 +248,9 @@ For RP2350 boards requiring the [E10 workaround](https://github.com/raspberrypi/
 - The desktop file picker uses three adjoining surfaces at 88% opacity, with a thin line between them. Use surface-high for the header and footer, surface-container for places and surface for files. Sort by Name, Modified or Size from the column headers. Select the whole row. Rows are 32 dp high with 2 dp gaps and 12 dp corners on the selected row.
 - Use the shared Compost dialog sizes. Titles use 16 dp type on a 22 dp line at weight 600. On desktop, fields, choices, chips, path toolbar buttons and footer actions are 40 dp high. Leave 8 dp between footer actions. Places and file rows, settings rows, their fields and choices, and notice buttons use the compact size of 32 dp. Below 600 dp, use touch sizing.
 - Keep settings groups open and their edges aligned. Put help on the setting name as a tooltip unless it prevents a costly mistake or is needed to enter a value. Moving off a menu clears the highlight except for an open submenu. Arrow keys resume from the last row. Escape or pressing elsewhere clears a selection used only to show details. The press still acts on its target. Setting values persist.
+- F6 cycles through the title bar, navigation, keyboard connection controls and page. Shift+F6 goes back. Skip absent areas and keep dialog navigation inside the dialog. Select F6 on the on-screen board when editing its binding.
+- Enter commits a valid field and returns keyboard input to the view. Keep rejected input visible with the reason. Escape cancels the innermost active edit or gesture before leaving a pick or brush. A cancelled drag adds no undo step.
+- Ranged number fields use the shared field fill and line colours. Inset the fill by 2 dp and draw a 2 dp line along its foot. After 3 px of movement the value follows the pointer position. Shift adjusts from the current value at one tenth speed. Escape restores the original value immediately, even before release.
 - No visible horizontal scrollbars anywhere.
 - A proper visual product, not a UI-ified YAML editor.
 

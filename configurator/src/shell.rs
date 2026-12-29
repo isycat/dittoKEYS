@@ -201,6 +201,8 @@ fn band(height: f64, content: impl Fn() + 'static) {
 
 /// The places, and the page of the one that shows.
 pub(super) fn workspace(ui: Ui, width: f64) {
+    use compost_ui::modifier::FocusModifierExt as _;
+    let areas = compost_ui::use_context::<shortcuts::Areas>().map(|a| a.get());
     #[cfg(all(target_family = "wasm", feature = "loader-test"))]
     loader_guard::set(ui.with(|s| s.files.loader_running()));
     let page = ui.with(|s| s.page);
@@ -253,7 +255,11 @@ pub(super) fn workspace(ui: Ui, width: f64) {
                                 .alignment(Alignment::TopCenter)
                                 .children(move || {
                                     column()
-                                        .modifier(Modifier::new().width(Dp(header_width)))
+                                        .modifier(
+                                            Modifier::new()
+                                                .width(Dp(header_width))
+                                                .focus_scope(areas.map(|a| a.device)),
+                                        )
                                         .children(move || header(ui, header_width));
                                 });
                             compost_ui::key(page as usize, || {
@@ -266,7 +272,7 @@ pub(super) fn workspace(ui: Ui, width: f64) {
                                         .children(move || body(ui, page, space));
                                 })
                                 .kind_optional(bar.then_some(ditto::ScrollKind::Bar))
-                                .modifier(wide().weight(1.))
+                                .modifier(wide().weight(1.).focus_scope(areas.map(|a| a.page)))
                             });
                         });
                 });
@@ -278,6 +284,7 @@ pub(super) fn workspace(ui: Ui, width: f64) {
             ui.with_mut(|s| s.navigate(Page::Update))
         })
         .size(IconSize::Tool)
+        .modifier(Modifier::new().focus_scope(areas.map(|a| a.rail)))
         .on(ui.with(|s| s.page == Page::Update))
         .enabled(!ui.with(|s| s.files.loader_running()));
     });

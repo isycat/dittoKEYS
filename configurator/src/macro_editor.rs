@@ -13,6 +13,11 @@ pub struct Selection {
     mode: Mode,
     epoch: u32,
 }
+impl Selection {
+    pub fn has_selection(&self) -> bool {
+        self.index.is_some()
+    }
+}
 impl Default for Selection {
     fn default() -> Self {
         Self {
@@ -173,6 +178,49 @@ fn chord(code: u16) -> Vec<Item> {
         .collect()
 }
 impl Editor {
+    pub fn cancel_selection(&mut self) -> bool {
+        match self.page {
+            Page::Macros => {
+                self.sequence.mode = Mode::Append;
+                self.sequence.index.take().is_some()
+            }
+            Page::Typing => std::mem::take(&mut self.text_selected),
+            _ => false,
+        }
+    }
+
+    pub fn move_selection(&mut self, down: bool) -> bool {
+        match self.page {
+            Page::Macros => {
+                let Some(i) = self.sequence.index else {
+                    return false;
+                };
+                if down {
+                    self.select_step(i + 1);
+                } else if i > 0 {
+                    self.select_step(i - 1);
+                }
+            }
+            Page::Typing if self.text_selected => {
+                let mut slots = self
+                    .config
+                    .texts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| **t != isycat::Text::EMPTY);
+                let adjacent = if down {
+                    slots.find(|(i, _)| *i > self.text_slot)
+                } else {
+                    slots.rfind(|(i, _)| *i < self.text_slot)
+                };
+                if let Some((i, _)) = adjacent {
+                    self.load_text(i);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
     pub fn open_macro(&mut self, slot: usize) {
         self.navigate(Page::Macros);
         self.sequence = Selection {
@@ -191,6 +239,21 @@ impl Editor {
             Item::Tap(key) | Item::Down(key) | Item::Up(key) => s.key = (*key).into(),
         }
         s.epoch += 1;
+    }
+    fn duplicate_step(&mut self) {
+        self.change_macro(|v, index| {
+            let i = index?;
+            v.insert(i + 1, v[i].clone());
+            Some(i + 1)
+        });
+    }
+    fn remove_step(&mut self, i: usize) {
+        self.change_macro(|v, index| {
+            v.remove(i);
+            index
+                .filter(|&at| at != i)
+                .map(|at| at - usize::from(at > i))
+        });
     }
     fn change_macro(
         &mut self,
@@ -262,19 +325,22 @@ pub fn timeline(ui: Ui, w: f64) {
             item_list(steps, picked, move |i: Option<usize>| {
                 ui.with_mut(|s| match i {
                     Some(i) => s.select_step(i),
-                    None => s.sequence.index = None,
+                    None => {
+                        s.cancel_selection();
+                    }
                 })
             })
             .modifier(wide())
-            .on_remove(move |i: usize| {
-                ui.with_mut(|s| {
-                    s.change_macro(|v, index| {
-                        v.remove(i);
-                        index
-                            .filter(|&at| at != i)
-                            .map(|at| at - usize::from(at > i))
+            .on_remove(move |i: usize| ui.with_mut(|s| s.remove_step(i)))
+            .menu(move |i: usize| {
+                ui.with_mut(|s| s.select_step(i));
+                vec![
+                    MenuItem::new("Duplicate step", move || {
+                        ui.with_mut(Editor::duplicate_step)
                     })
-                })
+                    .into(),
+                    MenuItem::new("Remove step", move || ui.with_mut(|s| s.remove_step(i))).into(),
+                ]
             })
             .on_move(move |moved: Moved<usize>| {
                 ui.with_mut(|s| {
@@ -291,16 +357,9 @@ pub fn timeline(ui: Ui, w: f64) {
         }
         if selected.is_some() {
             wrap(move || {
-                button("Duplicate", move || {
-                    ui.with_mut(|s| {
-                        s.change_macro(|v, index| {
-                            let i = index?;
-                            v.insert(i + 1, v[i].clone());
-                            Some(i + 1)
-                        })
-                    })
-                })
-                .icon(DittoIcons::CONTENT_COPY);
+                button("Duplicate", move || ui.with_mut(Editor::duplicate_step))
+                    .modifier(ditto::looked_at(Modifier::new()))
+                    .icon(DittoIcons::CONTENT_COPY);
             });
         }
         let k = keymap::name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
@@ -363,7 +422,7 @@ pub fn actions(ui: Ui, w: f64) {
             }).enabled(key <= 255);
         });
         note("Tap a chord to press its modifiers, send the key and release the modifiers in reverse order.");
-    }).title("Edit sequence").modifier(Modifier::new().width(Dp(w)));
+    }).title("Edit sequence").modifier(ditto::looked_at(Modifier::new().width(Dp(w))));
     card(move || {
         let e = ui.get();
         let ms = e.sequence.delay;
@@ -376,15 +435,21 @@ pub fn actions(ui: Ui, w: f64) {
             .modifier(weight(1.))
             .unit(Measure::MILLISECONDS)
             .limits(Limits::new(0., 9999.))
+            .maths(whole_numbers(0, 9999))
+            .on_enter(move || {
+                leave_field();
+                ui.with_mut(|s| s.insert_steps(vec![Item::Wait(s.sequence.delay)]));
+                true
+            })
             .decimals(0);
             button("Add delay", move || {
-                ui.with_mut(|s| s.insert_steps(vec![Item::Wait(ms)]))
+                ui.with_mut(|s| s.insert_steps(vec![Item::Wait(s.sequence.delay)]))
             });
         });
         note("0 to 9999 ms");
     })
     .title("Delay")
-    .modifier(Modifier::new().width(Dp(w)));
+    .modifier(ditto::looked_at(Modifier::new().width(Dp(w))));
     card(move || {
         let e = ui.get();
         let text = Item::text(&e.sequence.text);
@@ -411,7 +476,7 @@ pub fn actions(ui: Ui, w: f64) {
         }
     })
     .title("Keyboard text")
-    .modifier(Modifier::new().width(Dp(w)));
+    .modifier(ditto::looked_at(Modifier::new().width(Dp(w))));
 }
 
 #[cfg(test)]

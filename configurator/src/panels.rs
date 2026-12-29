@@ -22,8 +22,8 @@ pub fn paint_tools(ui: Ui) {
 }
 
 pub fn show(ui: Ui, page: Page, width: f64) {
-    let pair = |shares: [f64; 2], left: Vec<fn(Ui, f64)>, right: Vec<fn(Ui, f64)>| {
-        let stack = |cards: Vec<fn(Ui, f64)>| -> Part {
+    let pair = move |shares: [f64; 2], left: Vec<fn(Ui, f64)>, right: Vec<fn(Ui, f64)>| {
+        let stack = move |cards: Vec<fn(Ui, f64)>| -> Part {
             std::rc::Rc::new(move |w| {
                 for card in &cards {
                     card(ui, w)
@@ -80,11 +80,20 @@ pub fn show(ui: Ui, page: Page, width: f64) {
                 ],
                 || {},
             );
-            pair(
-                [770., 560.],
-                vec![macro_editor::timeline],
-                vec![macro_editor::actions],
+            ditto::looking(
+                ui.with(|s| s.sequence.has_selection()),
+                move || {
+                    ui.with_mut(Editor::cancel_selection);
+                },
+                move || {
+                    pair(
+                        [770., 560.],
+                        vec![macro_editor::timeline],
+                        vec![macro_editor::actions],
+                    )
+                },
             )
+            .modifier(list_keys(ui));
         }
         #[cfg(not(target_family = "wasm"))]
         Page::Ide => files::custom(ui, width, true),
@@ -94,11 +103,36 @@ pub fn show(ui: Ui, page: Page, width: f64) {
 
 /// The field that shows what a target sends and opens the picker for it.
 pub fn choose(ui: Ui, label: impl Into<String>, target: Target, code: u16) {
+    let defaults = isycat::SETTINGS;
+    let default = match target {
+        Target::Mask => defaults.mask.into(),
+        Target::Tap(i) => defaults.tap_hold[i].0,
+        Target::Hold(i) => defaults.tap_hold[i].1,
+        Target::Dance(i) => defaults.dance[i],
+        Target::Game => isycat::GAME.target,
+        Target::Key | Target::Macro => unreachable!(),
+    };
+    let changed = (code != default).then(|| ui.with(|s| name(&s.config, default)));
+    let set = move |v| ui.with_mut(|s| s.set_binding(target, v));
     property_row(label, move || {
         let (value, title) = ui.with(|s| (name(&s.config, code), s.target_label(target)));
         key_field((code != 0).then_some(value), title, move || {
             ui.with_mut(|s| s.pick(target))
         });
+    })
+    .changed_optional(changed)
+    .on_back(move || set(default))
+    .menu(move || {
+        setting_menu(
+            code,
+            Some(default),
+            format!("0x{code:04X}"),
+            move |s| {
+                let key = u16::from_str_radix(s.strip_prefix("0x")?, 16).ok()?;
+                target.accepts(key).then_some(key)
+            },
+            set,
+        )
     })
     .tip_optional((target == Target::Mask).then(|| {
         "The keyboard taps this key before hiding Alt to keep the Windows menu closed.".to_owned()
@@ -110,6 +144,37 @@ fn text_changed(e: &Editor) -> bool {
 }
 
 fn texts(ui: Ui, w: f64) {
+    ditto::looking(
+        ui.with(|s| s.text_selected),
+        move || {
+            ui.with_mut(Editor::cancel_selection);
+        },
+        move || text_card(ui, w),
+    )
+    .modifier(list_keys(ui));
+}
+fn list_keys(ui: Ui) -> Modifier {
+    use compost_ui::winit::keyboard::NamedKey;
+    Modifier::new().on_key_event(move |key| {
+        if key.is_key_down()
+            && let Some(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key.named()
+        {
+            ui.with_mut(|s| s.move_selection(direction == NamedKey::ArrowDown))
+        } else {
+            false
+        }
+    })
+}
+fn select_text(ui: Ui, index: usize) {
+    ui.with_mut(|s| {
+        if s.text_slot == index {
+            s.text_selected = true;
+        } else {
+            s.load_text(index);
+        }
+    });
+}
+fn text_card(ui: Ui, w: f64) {
     card(move || {
         let e = ui.get();
         let free = e
@@ -153,77 +218,104 @@ fn texts(ui: Ui, w: f64) {
             .filter(|(_, (t, _))| **t != isycat::Text::EMPTY)
             .map(|(i, (t, locations))| saved_text(&e, i, t, &locations))
             .collect::<Vec<_>>();
-        item_list(saved, e.text_slot, move |i: Option<usize>| {
-            ui.with_mut(|s| {
-                let i = i.unwrap_or(s.text_slot);
-                s.load_text(i)
-            })
+        let picked = if e.text_selected {
+            Shared::Same(e.text_slot)
+        } else {
+            Shared::Mixed
+        };
+        item_list(saved, picked, move |i: Option<usize>| {
+            if let Some(i) = i {
+                select_text(ui, i);
+            } else {
+                ui.with_mut(Editor::cancel_selection);
+            }
+        })
+        .menu(move |i: usize| {
+            select_text(ui, i);
+            let e = ui.get();
+            let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
+            let layer = keymap::layer(e.config.map.layers[e.layer].name);
+            vec![
+                MenuItem::new(format!("Assign to {k} · {layer}"), move || {
+                    ui.with_mut(|s| s.save_text(true));
+                })
+                .enabled(!e.busy && !e.files.loader_running() && !text_changed(&e))
+                .into(),
+            ]
         })
         .modifier(wide());
         note(format!(
             "{} of {capacity} bytes used. Select a text to edit or assign it to any key.",
             e.config.text_bytes()
         ));
-        text(format!("Edit text · slot {}", e.text_slot + 1)).style(Ditto::types().heading);
-        compost_ui::key(e.epoch, || {
-            for (label, value, shift) in [("Text", &e.draft, false), ("With Shift", &e.shift, true)]
-            {
-                let value = value.clone();
-                property_row(label, move || {
-                    typed_area(&value, label, 1, move |v| {
-                        ui.with_mut(|s| {
-                            *if shift { &mut s.shift } else { &mut s.draft } = v;
-                        })
-                    });
-                });
-            }
-        });
-        let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
-        let links = e
-            .config
-            .map
-            .keys
-            .iter()
-            .flatten()
-            .filter(|b| b.code == 0x7e10 + e.text_slot as u16)
-            .count();
-        let usage = e.draft.len() + e.shift.len();
-        let available = capacity.saturating_sub(e.config.text_bytes())
-            + e.config.texts[e.text_slot].plain().len()
-            + e.config.texts[e.text_slot].shift().len();
-        let fits = usage <= available && e.draft.len() <= 255 && e.shift.len() <= 255;
-        if !fits {
-            warn("Each field allows 255 bytes. Text slots and macros share storage.")
+        if e.text_selected {
+            column()
+                .modifier(ditto::looked_at(wide()))
+                .item_spacing(Dp(GAP))
+                .children(move || text_details(ui));
         }
-        note(format!(
-            "{usage} of {available} bytes available here   ·   {links} bindings"
-        ));
-        let layer = keymap::layer(e.config.map.layers[e.layer].name);
-        let editable = !e.busy && !e.files.loader_running();
-        let ready = editable && fits && usage != 0;
-        let changed = text_changed(&e);
-        wrap(move || {
-            button(format!("Assign to {k} · {layer}"), move || {
-                ui.with_mut(|s| s.save_text(true))
-            })
-            .kind(ButtonKind::Main)
-            .enabled(ready);
-            button("Save text", move || ui.with_mut(|s| s.save_text(false)))
-                .enabled(ready && changed);
-            let e = ui.get();
-            if e.config.texts[e.text_slot] != isycat::Text::EMPTY {
-                let label = if links == 0 {
-                    "Clear slot"
-                } else {
-                    "Clear slot and bindings"
-                };
-                button(label, move || ui.with_mut(|s| s.clear_text()))
-                    .kind(ButtonKind::Text)
-                    .enabled(editable);
-            }
-        });
     })
     .modifier(Modifier::new().width(Dp(w)));
+}
+fn text_details(ui: Ui) {
+    let e = ui.get();
+    let capacity = e.config.text_capacity();
+    text(format!("Edit text · slot {}", e.text_slot + 1)).style(Ditto::types().heading);
+    compost_ui::key(e.epoch, || {
+        for (label, value, shift) in [("Text", &e.draft, false), ("With Shift", &e.shift, true)] {
+            let value = value.clone();
+            property_row(label, move || {
+                typed_area(&value, label, 1, move |v| {
+                    ui.with_mut(|s| {
+                        *if shift { &mut s.shift } else { &mut s.draft } = v;
+                    })
+                });
+            });
+        }
+    });
+    let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
+    let links = e
+        .config
+        .map
+        .keys
+        .iter()
+        .flatten()
+        .filter(|b| b.code == 0x7e10 + e.text_slot as u16)
+        .count();
+    let usage = e.draft.len() + e.shift.len();
+    let available = capacity.saturating_sub(e.config.text_bytes())
+        + e.config.texts[e.text_slot].plain().len()
+        + e.config.texts[e.text_slot].shift().len();
+    let fits = usage <= available && e.draft.len() <= 255 && e.shift.len() <= 255;
+    if !fits {
+        warn("Each field allows 255 bytes. Text slots and macros share storage.")
+    }
+    note(format!(
+        "{usage} of {available} bytes available here   ·   {links} bindings"
+    ));
+    let layer = keymap::layer(e.config.map.layers[e.layer].name);
+    let editable = !e.busy && !e.files.loader_running();
+    let ready = editable && fits && usage != 0;
+    let changed = text_changed(&e);
+    wrap(move || {
+        button(format!("Assign to {k} · {layer}"), move || {
+            ui.with_mut(|s| s.save_text(true))
+        })
+        .kind(ButtonKind::Main)
+        .enabled(ready);
+        button("Save text", move || ui.with_mut(|s| s.save_text(false))).enabled(ready && changed);
+        let e = ui.get();
+        if e.config.texts[e.text_slot] != isycat::Text::EMPTY {
+            let label = if links == 0 {
+                "Clear slot"
+            } else {
+                "Clear slot and bindings"
+            };
+            button(label, move || ui.with_mut(|s| s.clear_text()))
+                .kind(ButtonKind::Text)
+                .enabled(editable);
+        }
+    });
 }
 /// One saved text: its first characters, how they are typed, and where.
 fn saved_text(e: &Editor, i: usize, t: &isycat::Text, locations: &[String]) -> ListItem<usize> {
@@ -297,12 +389,12 @@ fn host(ui: Ui, w: f64) {
             Host::Linux => note("Use a US layout and an input method that supports Ctrl+Shift+U, followed by hexadecimal digits and Enter."),
             Host::Mac => note("Select Unicode Hex Input as the macOS input source. Option stays held across both UTF-16 units for characters such as emoji."),
         }
-        amount("Key delay", t.key_ms, 1, 100, 1, Some(Measure::MILLISECONDS), move |v, id| {
+        setting_amount("Key delay", (t.key_ms, timing.key_ms), 1..=100, 1, Some(Measure::MILLISECONDS), move |v, id| {
             ui.with_mut(|s| s.adjust(id, |c| c.timing.key_ms = v))
         });
         if t.host == Host::Windows {
-            amount("Num Lock wait", t.confirm_ms, 10, 2500, 10, Some(Measure::MILLISECONDS), move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.confirm_ms = v)));
-            amount("Restore after", t.restore_ms, 0, 5000, 10, Some(Measure::MILLISECONDS), move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.restore_ms = v)));
+            setting_amount("Num Lock wait", (t.confirm_ms, timing.confirm_ms), 10..=2500, 10, Some(Measure::MILLISECONDS), move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.confirm_ms = v)));
+            setting_amount("Restore after", (t.restore_ms, timing.restore_ms), 0..=5000, 10, Some(Measure::MILLISECONDS), move |v, id| ui.with_mut(|s| s.adjust(id, |c| c.timing.restore_ms = v)));
         }
         button("Reset host and timing", move || {
             ui.with_mut(|s| s.edit(|c| c.timing = timing))
@@ -406,12 +498,17 @@ fn typing(ui: Ui, w: f64) {
         let e = ui.get();
         let s = e.config.settings;
         let assigned = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
-        switch_row("Enable text on AltGr", s.altgr_enabled, move |v| {
-            ui.with_mut(|s| s.edit(|c| c.settings.altgr_enabled = v))
-        });
-        switch_row(
+        let defaults = isycat::SETTINGS;
+        setting_switch(
+            "Enable text on AltGr",
+            s.altgr_enabled,
+            defaults.altgr_enabled,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.altgr_enabled = v)),
+        );
+        setting_switch(
             "Use plain Right Alt bindings for AltGr",
             s.plain_ralt,
+            defaults.plain_ralt,
             move |v| ui.with_mut(|s| s.edit(|c| c.settings.plain_ralt = v)),
         );
         let extra = s
@@ -420,16 +517,23 @@ fn typing(ui: Ui, w: f64) {
             .map(|&code| name(&e.config, code))
             .collect::<Vec<_>>()
             .join("   ");
-        switch_row("Additional letter keys", s.altgr_extra, move |v| {
-            ui.with_mut(|s| s.edit(|c| c.settings.altgr_extra = v))
-        })
+        setting_switch(
+            "Additional letter keys",
+            s.altgr_extra,
+            defaults.altgr_extra,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.altgr_extra = v)),
+        )
         .about(extra);
-        switch_row("Send Right Alt when tapped alone", s.tap_ralt, move |v| {
-            ui.with_mut(|s| s.edit(|c| c.settings.tap_ralt = v))
-        });
-        switch_row(
+        setting_switch(
+            "Send Right Alt when tapped alone",
+            s.tap_ralt,
+            defaults.tap_ralt,
+            move |v| ui.with_mut(|s| s.edit(|c| c.settings.tap_ralt = v)),
+        );
+        setting_switch(
             "Hold Right Alt on inherited keys",
             e.config.map.layers[1].fallback_mods & 64 != 0,
+            DEFAULT.layers[1].fallback_mods & 64 != 0,
             move |v| {
                 ui.with_mut(|s| {
                     s.edit(|c| {
@@ -442,9 +546,17 @@ fn typing(ui: Ui, w: f64) {
         let space = e.config.map.keys[0]
             .iter()
             .any(|b| b.code == crate::editor::SPACE);
-        switch_row("Plain Space on AltGr + Space", e.plain_space(), move |v| {
-            ui.with_mut(|s| s.set_plain_space(v))
-        })
+        let plain = DEFAULT.keys[0]
+            .iter()
+            .zip(&DEFAULT.keys[1])
+            .filter(|(base, _)| base.code == crate::editor::SPACE)
+            .all(|(_, altgr)| altgr.code == crate::editor::SPACE);
+        setting_switch(
+            "Plain Space on AltGr + Space",
+            e.plain_space(),
+            plain,
+            move |v| ui.with_mut(|s| s.set_plain_space(v)),
+        )
         .about("Types a normal space, without Right Alt")
         .enabled(space);
         wrap(move || {
@@ -507,24 +619,25 @@ fn game(ui: Ui, w: f64) {
                     note("Live state, also available with Fn+G. Follows Num Lock.");
                 }
                 ("active", "toggle") if !g.follow => {
-                    switch_row(
+                    setting_switch(
                         if field.live {
                             format!("{label}   ·   Live")
                         } else {
                             label.clone()
                         },
                         g.active,
+                        isycat::GAME.active,
                         move |v| ui.with_mut(|s| s.edit(|c| c.game.active = v)),
                     );
                 }
                 ("follow_num_lock", "toggle") => {
-                    switch_row(label, g.follow, move |v| {
+                    setting_switch(label, g.follow, isycat::GAME.follow, move |v| {
                         ui.with_mut(|s| s.edit(|c| c.game.follow = v))
                     })
                     .tip("Your PC flips Num Lock when a fullscreen game starts.");
                 }
                 ("bypass", "toggle") => {
-                    switch_row(label, g.bypass, move |v| {
+                    setting_switch(label, g.bypass, isycat::GAME.bypass, move |v| {
                         ui.with_mut(|s| s.edit(|c| c.game.bypass = v))
                     });
                 }
@@ -550,7 +663,7 @@ fn game_light(ui: Ui, w: f64) {
             let hsv = e.config.light.game.unwrap_or(e.info().defaults.game_colour);
             match (field.id.as_str(), field.kind.as_str()) {
                 ("f1_swap", "toggle") => {
-                    switch_row(label, g.swap, move |v| {
+                    setting_switch(label, g.swap, isycat::GAME.swap, move |v| {
                         ui.with_mut(|s| s.edit(|c| c.game.swap = v))
                     });
                 }
@@ -558,7 +671,7 @@ fn game_light(ui: Ui, w: f64) {
                     choose(ui, label, Target::Game, g.target);
                 }
                 ("led", "toggle") => {
-                    switch_row(label, e.config.game.led, move |v| {
+                    setting_switch(label, e.config.game.led, isycat::GAME.led, move |v| {
                         ui.with_mut(|s| s.edit(|c| c.game.led = v))
                     })
                     .tip("Turn game mode on to see F1 light up on the board above.");
@@ -572,11 +685,10 @@ fn game_light(ui: Ui, w: f64) {
                     }) =>
                 {
                     let b = field.bounds;
-                    amount(
+                    setting_amount(
                         label,
-                        hsv[2].into(),
-                        b.min,
-                        b.max,
+                        (hsv[2].into(), b.default),
+                        b.min..=b.max,
                         b.step,
                         None,
                         move |v, id| set_colour(ui, 5, [hsv[0], hsv[1], v as u8], id),

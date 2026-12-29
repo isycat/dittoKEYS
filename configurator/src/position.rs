@@ -406,7 +406,7 @@ fn check_position(scale_factor: f64) {
             ("Pause tap dance", "Tap here like the Pause key"),
             ("Tap/Hold keys", "Press and hold the pad"),
             ("Navigation remaps", "How modifiers are handled"),
-            ("Typing", "Save text"),
+            ("Typing", "Your texts"),
             ("Lighting", "Breathing"),
             ("Paint keys & underglow", "Clear all paint"),
             ("Indicators", "Scroll Lock indicator"),

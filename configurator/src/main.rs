@@ -9,6 +9,8 @@ mod device;
 #[cfg(not(target_family = "wasm"))]
 mod disk;
 mod editor;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod field_checks;
 mod files;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod firmware_screen;
@@ -20,13 +22,19 @@ mod macro_editor;
 #[cfg(all(windows, debug_assertions, not(test)))]
 mod monitor;
 mod pairing;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod panel_checks;
 mod panels;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod performance;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod position;
 mod profiles;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod range_checks;
 mod via_layout;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod window_checks;
 
 use compost_components::{
     ComponentsPackage,
@@ -193,8 +201,30 @@ fn app() {
 }
 /// The whole window: its bar, its pages, and what floats over them.
 fn window(ui: Ui) {
+    use compost_components::md3::text_input::TextContextMenuColors;
+    compost_ui::provide_context(TextContextMenuColors::DARK, move || themed_window(ui));
+}
+
+fn themed_window(ui: Ui) {
     use compost_components::modifier::ModifierExt as _;
+    use compost_ui::modifier::FocusModifierExt as _;
+    let areas = shortcuts::Areas::install(ui);
     ditto_theme(move || {
+        // A drag need not give anything keyboard focus. Catch only unconsumed
+        // Escape here, before the page treats it as a keyboard shortcut.
+        use compost_ui::{
+            KeyboardEvent,
+            winit::{
+                event::ElementState,
+                keyboard::{Key, ModifiersState, NamedKey},
+            },
+        };
+        let drags = ditto::Escapes::current();
+        compost_ui::window_key_handler(move |(event, _): (KeyboardEvent, ModifiersState)| {
+            event.state == ElementState::Pressed
+                && event.logical_key == Key::Named(NamedKey::Escape)
+                && drags.escape()
+        });
         dialog_layer(
             move || {
                 box_with_constraints(move |room: compost_ui::Constraint| {
@@ -220,11 +250,13 @@ fn window(ui: Ui) {
                             .background_with_shape(Ditto::colors().surface, rounded(0.)),
                     )
                     .children(move || {
-                        host::bar(ui);
+                        boxed()
+                            .modifier(Modifier::new().focus_scope(Some(areas.title)))
+                            .children(move || host::bar(ui));
                         // Notices float over the page, so nothing moves.
                         box_with_constraints(move |c: compost_ui::Constraint| {
                             let width = c.width.max.map(|x| Dp::from(x).0).unwrap_or(1100.);
-                            workspace(ui, width);
+                            compost_ui::provide_context(areas, move || workspace(ui, width));
                             shell::notice(ui, width);
                         })
                         .modifier(Modifier::new().weight(1.).fill_max_width())
@@ -507,7 +539,7 @@ fn preview_snapshot() {
         ("custom-usb", "u: USB port", "USB Port"),
         ("custom-game", "g: Game", "Toggle game mode"),
         ("behaviour", "Behaviours", "Navigation remaps"),
-        ("typing", "Typing", "Save text"),
+        ("typing", "Typing", "Your texts"),
         ("lighting", "Lighting", "Breathing"),
         ("game", "Game mode", "F1 key outside game mode"),
         ("device", "Device", "Load YAML"),
@@ -525,7 +557,7 @@ fn preview_snapshot() {
         ("layout", "Device|Hardware layout", "Open hardware layout"),
         ("narrow", "Keymap", "a: FX −"),
         ("narrow-behaviour", "Behaviours", "Navigation remaps"),
-        ("narrow-typing", "Typing", "Save text"),
+        ("narrow-typing", "Typing", "Your texts"),
         ("narrow-lighting", "Lighting", "Breathing"),
     ] {
         for name in clicks.split('|').filter(|v| !v.is_empty()) {

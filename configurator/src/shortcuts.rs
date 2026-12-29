@@ -1,12 +1,55 @@
 //! Only events left unconsumed by the focused control reach this handler.
 use super::*;
 use compost_ui::{
-    KeyboardEvent,
+    FocusScopeNode, KeyboardEvent,
     winit::{
         event::ElementState,
-        keyboard::{Key, KeyCode, ModifiersState, PhysicalKey},
+        keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey},
     },
 };
+
+/// Each area remembers its own focused child. The rail's shortcut is
+/// absent on narrow windows, so skip scopes with no focusable children.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Areas {
+    pub title: FocusScopeNode,
+    pub rail: FocusScopeNode,
+    pub device: FocusScopeNode,
+    pub page: FocusScopeNode,
+}
+
+impl Areas {
+    pub fn install(ui: Ui) -> Self {
+        let areas = remember(Self::default).get();
+        compost_ui::window_key_handler(move |(event, mods): (KeyboardEvent, ModifiersState)| {
+            if event.state != ElementState::Pressed
+                || event.logical_key != Key::Named(NamedKey::F6)
+                || mods.intersects(
+                    ModifiersState::CONTROL | ModifiersState::SUPER | ModifiersState::ALT,
+                )
+                || ui
+                    .with(|s| s.files.loader_running() || s.request_read || s.files.choosing_file())
+            {
+                return false;
+            }
+            let order = [areas.title, areas.rail, areas.device, areas.page];
+            let backwards = mods.shift_key();
+            let mut at = order
+                .iter()
+                .position(FocusScopeNode::has_focus)
+                .unwrap_or(if backwards { 0 } else { order.len() - 1 });
+            for _ in 0..order.len() {
+                at = (at + if backwards { order.len() - 1 } else { 1 }) % order.len();
+                order[at].request_focus();
+                if order[at].has_focus() {
+                    break;
+                }
+            }
+            true
+        });
+        areas
+    }
+}
 
 fn position(code: KeyCode) -> Option<usize> {
     let id = match code {
@@ -88,7 +131,6 @@ fn position(code: KeyCode) -> Option<usize> {
         KeyCode::F3 => "f3",
         KeyCode::F4 => "f4",
         KeyCode::F5 => "f5",
-        KeyCode::F6 => "f6",
         KeyCode::F7 => "f7",
         KeyCode::F8 => "f8",
         KeyCode::F9 => "f9",
@@ -105,7 +147,7 @@ pub fn install(ui: Ui) {
     compost_ui::window_key_handler(move |(event, mods): (KeyboardEvent, ModifiersState)| {
         if event.state != ElementState::Pressed
             || event.repeat
-            || ui.with(|s| s.files.loader_running())
+            || ui.with(|s| s.files.loader_running() || s.request_read || s.files.choosing_file())
         {
             return false;
         }
@@ -119,6 +161,23 @@ pub fn install(ui: Ui) {
             } else {
                 ui.with_mut(|s| s.history(undo))
             }
+            return true;
+        }
+        if event.logical_key == Key::Named(NamedKey::Escape)
+            && ui.with_mut(|s| {
+                if s.drag().is_some() {
+                    s.set_drag(None);
+                    s.drop_target = None;
+                } else if s.painting() {
+                    s.show_lights(editor::Lights::Effect);
+                } else if s.target != Target::Key {
+                    s.cancel_pick();
+                } else {
+                    return s.cancel_selection();
+                }
+                true
+            })
+        {
             return true;
         }
         let PhysicalKey::Code(code) = event.physical_key else {
