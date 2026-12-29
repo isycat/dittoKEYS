@@ -825,7 +825,9 @@ fn held_modifiers(ui: Ui, value: String, mask: u8) {
         })
     };
     boxed().children(move || {
-        chip(value.clone(), mask != 0, move |_| open.set(!open.get())).opens_menu(true);
+        chip(value.clone(), mask != 0, move |_| open.set(!open.get()))
+            .opens_menu(true)
+            .menu_open(open.get());
         if open.get() {
             menu(
                 move || open.set(false),

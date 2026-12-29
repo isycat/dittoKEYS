@@ -72,7 +72,15 @@ impl Files {
     ) -> std::sync::mpsc::Receiver<Option<std::path::PathBuf>> {
         assert!(start.is_dir(), "missing fixture {}", start.display());
         let (reply, answer) = std::sync::mpsc::channel();
-        self.last[Kind::Profile as usize] = Some(start.to_string_lossy().into_owned());
+        // The picker restores selection by matching the path read from disk.
+        // Use the platform separator even for relative test directories.
+        self.last[Kind::Profile as usize] = Some(
+            start
+                .components()
+                .collect::<std::path::PathBuf>()
+                .to_string_lossy()
+                .into_owned(),
+        );
         self.asking = Some(Ask {
             kind: Kind::Profile,
             save: save.then(|| "draft.yaml".into()),

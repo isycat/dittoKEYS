@@ -820,9 +820,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ditto-components"
-version = "0.5.4"
+version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a5190e1b7f7106aa274ef2634aaa8d07aa212496b7d6f1164060fb2fed14b42"
+checksum = "c69901c5f1caa5f4121779c1b1b1faacaf00e21ac56f297c2489c64c335efe75"
 dependencies = [
  "compost-ui",
  "compost-ui-components",
@@ -845,9 +845,9 @@ dependencies = [
 
 [[package]]
 name = "compost-ui"
-version = "0.3.4"
+version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9426ca092ece71a8ef49e4095db578944e624a3ce93ee89603850716f2d5dc7e"
+checksum = "6f02366e4dbbaf2676108de31199ac2fe76f306b26a94e51ca9e676ecd8f0e57"
 dependencies = [
  "accesskit",
  "bumpalo",

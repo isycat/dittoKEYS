@@ -106,6 +106,24 @@ export async function check({call, evaluate, signal, host, errors, screenshot}) 
         red(630,680) > 38 && red(666,629) > 160);
     await key("Escape");
     await expect("Second Escape leaves search", ({red}) => red(666,629) < 150);
+    // At this size the title menu ends above the A key. The picker
+    // buttons are outside it too, but are allowed to switch menus.
+    await tap(128,18);
+    await expect("Title menu opens above the board", menuOpen);
+    await mouse("mouseMoved",260,378);
+    await wait(180);
+    await tap(260,378);
+    await expect("Outside press dismisses without selecting A", ({red}) =>
+        red(124,175) > 160 && red(220,60) < 65);
+    await tap(128,18);
+    await expect("Title menu reopens", menuOpen);
+    await mouse("mouseMoved",945,645);
+    await expect("Keys trigger lights up beside the menu", ({red}) => red(924,639) > 35);
+    await tap(945,645);
+    await expect("One press switches from title to Keys", ({red}) =>
+        red(124,175) > 160 && red(1090,685) < 33 && red(1090,782) < 33);
+    await tap(945,645);
+    await expect("Keys button dismisses its own menu", ({red}) => red(1090,782) > 36);
     await tap(945,645);
     await expect("Keys menu opens", ({red}) => red(1090,685) < 33 && red(1090,782) < 33);
     await key("ArrowDown");

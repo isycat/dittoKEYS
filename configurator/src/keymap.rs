@@ -630,6 +630,7 @@ fn picker_filters(ui: Ui, room: f64) {
                         active_menu.set((active_menu.get() != Some(i)).then_some(i))
                     })
                     .opens_menu(true)
+                    .menu_open(active_menu.get() == Some(i))
                     .count_optional((active > 1).then_some(active));
                     if active_menu.get() == Some(i) {
                         menu(

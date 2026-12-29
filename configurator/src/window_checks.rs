@@ -50,7 +50,11 @@ impl App {
         panic!("timed out waiting for {expected}, focus {:?}", self.focus());
     }
     fn new(editor: Editor) -> Self {
-        let view = UiTest::new().viewport(1280, 900).scale_factor(1.);
+        // Record drawn clips so covered controls cannot win pointer hits.
+        let view = UiTest::new()
+            .viewport(1280, 900)
+            .scale_factor(1.)
+            .record_scene();
         let ui = view.state(editor);
         let mut view = view.content(move || fixture(ui));
         view.frames(6);
@@ -93,7 +97,6 @@ impl App {
 }
 
 #[test]
-#[ignore = "KEYS-ALIGN-30 line 39, picker loses keyboard focus on disabled Back"]
 fn profile_file_navigation() {
     let mut editor = Editor::default();
     let chosen = editor.files.profile_picker_at(PROFILES.as_ref(), false);
@@ -101,13 +104,17 @@ fn profile_file_navigation() {
     a.enter_board_and_back();
     a.key(K::Backspace);
     a.wait_for("configurator-mockup");
-    a.click("rust-mockup");
+    // Up selects the directory just left. Enter should reopen it directly.
     a.key(K::Enter);
     a.wait_for("is31fl3733");
     a.view.set_key_modifiers(Mods::ALT);
     a.key(K::ArrowLeft);
     a.view.set_key_modifiers(Mods::empty());
     a.wait_for("configurator-mockup");
+    a.view.set_key_modifiers(Mods::ALT);
+    a.key(K::ArrowRight);
+    a.view.set_key_modifiers(Mods::empty());
+    a.wait_for("is31fl3733");
     a.key(K::Escape);
     assert_eq!(chosen.try_recv().unwrap(), None);
 }
@@ -118,7 +125,6 @@ fn file_rows_still_handle_pointer_input_after_back() {
 }
 
 #[test]
-#[ignore = "KEYS-ALIGN-30: clipped breadcrumbs intercept Back in the shared picker"]
 fn long_breadcrumbs_do_not_intercept_back() {
     // Reach the same files through enough path components to scroll the
     // breadcrumb strip, without writing to disk or changing the process cwd.
@@ -153,7 +159,6 @@ fn open_dialog_focus_and_drag() {
     let mut a = App::new(editor);
     a.wait_for("drop-ctrl-v1");
     a.view.frames(20);
-    assert_eq!(a.focus().0.as_deref(), Some("Search this directory"));
     let start = a.at("Load YAML").unwrap();
     let mut end = start;
     a.view
@@ -167,6 +172,8 @@ fn open_dialog_focus_and_drag() {
         .pointer_release(MOUSE_POINTER_ID, end, PressKeyEventType::Left);
     a.view.frames(5);
     assert!(a.at("Load YAML").unwrap().x > start.x + 25.);
+    a.click("Search this directory");
+    assert_eq!(a.focus().0.as_deref(), Some("Search this directory"));
     let mut wrapped = false;
     for _ in 0..64 {
         a.key(K::Tab);
@@ -178,6 +185,9 @@ fn open_dialog_focus_and_drag() {
         }
     }
     assert!(wrapped);
+    // Escape first leaves Search, then closes the dialog from the list.
+    a.key(K::Escape);
+    assert!(a.read(|e| e.files.choosing_file()));
     a.key(K::Escape);
     assert_eq!(chosen.try_recv().unwrap(), None);
 }
@@ -189,7 +199,8 @@ fn file_row_keys() {
     let mut a = App::new(editor);
     a.wait_for("drop-ctrl-v1");
     a.view.frames(20);
-    a.click("drop-ctrl-v1");
+    // Open starts in the file list. Down selects the first directory.
+    a.key(K::ArrowDown);
     a.key(K::ArrowDown);
     a.key(K::F2);
     assert_eq!(a.focus().0.as_deref(), Some("is31fl3733"));
@@ -228,6 +239,66 @@ fn cycle_areas() {
     a.key(K::F6);
     assert_eq!(a.focus(), order[3]);
     assert_eq!(a.read(|e| e.hit), 0);
+}
+
+#[test]
+fn menu_outside_press_dismisses_without_selecting_the_key() {
+    let mut a = App::new(Editor::default());
+    let before = a.read(|e| e.key);
+    let key = a.at("a: A").expect("A on the board");
+    a.click("Keys");
+    assert!(a.at("Navigation").is_some());
+    a.view.pointer_move(MOUSE_POINTER_ID, key);
+    a.view.frames(3);
+    a.view.click_at(key);
+    a.view.frames(8);
+    assert!(a.at("Navigation").is_none());
+    assert_eq!(a.read(|e| e.key), before);
+    a.view.click_at(key);
+    a.view.frames(8);
+    assert_ne!(a.read(|e| e.key), before);
+}
+
+#[test]
+fn menu_switches_on_one_press() {
+    let mut a = App::new(Editor::default());
+    a.click("Keys");
+    assert!(a.at("Navigation").is_some());
+    a.click("Controls");
+    assert!(a.at("Navigation").is_none());
+    assert!(a.at("Media").is_some());
+    a.key(K::Escape);
+    assert!(a.at("Media").is_none());
+    a.key(K::Enter);
+    assert!(a.at("Media").is_some(), "Escape returns focus to Controls");
+}
+
+#[test]
+fn menu_own_button_closes_it() {
+    let mut a = App::new(Editor::default());
+    a.click("Keys");
+    assert!(a.at("Navigation").is_some());
+    a.click("Keys");
+    assert!(a.at("Navigation").is_none());
+}
+
+#[test]
+fn menu_buttons_stay_blocked_behind_the_file_dialog() {
+    let mut editor = Editor::default();
+    let _chosen = editor.files.profile_picker_at(PROFILES.as_ref(), false);
+    let mut a = App::new(editor);
+    a.wait_for("drop-ctrl-v1");
+    // The title button is outside the file panel, behind its scrim.
+    let title = PxPosition::from_f32_xy(128., 18.);
+    a.view.click_at(title);
+    a.view.frames(8);
+    assert!(a.at("Load YAML").is_some());
+    assert!(a.at("Hardware layout").is_none());
+    a.key(K::Escape);
+    a.view.frames(20);
+    a.view.click_at(title);
+    a.view.frames(8);
+    assert!(a.at("Hardware layout").is_some());
 }
 
 #[test]
