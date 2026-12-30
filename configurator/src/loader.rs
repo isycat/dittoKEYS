@@ -365,12 +365,12 @@ pub(super) fn panel(ui: Ui) {
     } else if connected {
         (
             "Keyboard connected",
-            "Press Fn+Esc or hold Fn+B for half a second to enter update mode.",
+            "Press `Fn+Esc` or hold `Fn+B` for half a second to enter update mode.",
         )
     } else if !detected {
         (
             "Waiting for update mode",
-            "Press Fn+Esc or hold Fn+B for half a second and release.",
+            "Press `Fn+Esc` or hold `Fn+B` for half a second and release.",
         )
     } else if !single {
         ("Multiple keyboards", "Choose a keyboard below to continue.")
@@ -384,7 +384,7 @@ pub(super) fn panel(ui: Ui) {
     } else {
         (
             "Update mode",
-            "Press Fn+Esc, then select your keyboard when prompted.",
+            "Press `Fn+Esc`, then select your keyboard when prompted.",
         )
     };
     let label = if cfg!(feature = "loader-test") {
@@ -393,8 +393,9 @@ pub(super) fn panel(ui: Ui) {
         "Check keyboard"
     };
     let detail = match result {
-        Some(Ok(s) | Err(s)) => s.clone(),
-        None => hint.into(),
+        Some(Ok(s) | Err(s)) => s.clone().into(),
+        None if discovery.is_some() => hint.into(),
+        None => Said::marked(hint),
     };
     let discovery_error =
         !running && !state.reviewing() && !verified && result.is_none() && discovery.is_some();

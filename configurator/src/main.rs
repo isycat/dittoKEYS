@@ -671,7 +671,7 @@ fn preview_snapshot() {
                 ]
             } else if page == "typing" {
                 &[
-                    ("Linux", 1, 1, "Ctrl+Shift+U  00E5  Enter"),
+                    ("Linux", 1, 1, "Ctrl+Shift+U 00E5 Enter"),
                     ("macOS", 1, 1, "Hold Option  00E5"),
                     ("Windows", 1, 1, "Alt + 0229"),
                 ]

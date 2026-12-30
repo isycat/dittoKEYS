@@ -726,7 +726,9 @@ fn picker(ui: Ui, width: f64) {
             });
         picker_filters(ui, width - 2. * GAP_XL);
         if e.target == Target::Key && e.key_groups == 1 << 9 && e.query.trim().is_empty() {
-            note("Select a text to assign it. ⇧ shows what the key types with Shift.");
+            note(Said::marked(
+                "Select a text to assign it. ⇧ shows what the key types with `Shift`.",
+            ));
         }
         compost_ui::key((e.key_groups, e.query.clone()), || {
             picker_rows(move || {
@@ -1112,7 +1114,9 @@ fn detail(ui: Ui, width: f64) {
                 ui.with_mut(|s| s.navigate(Page::Game))
             }),
             0x5221..=0x5224 => note("Active while held"),
-            0x7e00 | 0x7e01 if help.is_empty() => note("Hold Ctrl and Shift to use this action."),
+            0x7e00 | 0x7e01 if help.is_empty() => {
+                note(Said::marked("Hold `Ctrl+Shift` to use this action."));
+            }
             _ if !help.is_empty() => note(help),
             _ => {}
         }

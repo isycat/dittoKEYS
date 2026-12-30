@@ -121,40 +121,44 @@ fn firmware(ui: Ui, w: f64) {
 
 // The v12 map puts the port action on both Fn+U and Fn+I. Show direct
 // bindings from the edited layers, including the modifiers required by isycat.
-fn usb_shortcuts(config: &Config, code: u16) -> String {
+fn usb_shortcuts(config: &Config, code: u16) -> Said {
+    let held = || Said::default().keys(["Ctrl", "Shift"]).words("with");
     let mut keys = Vec::new();
     for (layer, bindings) in config.map.layers.iter().zip(&config.map.keys) {
         for key in KEYS {
             if bindings[key.index].code == code {
                 let position = keymap::name(config, isycat::board::DEFAULT.keys[0][key.index].code);
-                keys.push(format!("{}+{position}", keymap::layer(layer.name)));
+                keys.push(Said::default().keys([keymap::layer(layer.name).to_owned(), position]));
                 if keys.len() == 3 {
-                    return format!("Ctrl+Shift with {} or {} and more", keys[0], keys[1]);
+                    let some = keys[0].clone().words("or").and(keys[1].clone());
+                    return held().and(some).words("and more");
                 }
             }
         }
     }
-    if keys.is_empty() {
-        "No key assigned".into()
-    } else {
-        format!("Ctrl+Shift with {}", keys.join(" or "))
+    match keys
+        .into_iter()
+        .reduce(|all, next| all.words("or").and(next))
+    {
+        Some(keys) => held().and(keys),
+        None => "No key assigned".into(),
     }
 }
 
 #[test]
 fn v12_port_keys_follow_remaps() {
     let mut c = Config::default();
-    let hints = usb_shortcuts(&c, 0x7e00);
+    let hints = usb_shortcuts(&c, 0x7e00).plain();
     assert!(hints.contains("Fn+U") && hints.contains("Fn+I"));
-    assert_eq!(usb_shortcuts(&c, 0x7e01), "No key assigned");
+    assert_eq!(usb_shortcuts(&c, 0x7e01).plain(), "No key assigned");
     let i = KEYS
         .iter()
         .find(|k| isycat::board::DEFAULT.keys[0][k.index].code == 12)
         .unwrap()
         .index;
     c.map.keys[2][i] = isycat::binding(0x7e01);
-    assert_eq!(usb_shortcuts(&c, 0x7e01), "Ctrl+Shift with Fn+I");
-    assert_eq!(usb_shortcuts(&c, 0x7e00), "Ctrl+Shift with Fn+U");
+    assert_eq!(usb_shortcuts(&c, 0x7e01).plain(), "Ctrl+Shift with Fn+I");
+    assert_eq!(usb_shortcuts(&c, 0x7e00).plain(), "Ctrl+Shift with Fn+U");
 }
 
 fn usb(ui: Ui, w: f64) {
@@ -180,10 +184,12 @@ fn usb(ui: Ui, w: f64) {
             }
             match (field.id.as_str(), field.kind.as_str()) {
                 ("power_limit", "toggle") => {
-                    setting_switch(&field.label, e.config.power_limit, power_limit, move |v| {
-                        ui.with_mut(|s| s.edit(|c| c.power_limit = v))
-                    })
-                    .about(usb_shortcuts(&e.config, 0x7e01));
+                    let (label, on) = (field.label.clone(), e.config.power_limit);
+                    explained(usb_shortcuts(&e.config, 0x7e01), move || {
+                        setting_switch(&label, on, power_limit, move |v| {
+                            ui.with_mut(|s| s.edit(|c| c.power_limit = v))
+                        });
+                    });
                 }
                 ("extra_port", "choice") => {
                     let choices = field
@@ -196,12 +202,15 @@ fn usb(ui: Ui, w: f64) {
                         })
                         .collect::<Vec<_>>();
                     let selected = e.config.extra_port;
-                    property_row(&field.label, move || {
-                        segmented_choice(choices.clone(), selected, move |on: bool| {
-                            ui.with_mut(|s| s.edit(|c| c.extra_port = on))
+                    let label = field.label.clone();
+                    explained(usb_shortcuts(&e.config, 0x7e00), move || {
+                        let choices = choices.clone();
+                        property_row(&label, move || {
+                            segmented_choice(choices.clone(), selected, move |on: bool| {
+                                ui.with_mut(|s| s.edit(|c| c.extra_port = on))
+                            });
                         });
-                    })
-                    .about(usb_shortcuts(&e.config, 0x7e00));
+                    });
                 }
                 _ => {}
             }

@@ -202,14 +202,14 @@ fn copy_paste_numeric_settings_and_restore_default() {
 fn navigate_saved_texts_and_click_through_to_a_switch() {
     let mut a = App::new(Page::Typing);
     assert!(!a.has("Save text"));
-    a.click("å   Alt + 0229");
+    a.click("å Alt + 0229");
     assert!(a.has("Edit text · slot 2"));
     a.view.press_key(NamedKey::ArrowDown);
     a.view.frames(4);
     assert!(a.has("Edit text · slot 3"));
     a.escape();
     assert!(!a.has("Edit text · slot 3"));
-    a.click("å   Alt + 0229");
+    a.click("å Alt + 0229");
     let before = a.read(|e| e.config.settings.altgr_enabled);
     let name = "Enable text on AltGr";
     a.click(name);

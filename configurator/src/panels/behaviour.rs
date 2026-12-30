@@ -57,14 +57,18 @@ fn preview(e: &Editor, mods: u8, key: u16) -> Option<(u8, u16, bool)> {
 }
 
 fn chord(value: &str, sent: Option<&str>) {
-    for (i, key) in value.split('+').enumerate() {
-        if i != 0 {
-            text("+").style(Ditto::types().small).color(quiet());
+    let keys: Vec<(String, bool)> = (value.split('+'))
+        .map(|key| {
+            let released = matches!(key, "Ctrl" | "Alt" | "Shift" | "Gui")
+                && sent.is_some_and(|s| !s.split('+').any(|p| p == key));
+            (key.to_owned(), released)
+        })
+        .collect();
+    line_of(KEY_GAP, move || {
+        for (key, released) in &keys {
+            keycaps(vec![key.clone()]).refused(*released);
         }
-        let released = matches!(key, "Ctrl" | "Alt" | "Shift" | "Gui")
-            && sent.is_some_and(|s| !s.split('+').any(|p| p == key));
-        keycaps(vec![key.to_owned()]).refused(released);
-    }
+    });
 }
 fn result(e: &Editor, caption: &'static str, mods: u8, key: u16) {
     let label = name(&e.config, key | ((mods as u16) << 8));
@@ -184,10 +188,9 @@ pub(super) fn try_remaps(ui: Ui, w: f64) {
             if bypass {
                 warn("Game mode is bypassing remaps.");
             } else if mods.get() & 4 != 0 && out & 4 == 0 {
-                note(format!(
-                    "{} is tapped before Alt is hidden.",
-                    name(&e.config, e.config.settings.mask as u16)
-                ));
+                let mask = name(&e.config, e.config.settings.mask as u16);
+                let tapped = Said::default().keys([mask]).words("is tapped before");
+                note(tapped.keys(["Alt"]).words("is hidden."));
             } else if out == mods.get() && code == key.get() {
                 note("Unchanged");
             }

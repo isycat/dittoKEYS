@@ -876,19 +876,25 @@ fn legend(ui: Ui) {
         }
         Page::Typing => {
             let action = &e.config.texts[e.text_slot];
-            let mut caption = String::new();
+            let mut with_shift = None;
             if !action.plain().is_empty()
                 && !action.shift().is_empty()
                 && action.plain() != action.shift()
             {
-                caption = format!(
-                    "{} plain · {} with Shift       ",
-                    action.plain(),
-                    action.shift()
-                );
+                let both = format!("{} plain · {} with", action.plain(), action.shift());
+                with_shift = Some(Said::from(both).keys(["Shift"]));
             }
-            caption += "Faded keys fall through to the parent layer.";
-            note(caption)
+            flow_row()
+                .modifier(wide())
+                .item_spacing(Dp(GAP_XL))
+                .line_spacing(Dp(EDGE))
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children(move || {
+                    if let Some(with_shift) = with_shift.clone() {
+                        note(with_shift);
+                    }
+                    note("Faded keys fall through to the parent layer.");
+                });
         }
         Page::Lighting if e.lights == Lights::Indicators => {
             note(if e.config.light.indicators_over_off {

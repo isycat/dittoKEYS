@@ -116,9 +116,12 @@ pub fn choose(ui: Ui, label: impl Into<String>, target: Target, code: u16) {
     let set = move |v| ui.with_mut(|s| s.set_binding(target, v));
     property_row(label, move || {
         let (value, title) = ui.with(|s| (name(&s.config, code), s.target_label(target)));
-        key_field((code != 0).then_some(value), title, move || {
-            ui.with_mut(|s| s.pick(target))
-        });
+        key_field(
+            (code != 0).then_some(value),
+            is_key(code),
+            title,
+            move || ui.with_mut(|s| s.pick(target)),
+        );
     })
     .changed_optional(changed)
     .on_back(move || set(default))
@@ -203,9 +206,10 @@ fn text_card(ui: Ui, w: f64) {
                 };
                 let key = name(&e.config, isycat::board::DEFAULT.keys[0][k.index].code);
                 locations.push(if layer == 0 {
-                    key
+                    Said::default().keys([key])
                 } else {
-                    format!("{} + {key}", keymap::layer(e.config.map.layers[layer].name))
+                    let layer = keymap::layer(e.config.map.layers[layer].name);
+                    Said::default().keys([layer.to_owned(), key])
                 });
             }
         }
@@ -216,7 +220,10 @@ fn text_card(ui: Ui, w: f64) {
             .zip(bindings)
             .enumerate()
             .filter(|(_, (t, _))| **t != isycat::Text::EMPTY)
-            .map(|(i, (t, locations))| saved_text(&e, i, t, &locations))
+            .map(|(i, (t, locations))| {
+                let picked = e.text_selected && e.text_slot == i;
+                saved_text(&e, i, t, locations, picked)
+            })
             .collect::<Vec<_>>();
         let picked = if e.text_selected {
             Shared::Same(e.text_slot)
@@ -243,6 +250,7 @@ fn text_card(ui: Ui, w: f64) {
                 .into(),
             ]
         })
+        .one_column(true)
         .modifier(wide());
         note(format!(
             "{} of {capacity} bytes used. Select a text to edit or assign it to any key.",
@@ -264,13 +272,18 @@ fn text_details(ui: Ui) {
     compost_ui::key(e.epoch, || {
         for (label, value, shift) in [("Text", &e.draft, false), ("With Shift", &e.shift, true)] {
             let value = value.clone();
-            property_row(label, move || {
+            let typed = move || {
                 typed_area(&value, label, 1, move |v| {
                     ui.with_mut(|s| {
                         *if shift { &mut s.shift } else { &mut s.draft } = v;
                     })
                 });
-            });
+            };
+            if shift {
+                keyed_row(Said::marked("With `Shift`"), typed);
+            } else {
+                property_row(label, typed);
+            }
         }
     });
     let k = name(&e.config, isycat::board::DEFAULT.keys[0][e.key].code);
@@ -318,16 +331,22 @@ fn text_details(ui: Ui) {
     });
 }
 /// One saved text: its first characters, how they are typed, and where.
-fn saved_text(e: &Editor, i: usize, t: &isycat::Text, locations: &[String]) -> ListItem<usize> {
-    let at = if locations.is_empty() {
-        "Unassigned".to_owned()
-    } else {
-        locations.join(", ")
-    };
+fn saved_text(
+    e: &Editor,
+    i: usize,
+    t: &isycat::Text,
+    locations: Vec<Said>,
+    picked: bool,
+) -> ListItem<usize> {
+    let at = (locations
+        .into_iter()
+        .reduce(|at, next| at.words(",").and(next)))
+    .unwrap_or_else(|| "Unassigned".into());
     let caption = if t.shift().is_empty() || t.shift() == t.plain() {
         at
     } else {
-        format!("Shift {} · {at}", t.shift())
+        let shift = Said::default().keys(["Shift"]);
+        shift.words(format!("{} ·", t.shift())).and(at)
     };
     const SHOWN: usize = 6;
     let how = t
@@ -335,14 +354,29 @@ fn saved_text(e: &Editor, i: usize, t: &isycat::Text, locations: &[String]) -> L
         .chars()
         .take(SHOWN)
         .map(|ch| method_label(&e.config, e.config.timing.host.method(ch), ch).0)
-        .collect::<Vec<_>>()
-        .join(" · ");
+        .reduce(|how, next| how.words("·").and(next))
+        .unwrap_or_default();
     let letters = keymap::text_label(t, false);
-    ListItem::new(i, how).about(caption).picture(move || {
+    // All of it is the picture, as an item's own name and second line have no place for keys.
+    ListItem::new(i, "").picture(move || {
+        let (how, caption) = (how.clone(), caption.clone());
+        let colors = Ditto::colors();
+        let ink = if picked {
+            colors.on_secondary_container
+        } else {
+            colors.on_surface_variant
+        };
         text(letters.clone())
             .modifier(Modifier::new().width(Dp(LETTERS)))
             .style(Ditto::types().title)
             .lines(1);
+        column()
+            .modifier(Modifier::new().padding_symmetric(Dp(0.), Dp(TEXT_PAD)))
+            .item_spacing(Dp(GAP_S))
+            .children(move || {
+                said(how.clone(), Ditto::types().small, ink);
+                said(caption.clone(), Ditto::types().caption, ink);
+            });
     })
 }
 fn host_and_trial(ui: Ui, w: f64) {
@@ -368,26 +402,27 @@ fn host(ui: Ui, w: f64) {
         wrap(move || {
             let e = ui.get();
             badge("US keys");
-            if t.host != Host::Windows {
-                badge(if t.host == Host::Linux {
-                        "Ctrl+Shift+U"
-                    } else {
-                        "Option + UTF-16"
-                    });
-                return;
+            let said = Said::default;
+            match t.host {
+                Host::Windows => {}
+                Host::Linux => return note(said().keys(["Ctrl", "Shift", "U"])),
+                Host::Mac => {
+                    badge("Option + UTF-16");
+                    return;
+                }
             }
             for method in &e.info().defaults.methods {
-                badge(match method.as_str() {
-                        "alt_code_cp1252" => "Alt + numpad (CP1252)",
-                        "alt_x" => "Unicode Alt+X",
-                        other => other,
+                note(match method.as_str() {
+                        "alt_code_cp1252" => said().keys(["Alt"]).words("+ numpad (CP1252)"),
+                        "alt_x" => said().words("Unicode").keys(["Alt", "X"]),
+                        other => other.into(),
                     });
             }
         });
         match t.host {
             Host::Windows => note("Num Lock is restored after typing."),
-            Host::Linux => note("Use a US layout and an input method that supports Ctrl+Shift+U, followed by hexadecimal digits and Enter."),
-            Host::Mac => note("Select Unicode Hex Input as the macOS input source. Option stays held across both UTF-16 units for characters such as emoji."),
+            Host::Linux => note(Said::marked("Use a US layout and an input method that supports `Ctrl+Shift+U`, followed by hexadecimal digits and `Enter`.")),
+            Host::Mac => note(Said::marked("Select Unicode Hex Input as the macOS input source. Option stays held across both UTF-16 units for characters such as emoji.")),
         }
         setting_amount("Key delay", (t.key_ms, timing.key_ms), 1..=100, 1, Some(Measure::MILLISECONDS), move |v, id| {
             ui.with_mut(|s| s.adjust(id, |c| c.timing.key_ms = v))
@@ -401,14 +436,25 @@ fn host(ui: Ui, w: f64) {
         }).enabled(t != timing);
     }).title("How texts are typed").modifier(Modifier::new().width(Dp(w)));
 }
-fn method_label(config: &Config, how: isycat::typing::Method, ch: char) -> (String, Tone) {
+fn method_label(config: &Config, how: isycat::typing::Method, ch: char) -> (Said, Tone) {
     use isycat::typing::Method;
     match how {
-        Method::Key(code) => (name(config, code), Tone::Quiet),
-        Method::AltCode(n) => (format!("{ch}   Alt + 0{n:03}"), Tone::Outside),
-        Method::AltX(c) => (format!("{ch}   {:04X} Alt+X", c as u32), Tone::Warning),
+        Method::Key(code) => (name(config, code).into(), Tone::Quiet),
+        Method::AltCode(n) => (
+            Said::from(ch.to_string())
+                .keys(["Alt"])
+                .words(format!("+ 0{n:03}")),
+            Tone::Outside,
+        ),
+        Method::AltX(c) => (
+            Said::from(format!("{ch} {:04X}", c as u32)).keys(["Alt", "X"]),
+            Tone::Warning,
+        ),
         Method::LinuxUnicode(c) => (
-            format!("{ch}   Ctrl+Shift+U  {:04X}  Enter", c as u32),
+            Said::from(ch.to_string())
+                .keys(["Ctrl", "Shift", "U"])
+                .words(format!("{:04X}", c as u32))
+                .keys(["Enter"]),
             Tone::Outside,
         ),
         Method::MacUnicode(c) => {
@@ -418,7 +464,7 @@ fn method_label(config: &Config, how: isycat::typing::Method, ch: char) -> (Stri
                 .map(|unit| format!("{unit:04X}"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            (format!("{ch}   Hold Option  {hex}"), Tone::Outside)
+            (format!("{ch}   Hold Option  {hex}").into(), Tone::Outside)
         }
     }
 }
@@ -440,8 +486,12 @@ fn trial(ui: Ui, w: f64) {
         wrap(move || {
             let e = ui.get();
             for ch in e.trial.chars().take(48) {
-                let (label, tone) = method_label(&e.config, timing.host.method(ch), ch);
-                badge(label).tone(tone);
+                let (how, tone) = method_label(&e.config, timing.host.method(ch), ch);
+                if how.has_keys() {
+                    note(how);
+                } else {
+                    badge(how.plain()).tone(tone);
+                }
             }
             if e.trial.chars().count() > 48 {
                 badge("…");
@@ -453,7 +503,9 @@ fn trial(ui: Ui, w: f64) {
             e.trial.chars().count()
         ));
         if warning {
-            warn("Alt+X requires an application that supports Unicode conversion.")
+            let requires = "`Alt+X` requires an application that supports Unicode conversion.";
+            let ink = Ditto::colors().warning;
+            said(Said::marked(requires), Ditto::types().small, ink);
         }
         button("Save as text", move || ui.with_mut(Editor::save_trial))
             .enabled(!e.trial.is_empty());
@@ -616,7 +668,9 @@ fn game(ui: Ui, w: f64) {
                             ui.with_mut(|s| s.locks = (s.locks & !1) | v as u8)
                         });
                     }
-                    note("Live state, also available with Fn+G. Follows Num Lock.");
+                    note(Said::marked(
+                        "Live state, also available with `Fn+G`. Follows Num Lock.",
+                    ));
                 }
                 ("active", "toggle") if !g.follow => {
                     setting_switch(

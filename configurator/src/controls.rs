@@ -9,7 +9,7 @@ use compost_components::{
     shape_def::{RoundedCorner, Shape},
 };
 pub use compost_foundation::modifier::Padding;
-use compost_foundation::modifier::{ClickableArgs, InteractionState};
+use compost_foundation::modifier::{ClickableArgs, InteractionState, SemanticsArgs};
 use ditto::{DARK_COLORS, DittoColors};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -110,6 +110,8 @@ pub mod frame {
 pub const HAIR: f64 = 1.;
 /// The line under a value, and round what has the focus.
 pub const EDGE: f64 = 2.;
+/// Between the keys of one shortcut, and between words.
+pub const KEY_GAP: f64 = 3.;
 pub const GAP_XS: f64 = 4.;
 pub const GAP_S: f64 = 6.;
 pub const GAP: f64 = 8.;
@@ -145,6 +147,8 @@ pub const NAMES_LONGEST: f64 = 204.;
 /// How far a job is, at the end of its row.
 #[cfg(any(windows, target_family = "wasm"))]
 pub const BAR: f64 = 180.;
+/// Over and under the two lines of keys of a saved text, [`GAP_S`] apart: its row is 52 high.
+pub const TEXT_PAD: f64 = 5.;
 /// A saved text's first letters, in front of how they are typed.
 pub const LETTERS: f64 = 56.;
 /// A page read from top to bottom, such as an update.
@@ -271,12 +275,147 @@ pub const LINES: usize = 12;
 pub fn quiet() -> Color {
     Ditto::colors().on_surface_variant
 }
+/// Words with keys among them. A key is always drawn as one, never written out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said(Vec<Piece>);
+#[derive(Clone, Debug, PartialEq)]
+enum Piece {
+    Words(String),
+    Keys(Vec<String>),
+}
+impl From<&str> for Said {
+    fn from(words: &str) -> Self {
+        words.to_owned().into()
+    }
+}
+impl From<&String> for Said {
+    fn from(words: &String) -> Self {
+        words.clone().into()
+    }
+}
+impl From<String> for Said {
+    fn from(words: String) -> Self {
+        Self(if words.is_empty() {
+            Vec::new()
+        } else {
+            vec![Piece::Words(words)]
+        })
+    }
+}
+impl Said {
+    /// Words of ours in which each shortcut stands between backticks.
+    pub fn marked(words: &str) -> Self {
+        let mut said = Self::default();
+        for (at, part) in words.split('`').enumerate() {
+            let part = part.trim();
+            if at % 2 == 1 {
+                said = said.keys(part.split('+'));
+            } else if !part.is_empty() {
+                said = said.words(part);
+            }
+        }
+        said
+    }
+    pub fn words(mut self, words: impl Into<String>) -> Self {
+        self.0.push(Piece::Words(words.into()));
+        self
+    }
+    /// Keys held together.
+    pub fn keys<K: Into<String>>(mut self, keys: impl IntoIterator<Item = K>) -> Self {
+        let keys = keys.into_iter().map(Into::into).collect();
+        self.0.push(Piece::Keys(keys));
+        self
+    }
+    pub fn and(mut self, more: Self) -> Self {
+        self.0.extend(more.0);
+        self
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// Whether any of it is drawn as a key.
+    pub fn has_keys(&self) -> bool {
+        (self.0.iter()).any(|piece| matches!(piece, Piece::Keys(_)))
+    }
+    /// As it is read out.
+    pub fn plain(&self) -> String {
+        let mut said = String::new();
+        for piece in &self.0 {
+            let next = match piece {
+                Piece::Words(words) => words.clone(),
+                Piece::Keys(keys) => keys.join("+"),
+            };
+            if !said.is_empty() && !next.starts_with(CLOSES) {
+                said.push(' ');
+            }
+            said.push_str(&next);
+        }
+        said
+    }
+}
+/// What stands right after a key, with no space.
+const CLOSES: [char; 2] = ['.', ','];
+/// Words that break into lines, with the keys among them drawn as keys.
+pub fn said(said: Said, style: TextStyle, ink: Color) {
+    if let [Piece::Words(words)] = said.0.as_slice() {
+        text(words.clone()).style(style).color(ink).lines(LINES);
+        return;
+    }
+    // Each word on its own, so that the line breaks between any two.
+    let mut parts: Vec<(Piece, Option<String>)> = Vec::new();
+    for piece in &said.0 {
+        match piece {
+            Piece::Keys(_) => parts.push((piece.clone(), None)),
+            Piece::Words(words) => {
+                for word in words.split(' ').filter(|word| !word.is_empty()) {
+                    match parts.last_mut() {
+                        Some((Piece::Keys(_), after @ None)) if word.starts_with(CLOSES) => {
+                            *after = Some(word.to_owned());
+                        }
+                        _ => parts.push((Piece::Words(word.to_owned()), None)),
+                    }
+                }
+            }
+        }
+    }
+    let label = SemanticsArgs::labelled(said.plain());
+    flow_row()
+        .modifier(Modifier::new().clear_and_set_semantics(label))
+        .item_spacing(Dp(KEY_GAP))
+        .line_spacing(Dp(EDGE))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .children(move || {
+            for (piece, after) in &parts {
+                match (piece.clone(), after.clone()) {
+                    (Piece::Words(word), _) => {
+                        text(word).style(style).color(ink);
+                    }
+                    (Piece::Keys(keys), None) => {
+                        // Two shortcuts side by side stand further apart than the keys of one.
+                        keycaps(keys).modifier(Modifier::new().padding_symmetric(Dp(1.), Dp(0.)));
+                    }
+                    (Piece::Keys(keys), Some(after)) => line_of(1., move || {
+                        let before = Padding::new(Dp(1.), Dp(0.), Dp(0.), Dp(0.));
+                        keycaps(keys.clone()).modifier(Modifier::new().padding(before));
+                        text(after.clone()).style(style).color(ink);
+                    }),
+                }
+            }
+        });
+}
 /// Words that explain what is over them.
-pub fn note(words: impl Into<String>) {
-    text(words.into())
-        .style(Ditto::types().small)
-        .color(quiet())
-        .lines(LINES);
+pub fn note(words: impl Into<Said>) {
+    said(words.into(), Ditto::types().small, quiet());
+}
+/// A setting with a line under it that has keys in it.
+pub fn explained(about: Said, setting: impl Fn() + 'static) {
+    column()
+        .modifier(wide())
+        .item_spacing(Dp(EDGE))
+        .children(move || {
+            setting();
+            said(about.clone(), Ditto::types().caption, quiet());
+        });
 }
 /// Something worth knowing before going on.
 pub fn warn(words: impl Into<String>) {
@@ -301,7 +440,7 @@ pub fn action_row(
     symbol: Symbol,
     tint: Color,
     name: &'static str,
-    detail: impl Into<String>,
+    detail: impl Into<Said>,
     action: impl Fn() + 'static,
 ) {
     const LEAST: f64 = 44.;
@@ -638,11 +777,59 @@ pub fn typed_area(value: &str, name: &'static str, least: usize, set: impl Fn(St
         .least(least)
         .on_draft(move |s: Option<String>| types(s));
 }
-/// The field for a key, which the picker on the Keymap page fills.
-pub fn key_field(value: Option<String>, name: impl Into<String>, pick: impl Fn() + 'static) {
-    single_reference_field(value, move || pick(), name)
-        .placeholder("Choose a key")
-        .modifier(weight(1.));
+/// The field for a key, which the picker on the Keymap page fills. What `types` is drawn as keys, any other action by its
+/// name.
+pub fn key_field(
+    value: Option<String>,
+    types: bool,
+    name: impl Into<String>,
+    pick: impl Fn() + 'static,
+) {
+    let name = name.into();
+    let keys = value.clone().filter(|_| types);
+    let value = if keys.is_some() {
+        Some(String::new())
+    } else {
+        value
+    };
+    let pick = Rc::new(pick);
+    boxed()
+        .modifier(weight(1.))
+        .alignment(Alignment::CenterStart)
+        .children(move || {
+            let pick = pick.clone();
+            single_reference_field(value.clone(), move || pick(), name.clone())
+                .placeholder("Choose a key");
+            if let Some(keys) = keys.clone() {
+                let label = SemanticsArgs::labelled(keys.clone());
+                let start = Padding::new(Dp(GAP), Dp(0.), Dp(0.), Dp(0.));
+                keycaps(vec![keys]).modifier(
+                    Modifier::new()
+                        .padding(start)
+                        .clear_and_set_semantics(label),
+                );
+            }
+        });
+}
+/// A row whose name has a key in it.
+pub fn keyed_row(name: Said, value: impl Fn() + 'static) {
+    let value = Rc::new(value);
+    boxed()
+        .modifier(wide())
+        .alignment(if Ditto::touch() {
+            Alignment::TopStart
+        } else {
+            Alignment::CenterStart
+        })
+        .children(move || {
+            let value = value.clone();
+            property_row("", move || value());
+            said(name.clone(), Ditto::types().small, quiet());
+        });
+}
+/// Whether a binding types a key, alone or with others held.
+pub fn is_key(code: u16) -> bool {
+    code < 0x2000
 }
 /// A key legend. Lit keys carry a shadow, so that it reads on any colour.
 pub fn legend_at(m: Modifier, s: &str, kind: Type, ink: u32, shadow: bool) {

@@ -406,7 +406,7 @@ pub fn actions(ui: Ui, w: f64) {
         }
         let label = keymap::name(&e.config, key);
         property_row("Key", move || {
-            key_field(Some(label.clone()), "Key", move || {
+            key_field(Some(label.clone()), is_key(key), "Key", move || {
                 ui.with_mut(|s| s.pick(Target::Macro))
             });
         });
