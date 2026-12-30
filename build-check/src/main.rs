@@ -70,6 +70,7 @@ fn stage(root: &Path) -> Result<PathBuf> {
         "build-vm",
         "rp2",
         "configurator",
+        "release-updates",
     ] {
         copy_source(&root.join(krate), &src.join(krate))?;
     }

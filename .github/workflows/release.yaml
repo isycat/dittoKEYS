@@ -1,0 +1,133 @@
+---
+name: Release
+
+# The tag release-<version> (release-1.2.0) on a commit of main releases dittoKEYS for Windows: one file, signed, on the
+# tag's GitHub release with update.json. Every released dittoKEYS updates itself from there (release-updates/README.md).
+"on":
+  push:
+    tags: ["release-[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  main:
+    # No program could read a private repository's releases.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check that the tag is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
+          [ "$state" = ahead ] || [ "$state" = identical ] || { echo "$GITHUB_SHA is not on main"; exit 1; }
+
+      - id: version
+        run: echo "version=${GITHUB_REF_NAME#release-}" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: main
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      DITTOKEYS_VERSION: ${{ needs.main.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust targets
+        run: rustup target add thumbv7em-none-eabihf wasm32-unknown-unknown
+
+      - name: Fetch locked dependencies for the offline builds
+        run: cargo fetch --locked --target thumbv7em-none-eabihf --target x86_64-pc-windows-msvc --target wasm32-unknown-unknown
+
+      - name: Test the updater
+        run: cargo test --locked -p release-updates -- --include-ignored
+
+      - name: Build and verify the firmware that the configurator offers
+        run: |
+          cargo run --locked --offline --manifest-path build-check/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Firmware build failed" }
+          $runs = @(Get-ChildItem -Path target/build-check/*/timings.csv -File)
+          if ($runs.Count -ne 1) { throw "Expected one build-check result" }
+          "DITTOKEYS_BUNDLE=$($runs[0].DirectoryName)" >> $env:GITHUB_ENV
+
+      - name: Build the program
+        run: |
+          cargo run --offline --locked --manifest-path windows-package/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "The program was not built" }
+          cargo run --offline --locked --manifest-path windows-package/Cargo.toml -- --verify-gui
+          if ($LASTEXITCODE -ne 0) { throw "The program was not verified" }
+
+      # As an earlier version does before it lets this one in.
+      - name: Check that it starts and knows its version
+        run: |
+          $env:DITTO_UPDATE_TRIAL = "$env:RUNNER_TEMP\answer"
+          $run = Start-Process dist\windows\dittoKEYS.exe -PassThru
+          if (-not $run.WaitForExit(60000)) { $run.Kill(); throw "It did not end" }
+          $said = Get-Content -Raw $env:DITTO_UPDATE_TRIAL
+          if ($said -ne "dittokeys $env:DITTOKEYS_VERSION") { throw "It said: $said" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/windows/dittoKEYS.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [main, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      VERSION: ${{ needs.main.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the signing tool
+        run: cargo build --locked -p release-updates --features sign --bin sign-release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release/windows-x64
+
+      # The only step that is given the key.
+      - name: Sign
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+        run: target/debug/sign-release dittokeys "$VERSION" release
+
+      # A draft, which nobody sees, until GitHub holds every file whole.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then gh release delete "$tag" --yes; fi
+          gh release create "$tag" --draft --verify-tag --title "dittoKEYS $VERSION" --notes "" release/update.json release/windows-x64/dittoKEYS.exe
+          gh release view "$tag" --json assets --jq '.assets[] | select(.state == "uploaded") | "\(.size) \(.name)"' | sort > held
+          for file in release/update.json release/windows-x64/dittoKEYS.exe; do
+            echo "$(stat -c %s "$file") ${file##*/}"
+          done | sort | diff - held
+          gh release edit "$tag" --draft=false
+
+...

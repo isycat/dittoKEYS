@@ -168,6 +168,18 @@ impl Files {
         false
     }
 
+    /// Whether closing the window now would lose what is written here.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn unsaved(&self) -> bool {
+        self.build.source.is_some()
+            || self
+                .layouts
+                .iter()
+                .chain([&self.layout])
+                .flatten()
+                .any(|w| w.edited())
+    }
+
     fn prepare(&mut self, config: Option<&Arc<Config>>, device: Option<&Device>) {
         #[cfg(any(windows, target_family = "wasm"))]
         self.loader.invalidate();

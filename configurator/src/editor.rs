@@ -146,6 +146,8 @@ pub struct Editor {
     pub slot: Option<usize>,
 
     pub request_read: bool,
+    #[cfg(not(target_family = "wasm"))]
+    pub update: crate::updates::Question,
     pub epoch: u32,
 }
 impl Default for Editor {
@@ -205,6 +207,8 @@ impl Default for Editor {
             slot: Some(initial),
 
             request_read: false,
+            #[cfg(not(target_family = "wasm"))]
+            update: Default::default(),
             epoch: 0,
         }
     }

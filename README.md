@@ -20,7 +20,7 @@ For a single-file Windows build, use a 64-bit MSVC Rust toolchain with the locke
 cargo run --offline --locked --manifest-path windows-package/Cargo.toml
 ```
 
-The packager checks the executable for dynamic C runtime imports before copying it. Keep the output directory dedicated to the executable. The app uses Windows graphics and HID services. Editing settings needs no Rust installation or VM. Compiling custom Rust code still requires the separate `build-vm` assets.
+The packager checks the executable for dynamic C runtime imports before copying it. Keep the output directory dedicated to the executable. The app uses Windows graphics and HID services. Editing settings needs no Rust installation or VM. A released program [updates itself](release-updates/README.md). Compiling custom Rust code still requires the separate `build-vm` assets.
 
 The Windows app and web build include the experimental Drop CTRL v1 updater. It verifies the device and recovery data before asking you to confirm a flash. Physical recovery still needs testing.
 
@@ -61,6 +61,7 @@ For a single protocol append `--no-default-features --features via` or `--no-def
 | Processor, lighting and USB hub drivers | [samd51j18a](samd51j18a/), [is31fl3733](is31fl3733/), [usb2422](usb2422/) |
 | Personal map, features and firmware entry point | [isycat](isycat/) |
 | Shared editor and device connections | [configurator](configurator/src/) |
+| Signed releases and the desktop program's updates | [release-updates](release-updates/README.md) |
 | Isolated custom Rust builds under development | [Guest preparation](docs/build-guest/README.md), [request format](build-guest/README.md), [desktop launcher](build-vm/README.md) |
 
 Custom Rust builds in the app require separately prepared VM assets. The end-to-end desktop and browser build times remain unverified.

@@ -294,6 +294,8 @@ Keep the architecture open for an **optional** per-board custom UI component for
 
 ## 10. Builds
 
+Released Windows programs update themselves from the repository's signed GitHub releases. Ask as the program starts with **Now**, **For next launch** and **Not today**. Never install anything unsigned, older or of another program. Never lose edits to a restart unasked. Keep the program that is there working whatever fails. The format, keys and steps are in [release updates](../../release-updates/README.md).
+
 The web configurator lives at [dittokeys.isy.cat](https://dittokeys.isy.cat/) on a dedicated Firebase Hosting site. Publish the [tested web package](../../web-package/README.md#publishing) over HTTPS. Keep the document cross-origin isolated and revalidate the unversioned JavaScript and WASM together on each visit.
 
 Build and test locally in the development environment. Reserve GitHub Actions for publishing. Do not dispatch, re-run or wait for Actions during development. Leave triggers and Linux jobs unchanged. Keep Windows and macOS matrix entries commented out while minutes are unavailable and gate standalone jobs for those systems on `vars.ACTIONS_MINUTES == 'true'`.

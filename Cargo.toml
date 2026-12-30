@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 exclude = ["firmware-image", "build-guest", "build-vm", "rp2"]
-members = ["samd51j18a", "is31fl3733", "usb2422", "keyboard-config", "keyboard-core", "drop-ctrl-v1", "isycat", "configurator"]
+members = ["samd51j18a", "is31fl3733", "usb2422", "keyboard-config", "keyboard-core", "drop-ctrl-v1", "isycat", "configurator", "release-updates"]
 
 [profile.dev]
 debug = 0

@@ -119,6 +119,10 @@ impl Workspace {
         self.index
             .is_none_or(|i| self.fields != self.plan.keys[i].fields)
     }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn edited(&self) -> bool {
+        self.dirty() || !self.undo.is_empty() || self.project.edited()
+    }
     fn inspector_id(&self) -> (usize, u32) {
         (self.preset, self.epoch)
     }

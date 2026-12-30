@@ -32,6 +32,8 @@ mod position;
 mod profiles;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod range_checks;
+#[cfg(not(target_family = "wasm"))]
+mod updates;
 mod via_layout;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod window_checks;
@@ -196,6 +198,8 @@ fn app() {
     let _fonts = remember(load_fonts);
     let ui = remember(Editor::default);
     pairing::watch(ui);
+    #[cfg(not(target_family = "wasm"))]
+    updates::watch(ui);
     shortcuts::install(ui);
     window(ui);
 }
@@ -281,8 +285,13 @@ fn entry() -> EntryPoint {
 }
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    // Before any window: this run may only be a look at whether it starts.
+    if !updates::start() {
+        return;
+    }
     let result = entry().run_desktop();
     builder::shutdown();
+    updates::end();
     result.expect("open configurator");
 }
 #[cfg(target_family = "wasm")]

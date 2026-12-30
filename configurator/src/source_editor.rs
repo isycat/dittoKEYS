@@ -285,6 +285,10 @@ fn names(root: &Yaml, path: &[usize]) -> Vec<String> {
 }
 
 impl Project {
+    #[cfg(not(target_family = "wasm"))]
+    pub fn edited(&self) -> bool {
+        self.docs.iter().flatten().any(|d| !d.edits.is_empty())
+    }
     fn draft(&self) -> Option<&Arc<Draft>> {
         self.docs[self.active].as_ref()
     }

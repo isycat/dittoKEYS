@@ -1,0 +1,34 @@
+[package]
+name = "release-updates"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# Signs releases. The configurator never carries this half.
+sign = ["p256/pkcs8"]
+
+[[bin]]
+name = "sign-release"
+required-features = ["sign"]
+
+[dependencies]
+base64 = "0.23"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[target.'cfg(not(windows))'.dependencies]
+# The system's own certificates, as an old program outlives any list it could carry.
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[target.'cfg(windows)'.dependencies]
+# Windows has all of TLS itself: nothing to compile, and nothing that ages in the program.
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[dev-dependencies]
+release-updates = { path = ".", features = ["sign"] }
+p256 = { version = "0.14", features = ["pkcs8"] }
+base64 = "0.23"
+ctor = "1"

@@ -71,6 +71,14 @@ fn plain(path: &Path) -> PathBuf {
     whole
 }
 
+/// The year, month and day here.
+pub fn today() -> Option<[i32; 3]> {
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?;
+    system::local_day(i64::try_from(now.as_millis()).ok()?)
+}
+
 /// The directory a picker starts in.
 pub fn start() -> Option<String> {
     [Usual::Documents, Usual::Home]

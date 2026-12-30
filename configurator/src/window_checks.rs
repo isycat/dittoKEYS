@@ -13,7 +13,7 @@ use compost_ui::{
 // path must not determine how many breadcrumbs fit beside the toolbar.
 const PROFILES: &str = "../docs/rust-mockup";
 
-struct App {
+pub(super) struct App {
     view: UiTest<'static>,
     ui: Ui,
 }
@@ -49,7 +49,7 @@ impl App {
         }
         panic!("timed out waiting for {expected}, focus {:?}", self.focus());
     }
-    fn new(editor: Editor) -> Self {
+    pub(super) fn new(editor: Editor) -> Self {
         // Record drawn clips so covered controls cannot win pointer hits.
         let view = UiTest::new()
             .viewport(1280, 900)
@@ -60,22 +60,22 @@ impl App {
         view.frames(6);
         Self { view, ui }
     }
-    fn read<T>(&self, f: impl FnOnce(&Editor) -> T) -> T {
+    pub(super) fn read<T>(&self, f: impl FnOnce(&Editor) -> T) -> T {
         self.view.run(|| self.ui.with(f))
     }
-    fn at(&self, label: &str) -> Option<PxPosition> {
+    pub(super) fn at(&self, label: &str) -> Option<PxPosition> {
         self.view
             .inspect_components()
             .matching_label(label)
             .find_map(|n| n.bounds())
             .map(|b| PxPosition::from_f32_xy(b.x + b.width / 2., b.y + b.height / 2.))
     }
-    fn click(&mut self, label: &str) {
+    pub(super) fn click(&mut self, label: &str) {
         let point = self.at(label).unwrap_or_else(|| panic!("missing {label}"));
         self.view.click_at(point);
         self.view.frames(8);
     }
-    fn key(&mut self, key: K) {
+    pub(super) fn key(&mut self, key: K) {
         for state in [ElementState::Pressed, ElementState::Released] {
             let mut e = KeyboardEvent::named(key, state);
             match key {

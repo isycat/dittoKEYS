@@ -38,6 +38,8 @@ wasm-bindgen-futures = "0.4"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 build-vm = { path = "../build-vm" }
+# New versions of the program itself, from its signed releases.
+release-updates = { path = "../release-updates" }
 # Native HID access without a daemon. The worker drives the same async protocol as WebHID.
 hidapi = { version = "2.6", default-features = false, features = ["windows-native","linux-native-basic-udev"] }
 pollster = "0.4"

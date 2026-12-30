@@ -103,6 +103,10 @@ pub(super) fn dialogs(ui: Ui) {
     }
     #[cfg(all(feature = "loader-test", any(windows, target_family = "wasm")))]
     files::review(ui);
+    #[cfg(not(target_family = "wasm"))]
+    if !ui.with(|s| s.files.firmware_locked()) {
+        updates::dialog(ui);
+    }
 }
 
 /// One notice at a time, centred, just under the title bar.
