@@ -45,8 +45,9 @@ jobs:
           host=$(rustc -vV | sed -n 's/^host: //p')
           cargo fetch --locked --target thumbv7em-none-eabihf --target wasm32-unknown-unknown --target "$host"
 
+      # Over this system's own TLS to GitHub as well.
       - name: Test the updater
-        run: cargo test --locked -p release-updates
+        run: cargo test --locked -p release-updates -- --include-ignored
 
       - name: Build and verify the firmware that the configurator offers
         run: |

@@ -50,8 +50,32 @@ jobs:
     permissions:
       contents: read
 
+  # So that no release goes out whose web configurator cannot follow.
+  site:
+    needs: main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write # signs in to Google for a few minutes, without a stored key
+    steps:
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        id: google
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 600s
+          create_credentials_file: false
+
+      - name: Check that the live site can be published
+        env:
+          ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          SITE: ${{ vars.HOSTING_SITE }}
+        run: |
+          curl -sSf -o site.json -H "Authorization: Bearer $ACCESS_TOKEN" "https://firebasehosting.googleapis.com/v1beta1/sites/${SITE:?}/config"
+
   release:
-    needs: [main, programs, web]
+    needs: [main, programs, web, site]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
