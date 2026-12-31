@@ -5,11 +5,12 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TARGET: &str = "thumbv7em-none-eabihf";
 const MODES: [(&str, &str); 3] = [("native", "native"), ("via", "via"), ("both", "native,via")];
+const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn checked(command: &mut Command) -> Result<()> {
     let status = command.status()?;
@@ -43,9 +44,47 @@ fn copy_source(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Delete a run's Cargo output, which is most of its size. The staged source,
+/// images, definitions and timings stay for bundling and replays.
+fn remove_builds(run: &Path) {
+    let modes = MODES.iter().map(|(mode, _)| run.join(mode).join("cargo"));
+    for dir in [run.join("tools"), run.join("cargo")]
+        .into_iter()
+        .chain(modes)
+    {
+        if dir.is_dir()
+            && let Err(e) = fs::remove_dir_all(&dir)
+        {
+            eprintln!("could not delete {}: {e}", dir.display());
+        }
+    }
+}
+
+/// Clean up after runs that were killed before they could do it themselves.
+/// Recent runs are left alone as they may still be building.
+fn remove_abandoned_builds(base: &Path, now: Duration) -> Result<()> {
+    for entry in fs::read_dir(base)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let started = name
+            .to_str()
+            .and_then(|name| name.split_once('-'))
+            .and_then(|(millis, _)| millis.parse().ok())
+            .map(Duration::from_millis);
+        if let Some(started) = started
+            && entry.file_type()?.is_dir()
+            && now.saturating_sub(started) > ABANDONED_AFTER
+        {
+            remove_builds(&entry.path());
+        }
+    }
+    Ok(())
+}
+
 fn stage(root: &Path) -> Result<PathBuf> {
     let base = root.join("target/build-check");
     fs::create_dir_all(&base)?;
+    remove_abandoned_builds(&base, SystemTime::now().duration_since(UNIX_EPOCH)?)?;
     let run = base.join(format!(
         "{}-{}",
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
@@ -556,7 +595,9 @@ fn run() -> Result<()> {
     } else {
         let run = stage(root)?;
         println!("Staged workspace and artifacts in {}", run.display());
-        matrix(&run, cold_all)?;
+        let result = matrix(&run, cold_all);
+        remove_builds(&run);
+        result?;
         run
     };
     if emulate {
@@ -571,5 +612,56 @@ fn main() -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_run(base: &Path, name: &str) -> PathBuf {
+        let run = base.join(name);
+        for dir in [
+            "tools/debug",
+            "cargo/release",
+            "both/cargo/release",
+            "source",
+        ] {
+            fs::create_dir_all(run.join(dir)).unwrap();
+            fs::write(run.join(dir).join("file"), "x").unwrap();
+        }
+        fs::write(run.join("both/isycat.elf"), "elf").unwrap();
+        fs::write(run.join("timings.csv"), "csv").unwrap();
+        run
+    }
+
+    fn has_builds(run: &Path) -> bool {
+        ["tools", "cargo", "both/cargo"]
+            .iter()
+            .any(|dir| run.join(dir).exists())
+    }
+
+    #[test]
+    fn only_old_runs_lose_their_builds_and_all_keep_their_artifacts() {
+        let base = env::temp_dir().join(format!("build-check-test-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let day = ABANDONED_AFTER.as_millis();
+        let old = fake_run(&base, "1000-1");
+        let recent = fake_run(&base, &format!("{}-2", day + 1000));
+        let replay = fake_run(&base, "replay-1000-3");
+        let now = ABANDONED_AFTER + Duration::from_secs(2);
+
+        remove_abandoned_builds(&base, now).unwrap();
+        assert!(!has_builds(&old));
+        assert!(has_builds(&recent) && has_builds(&replay));
+
+        remove_builds(&recent);
+        assert!(!has_builds(&recent));
+        for run in [&old, &recent] {
+            for kept in ["source/file", "both/isycat.elf", "timings.csv"] {
+                assert!(run.join(kept).is_file(), "{kept}");
+            }
+        }
+        fs::remove_dir_all(&base).unwrap();
     }
 }

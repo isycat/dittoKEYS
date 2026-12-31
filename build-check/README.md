@@ -6,7 +6,7 @@ Run from the repository root with stock Cargo, the `thumbv7em-none-eabihf` stand
 cargo run --offline --locked --manifest-path build-check/Cargo.toml
 ```
 
-Each run gets a new directory under `target/build-check`. The console prints its path. Each of `native`, `via` and `both` contains a linked ELF and an application-only binary checked by `firmware-image`. VIA builds include the generated `via.json`.
+Each run gets a new directory under `target/build-check`. The console prints its path. Each of `native`, `via` and `both` contains a linked ELF and an application-only binary checked by `firmware-image`. VIA builds include the generated `via.json`. The Cargo output used to build them is deleted when the run ends, even if it fails. The next run also deletes any left by a run that was killed more than a day earlier.
 
 `timings.csv` records wall time for Cargo release builds. The first build uses a fresh target directory. The remaining two modes reuse compiled dependencies. Pass `-- --cold-all` to give each mode its own fresh target directory. These times exclude workspace staging, image validation and emulation. They include Cargo startup, build scripts, compilation and linking.
 
