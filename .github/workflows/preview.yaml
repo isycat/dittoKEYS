@@ -33,7 +33,7 @@ jobs:
       contents: read
       id-token: write # signs in to Google for a few minutes, without a stored key
     steps:
-      - uses: isycat/ditto-ci/publish-site@3064bb752efbf2c3a0ec4c1c6517db488ee39ec2
+      - uses: isycat/ditto-ci/publish-site@2f95f99e72282dbbc3d5c47c74e7f76114115d72
         with:
           config: web-package/hosting.json
           preview: true
