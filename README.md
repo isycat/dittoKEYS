@@ -1,4 +1,4 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/title-dark.svg"><img alt="dittoKEYS, alpha" src="docs/readme/title-light.svg" width="838"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/title-dark.svg"><img alt="dittoKEYS, experimental" src="docs/readme/title-light.svg" width="838"></picture></p>
 
 <h3 align="center">Bind keys in ways QMK and VIA can't.<br>Flash from your browser. Own your firmware.</h3>
 
