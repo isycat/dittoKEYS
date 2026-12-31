@@ -19,6 +19,10 @@ jobs:
   programs:
     uses: ./.github/workflows/programs.yaml
 
+  # So that a release never stops at a crate whose version nobody raised.
+  crates:
+    uses: ./.github/workflows/crates.yaml
+
   windows:
     # While the repository is private, this costs minutes that it may not have.
     if: ${{ !github.event.repository.private || vars.ACTIONS_MINUTES == 'true' }}

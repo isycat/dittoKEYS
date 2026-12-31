@@ -1,7 +1,15 @@
 [package]
-name = "is31fl3733"
+# is31fl3733 on crates.io is somebody else's.
+name = "is31fl3733-leds"
 version = "0.1.0"
 edition = "2024"
+description = "IS31FL3733 LED matrix frames over embedded-hal I2C"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
+
+[lib]
+name = "is31fl3733"
 
 [dependencies]
 # Standard I2C and GPIO traits keep hardware drivers independent of the board.

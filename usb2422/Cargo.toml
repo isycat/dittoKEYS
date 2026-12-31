@@ -2,6 +2,10 @@
 name = "usb2422"
 version = "0.1.0"
 edition = "2024"
+description = "USB2422 USB hub configuration over embedded-hal I2C"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
 
 [dependencies]
 # Standard I2C and GPIO traits keep hardware drivers independent of the board.

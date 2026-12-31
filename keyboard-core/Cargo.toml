@@ -2,6 +2,10 @@
 name = "keyboard-core"
 version = "0.1.0"
 edition = "2024"
+description = "Keyboard firmware core: layers, key actions and the device protocol, without allocation"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
 [features]
 default = []
 via = []

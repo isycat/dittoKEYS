@@ -3,6 +3,9 @@ name = "wb32f3g71"
 version = "0.1.0"
 edition = "2024"
 description = "WestBerry WB32F3G71 GPIO and QSPI for keyboard matrices, rotary inputs and LEDs"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
 
 [workspace]
 

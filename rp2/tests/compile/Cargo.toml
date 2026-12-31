@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-rp2040 = { path = "../../rp2040" }
-rp2350 = { path = "../../rp2350" }
+rp2040 = { package = "rp2040-matrix", path = "../../rp2040" }
+rp2350 = { package = "rp2350-matrix", path = "../../rp2350" }
 
 [build-dependencies]
 rp2-matrix = { path = "../..", features = ["build"] }

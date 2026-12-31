@@ -2,8 +2,9 @@
 name: Release
 
 # The tag release-<version> (release-1.2.0) on a commit of main releases dittoKEYS: the programs for Windows, Linux and
-# macOS, signed, on the tag's GitHub release with update.json, and then the web configurator on the live site. Every released
-# dittoKEYS updates itself from there (release-updates/README.md).
+# macOS, signed, on the tag's GitHub release with update.json, and then the web configurator on the live site and the firmware
+# crates that changed on crates.io (release-crates/README.md). Every released dittoKEYS updates itself from the GitHub release
+# (release-updates/README.md).
 # A tag on a commit that is not on main stops here: nothing is built, released or published. No pull request starts this.
 "on":
   push:
@@ -74,8 +75,26 @@ jobs:
         run: |
           curl -sSf -o site.json -H "Authorization: Bearer $ACCESS_TOKEN" "https://firebasehosting.googleapis.com/v1beta1/sites/${SITE:?}/config"
 
+  # So that no release goes out whose crates cannot follow.
+  crates:
+    needs: main
+    uses: ./.github/workflows/crates.yaml
+    permissions:
+      contents: read
+
+  token:
+    needs: main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that there is a crates.io token
+        env:
+          HELD: ${{ secrets.ISYCAT_CRATES_TOKEN != '' }}
+        run: |
+          [ "$HELD" = true ] || { echo "The Actions secret ISYCAT_CRATES_TOKEN is missing"; exit 1; }
+
   release:
-    needs: [main, programs, web, site]
+    needs: [main, programs, web, site, crates, token]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -156,5 +175,32 @@ jobs:
           ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           SITE: ${{ vars.HOSTING_SITE }}
         run: node web-package/deploy.mjs web "$SITE" "$GITHUB_REF_NAME ${GITHUB_SHA::7}"
+
+  publish-crates:
+    needs: release
+    runs-on: ubuntu-latest
+    # crates.io takes one new crate every ten minutes, so the first release takes two hours. Running this again goes on
+    # where it stopped.
+    timeout-minutes: 300
+    concurrency:
+      group: publish-crates
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the publishing tool
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --locked --manifest-path release-crates/Cargo.toml
+
+      - name: Publish the changed crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.ISYCAT_CRATES_TOKEN }}
+        run: release-crates/target/debug/release-crates publish
 
 ...

@@ -3,6 +3,9 @@ name = "stm32f303"
 version = "0.1.0"
 edition = "2024"
 description = "STM32F303 GPIO support for keyboard matrices and rotary inputs"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
 
 [workspace]
 

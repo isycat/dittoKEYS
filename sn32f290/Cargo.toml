@@ -5,3 +5,6 @@ name = "sn32f290"
 version = "0.1.0"
 edition = "2024"
 description = "Polling UART2, SPI0, SPI1 and GPIO for SONiX SN32F290-family microcontrollers"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]

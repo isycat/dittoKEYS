@@ -196,7 +196,7 @@ dependencies = [
 name = "drop-ctrl-v1"
 version = "0.1.0"
 dependencies = [
- "is31fl3733",
+ "is31fl3733-leds",
  "keyboard-config",
  "keyboard-core",
  "samd51j18a",
@@ -312,7 +312,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "is31fl3733"
+name = "is31fl3733-leds"
 version = "0.1.0"
 dependencies = [
  "embedded-hal 1.0.0",

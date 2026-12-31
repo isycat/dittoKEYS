@@ -3,5 +3,8 @@ name = "aw20216s"
 version = "0.1.0"
 edition = "2024"
 description = "AW20216S LED channel addressing and PWM frames"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
 
 [workspace]

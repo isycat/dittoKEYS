@@ -2,6 +2,10 @@
 name = "keyboard-config"
 version = "0.1.0"
 edition = "2024"
+description = "Build-time checks and code generation from a keyboard's YAML layout, keymap and features"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
 
 [dependencies]
 # Host-only YAML parsing with ordered mappings, no derive macros.

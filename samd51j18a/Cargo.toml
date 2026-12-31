@@ -2,6 +2,10 @@
 name = "samd51j18a"
 version = "0.1.0"
 edition = "2024"
+description = "SAMD51J18A clocks, USB, I2C, matrix scanning and settings storage for keyboards"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
+keywords = ["dittokeys", "keyboard", "firmware"]
 
 [dependencies]
 # Standard I2C and GPIO traits keep hardware drivers independent of the board.

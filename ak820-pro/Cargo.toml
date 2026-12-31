@@ -4,6 +4,8 @@
 name = "ak820-pro"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/isycat/dittoKEYS"
 keywords = ["dittokeys", "keyboard", "ak820", "sonix"]
 description = "AJAZZ AK820 Pro board wiring, CH582F radio transport and GC9107 display"
 

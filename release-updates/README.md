@@ -28,7 +28,7 @@ What one run tells the next is in `.dittoKEYS.update` beside the program, and on
 1. The repository needs the Actions secret `RELEASE_KEY`, the private key shared by ditto's programs. It is never in a file or on a command line.
 2. Push the tag `release-<version>`, such as `release-1.2.0`, on a commit of `main`. A tag anywhere else stops at once.
 3. The [release workflow](../.github/workflows/release.yaml) builds the three programs, each on its own system, and checks that they start. It signs them and publishes the release once every file is there: `dittoKEYS.exe`, `dittoKEYS-linux`, `dittoKEYS-mac.zip` and `update.json`.
-4. Then it publishes the web configurator to the live site.
+4. Then it publishes the web configurator to the live site, and [the firmware crates that changed](../release-crates/README.md) to crates.io.
 
 People install the first version that has the updater by hand. Leave old releases where they are. A copy that missed a change of keys comes to the newest through them.
 

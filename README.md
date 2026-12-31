@@ -88,6 +88,7 @@ For a single protocol append `--no-default-features --features via` or `--no-def
 | Personal map, features and firmware entry point | [isycat](isycat/) |
 | Shared editor and device connections | [configurator](configurator/src/) |
 | Signed releases and the desktop program's updates | [release-updates](release-updates/README.md) |
+| Firmware crates on crates.io | [release-crates](release-crates/README.md) |
 | Isolated custom Rust builds under development | [Guest preparation](docs/build-guest/README.md), [request format](build-guest/README.md), [desktop launcher](build-vm/README.md) |
 
 Custom Rust builds in the app require separately prepared VM assets. The end-to-end desktop and browser build times remain unverified.

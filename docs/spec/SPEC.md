@@ -28,7 +28,7 @@ Replace QMK + VIA for the reference keyboards, and make a base anyone can publis
 4. **Firmware describes itself** to the app (layout, layers, features, settings, custom keys). No definition file to load in the native path.
 5. **Stock Cargo and rustc only.** Never fork either.
 6. **Plain, self-explanatory names.** No invented jargon or brand-like crate names. Crate names say what they are (`samd51j18a`, `is31fl3733`, `drop-ctrl-v1`).
-7. **Decentralized.** A core crate on crates.io; anyone publishes their own board crate. No central repo listing every board.
+7. **Decentralized.** A core crate on crates.io; anyone publishes their own board crate. No central repo listing every board. A release publishes only the crates of this repository that changed.
 8. **Works on a stock OS keyboard layout.** No custom OS layouts, no helper apps on the PC for keyboard behaviour.
 9. **Everything configurable in the app**, not hard-coded, wherever feasible (custom keycodes and settings menus where needed).
 10. **Users are non-technical**: no terminals, no manual installs, progress bars for long work, never require shorting pins.
