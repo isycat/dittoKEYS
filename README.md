@@ -46,7 +46,7 @@ For a single-file Windows build, use a 64-bit MSVC Rust toolchain with the locke
 cargo run --offline --locked --manifest-path windows-package/Cargo.toml
 ```
 
-The packager checks the executable for dynamic C runtime imports before copying it. Keep the output directory dedicated to the executable. The app uses Windows graphics and HID services. Editing settings needs no Rust installation or VM. A released program [updates itself](release-updates/README.md). Compiling custom Rust code still requires the separate `build-vm` assets.
+The packager checks the executable for dynamic C runtime imports before copying it. Keep the output directory dedicated to the executable. The app uses Windows graphics and HID services. Editing settings needs no Rust installation or VM. The released programs for Windows, Linux and macOS [update themselves](release-updates/README.md). Compiling custom Rust code still requires the separate `build-vm` assets.
 
 The Windows app and web build include the experimental Drop CTRL v1 updater. It verifies the device and recovery data before asking you to confirm a flash. Physical recovery still needs testing.
 

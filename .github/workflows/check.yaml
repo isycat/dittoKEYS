@@ -11,8 +11,12 @@ permissions:
   contents: read
 
 jobs:
+  programs:
+    uses: ./.github/workflows/programs.yaml
+
   windows:
-    if: ${{ vars.ACTIONS_MINUTES == 'true' }}
+    # While the repository is private, this costs minutes that it may not have.
+    if: ${{ !github.event.repository.private || vars.ACTIONS_MINUTES == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -83,11 +87,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@1fbea72663f6d4c03efaab13560c8a24cfd2a7cc # v1.9.0
         with:
           toolchain: stable
           target: thumbv7em-none-eabihf,wasm32-unknown-unknown
-          # The next step downloads the crates.
           cache: false
 
       - name: Fetch locked dependencies for offline firmware builds

@@ -9,7 +9,7 @@ pub(crate) struct Web(Agent);
 impl Web {
     pub fn new() -> Self {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        let provider = if cfg!(windows) {
+        let provider = if cfg!(any(windows, target_os = "macos")) {
             TlsProvider::NativeTls
         } else {
             TlsProvider::Rustls

@@ -16,7 +16,7 @@ mod storage {
     };
 
     fn path() -> io::Result<PathBuf> {
-        Ok(std::env::current_exe()?.with_file_name(KEY))
+        Ok(release_updates::directory()?.join(KEY))
     }
 
     pub fn load() -> Option<String> {
@@ -37,7 +37,7 @@ mod storage {
                 result => result,
             };
         };
-        // A portable installation keeps this next to the executable. Replace
+        // A portable installation keeps this next to the program. Replace
         // the record atomically without writing through an existing link.
         let tmp = path.with_extension(format!("paired.{}.tmp", std::process::id()));
         let mut file = fs::File::create_new(&tmp)?;

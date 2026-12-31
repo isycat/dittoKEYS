@@ -10,7 +10,7 @@ As it starts, the program looks for a newer version and asks.
 | **For next launch** | The new version comes in unseen. The next start is the new version. |
 | **Not today** (Escape) | Nothing, and no question until the date changes. |
 
-Only the released Windows x64 program updates itself. A build from source has no version (`DITTOKEYS_VERSION`) and never asks. The web version is always the newest. A program in a directory the person can't write to is left alone.
+The released programs for Windows (x64), Linux (x64) and macOS (Apple silicon) update themselves. A build from source has no version (`DITTOKEYS_VERSION`) and never asks. The web version is always the newest. A program in a directory the person can't write to is left alone.
 
 ## What it is safe against
 
@@ -19,15 +19,20 @@ Only the released Windows x64 program updates itself. A build from source has no
 - **One that starts and never gets going.** The version before is kept until the new one has run for ten seconds. After three starts without that, the one before is put back.
 - **A download cut off, a full disk or two copies running.** Only a whole, checked file ever takes the program's name, by renaming.
 
+On macOS the program is the bundle `dittoKEYS.app`, replaced whole. Its signature is checked as well.
+
 What one run tells the next is in `.dittoKEYS.update` beside the program, and only while there is something to tell.
 
 ## Releasing
 
 1. The repository needs the Actions secret `RELEASE_KEY`, the private key shared by ditto's programs. It is never in a file or on a command line.
-2. Push the tag `release-<version>`, such as `release-1.2.0`, on a commit of `main`.
-3. The [release workflow](../.github/workflows/release.yaml) builds the program, checks that it starts, signs it and publishes the release once every file is there.
+2. Push the tag `release-<version>`, such as `release-1.2.0`, on a commit of `main`. A tag anywhere else stops at once.
+3. The [release workflow](../.github/workflows/release.yaml) builds the three programs, each on its own system, and checks that they start. It signs them and publishes the release once every file is there: `dittoKEYS.exe`, `dittoKEYS-linux`, `dittoKEYS-mac.zip` and `update.json`.
+4. Then it publishes the web configurator to the live site.
 
 People install the first version that has the updater by hand. Leave old releases where they are. A copy that missed a change of keys comes to the newest through them.
+
+On Linux the file has to be made executable once: `chmod +x dittoKEYS-linux`. It runs on Ubuntu 24.04 and systems as new. The Mac program is signed ad hoc and not notarised, so macOS asks before its first start: allow it under **System Settings › Privacy & Security**. Move it to Applications first. macOS runs a download from a place that can't be written to, where it can neither update itself nor remember a keyboard. An update raises no such question.
 
 ## Changing a key
 

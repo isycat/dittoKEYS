@@ -44,7 +44,8 @@ const isolation = {
   "Cross-Origin-Resource-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
 };
-const headers = { ...isolation, "Cache-Control": "no-cache", "X-Robots-Tag": "noindex" };
+// Search engines are to find the live site, not a preview.
+const headers = { ...isolation, "Cache-Control": "no-cache", ...(site.endsWith("-preview") && { "X-Robots-Tag": "noindex" }) };
 const version = await call("POST", `sites/${site}/versions`, {
   config: {
     headers: [

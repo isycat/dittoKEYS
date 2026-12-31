@@ -12,7 +12,7 @@ mod updater;
 mod version;
 mod web;
 
-pub use place::Place;
+pub use place::{Place, directory};
 pub use updater::{Problem, Source, Update, Updater};
 pub use version::Version;
 

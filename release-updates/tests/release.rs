@@ -1,6 +1,7 @@
 //! A whole update from a server that stands in for GitHub, with throwaway
 //! keys. The program is this test's own file, told by the environment to be one.
-#![cfg(any(windows, target_os = "linux"))]
+//! On macOS it is a bundle around a script, as a signed file takes no change.
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use p256::{ecdsa::SigningKey, pkcs8::EncodePrivateKey};
 use release_updates::{Place, Problem, Source, Updater, sign::Key};
 use std::{
@@ -13,6 +14,8 @@ use std::{
 
 const SYSTEM: &str = if cfg!(windows) {
     "windows-x64"
+} else if cfg!(target_os = "macos") {
+    "macos-arm64"
 } else {
     "linux-x64"
 };
@@ -92,11 +95,7 @@ impl Hub {
     fn release(&self, key: &Key, version: &str) -> PathBuf {
         let directory = self.root.join(format!("release-{version}"));
         fs::create_dir_all(directory.join(SYSTEM)).unwrap();
-        let mut program = fs::read(std::env::current_exe().unwrap()).unwrap();
-        // What follows a program's own bytes is no part of it, so this names
-        // the version of this copy.
-        program.extend(format!("\nversion={version}").bytes());
-        fs::write(directory.join(SYSTEM).join("program.bin"), program).unwrap();
+        pack(version, &directory.join(SYSTEM).join("program.bin"));
         let json = key.manifest("sample", version, &directory).unwrap();
         fs::write(directory.join("update.json"), json).unwrap();
         fs::rename(
@@ -108,13 +107,30 @@ impl Hub {
     }
 
     fn program(&self) -> PathBuf {
-        self.root
-            .join("home")
-            .join(format!("sample{}", std::env::consts::EXE_SUFFIX))
+        self.root.join("home").join(if cfg!(target_os = "macos") {
+            "sample.app".into()
+        } else {
+            format!("sample{}", std::env::consts::EXE_SUFFIX)
+        })
+    }
+    /// The version that is in the program's place.
+    fn now(&self) -> String {
+        if cfg!(target_os = "macos") {
+            let names = fs::read_to_string(self.program().join("Contents/Info.plist")).unwrap();
+            let (_, rest) = names.split_once("VersionString</key><string>").unwrap();
+            return rest.split_once('<').unwrap().0.into();
+        }
+        let bytes = fs::read(self.program()).unwrap();
+        let end = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(40)..]).into_owned();
+        end.split_once("version=").unwrap().1.into()
     }
     fn installed(&self, version: &str, keys: &[&Key]) -> Updater {
         if !self.program().exists() {
-            fs::write(self.program(), "the version before").unwrap();
+            if cfg!(target_os = "macos") {
+                bundle("1.0", &self.program());
+            } else {
+                fs::write(self.program(), "no program, version=1.0").unwrap();
+            }
         }
         let source = Source {
             keys: keys.iter().map(|k| k.public().to_owned()).collect(),
@@ -137,6 +153,62 @@ impl Drop for Hub {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// What a release has for this system.
+fn pack(version: &str, to: &Path) {
+    if cfg!(target_os = "macos") {
+        let made = to.with_file_name("made");
+        bundle(version, &made.join("sample.app"));
+        run(
+            "/usr/bin/ditto",
+            &["-c", "-k", "--keepParent"],
+            &[&made.join("sample.app"), to],
+        );
+        fs::remove_dir_all(made).unwrap();
+        return;
+    }
+    let mut program = fs::read(std::env::current_exe().unwrap()).unwrap();
+    // What follows a program's own bytes is no part of it, so this names the
+    // version of this copy.
+    program.extend(format!("\nversion={version}").bytes());
+    fs::write(to, program).unwrap();
+}
+
+fn bundle(version: &str, at: &Path) {
+    let programs = at.join("Contents/MacOS");
+    fs::create_dir_all(&programs).unwrap();
+    let names = [
+        ("CFBundleExecutable", "sample"),
+        ("CFBundleIdentifier", "someone.sample"),
+        ("CFBundlePackageType", "APPL"),
+        ("CFBundleShortVersionString", version),
+    ];
+    let names: String = names
+        .iter()
+        .map(|(key, value)| format!("<key>{key}</key><string>{value}</string>"))
+        .collect();
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{names}</dict></plist>"#
+    );
+    fs::write(at.join("Contents/Info.plist"), plist).unwrap();
+    let says = if version == "6.6.6" { "no" } else { "sample" };
+    let script = programs.join("sample");
+    let text = format!(
+        "#!/bin/sh\n[ -z \"$DITTO_UPDATE_TRIAL\" ] || printf '{says} {version}' > \"$DITTO_UPDATE_TRIAL\"\n"
+    );
+    fs::write(&script, text).unwrap();
+    run("/bin/chmod", &["755"], &[&script]);
+    run("/usr/bin/codesign", &["--force", "--sign", "-"], &[at]);
+}
+
+fn run(tool: &str, arguments: &[&str], paths: &[&Path]) {
+    let done = std::process::Command::new(tool)
+        .args(arguments)
+        .args(paths)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{tool}: {done:?}");
 }
 
 fn list(root: &Path) -> Vec<u8> {
@@ -183,7 +255,7 @@ fn takes_the_newest_signed_release_and_lets_the_one_before_go() {
     let mut told = Vec::new();
     old.install(&update, |share| told.push(share)).unwrap();
     assert!(told.is_sorted() && told.last() == Some(&1.));
-    assert!(fs::read(hub.program()).unwrap().ends_with(b"version=1.10"));
+    assert_eq!(hub.now(), "1.10");
     // It is there for the next start, and is not offered again meanwhile.
     assert!(old.check().unwrap().is_none());
     assert_eq!(hub.beside().len(), 3, "{:?}", hub.beside());
@@ -204,7 +276,7 @@ fn a_version_that_never_gets_going_is_taken_back() {
     assert!(new.start() && new.start() && new.start());
     // The fourth start is of the one before, which is no program here.
     let _ = new.start();
-    assert_eq!(fs::read(hub.program()).unwrap(), b"the version before");
+    assert_eq!(hub.now(), "1.0");
     assert!(old.check().unwrap().is_none(), "offered again");
 }
 
@@ -223,11 +295,7 @@ fn nothing_but_the_makers_whole_program_is_taken() {
                 None
             }
         };
-        assert_eq!(
-            fs::read(hub.program()).unwrap(),
-            b"the version before",
-            "{version}"
-        );
+        assert_eq!(hub.now(), "1.0", "{version}");
         assert_eq!(
             hub.beside().iter().filter(|n| !n.starts_with('.')).count(),
             1
@@ -245,7 +313,8 @@ fn nothing_but_the_makers_whole_program_is_taken() {
     let changed = refused("1.1", &|d| {
         let file = d.join("program.bin");
         let mut bytes = fs::read(&file).unwrap();
-        bytes[5000] ^= 1;
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
         fs::write(file, bytes).unwrap();
     });
     assert_eq!(changed, Some(Problem::Damaged));

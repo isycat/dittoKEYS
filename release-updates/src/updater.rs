@@ -297,14 +297,14 @@ impl Updater {
         }
         let new = self.place.beside("new");
         let result = self.download(file, &new, &mut told).and_then(|()| {
-            place::runnable(&new)?;
+            let new = self.place.unpack(new.clone())?;
             self.place.try_out(&new, &self.program, &file.version)?;
             let _swapping = held(&self.swapping);
             let before = self.place.swap(&new)?;
             self.keep("trying", &format!("{} 0 {before}", file.version));
             Ok(())
         });
-        let _ = fs::remove_file(new);
+        self.place.clear();
         result
     }
 

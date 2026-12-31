@@ -6,7 +6,7 @@ type Result<T> = std::result::Result<T, String>;
 mod browser;
 #[cfg(not(target_family = "wasm"))]
 fn directory() -> Option<std::path::PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("build-vm"))
+    Some(release_updates::directory().ok()?.join("build-vm"))
 }
 pub fn available() -> bool {
     #[cfg(target_family = "wasm")]

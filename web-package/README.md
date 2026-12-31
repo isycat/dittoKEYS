@@ -30,26 +30,13 @@ cargo test --offline --locked --manifest-path web-package/Cargo.toml --test brow
 
 ## Publishing
 
-The Firebase project is `isycat` and the Hosting site is `dittokeys`.
-Set the Hover CNAME for `dittokeys.isy.cat` to `dittokeys.web.app`.
-Use the [Firebase origin](https://dittokeys.web.app/) to check a release
-independently of custom DNS and certificate provisioning.
-
-1. Set `DITTOKEYS_BUNDLE` to the completed build-check directory. Leave
-   `DITTOKEYS_WEB_IMAGE` and `DITTOKEYS_WEB_DISK` unset for the standard site.
-   Build the web package and run the package and display tests on that build.
-2. Create a [Hosting version](https://firebase.google.com/docs/hosting/api-deploy)
-   for `sites/dittokeys`. Include only `index.html`, `dittoKEYS.png`, `configurator.js`,
-   `configurator_bg.wasm` and the four `*-LICENSE.txt` files from `target/web/`.
-   A previous build can leave a private development disk in that directory.
-3. Use the preview's isolation headers on every path. Set
-   `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`,
-   `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`
-   and `Cache-Control: no-cache`. Serve WASM as `application/wasm`.
-4. Compare the active file hashes with the uploaded gzip streams, then
-   release the version with the source commit in its message. Fetch the
-   root page and its assets over HTTPS. Verify the headers and
-   compare the decompressed bytes with the tested package on both domains.
+A release tag on a commit of `main` publishes the live site, after the
+programs of that release ([releasing](../release-updates/README.md#releasing)).
+The [workflow](../.github/workflows/release.yaml) builds the verified firmware
+and this package, checks the package and publishes it with
+[`deploy.mjs`](deploy.mjs). That uploads only the files listed above, sets the
+preview server's isolation headers on every path, and then checks that the
+site serves exactly the bytes that were tested.
 
 ## Display smoke test
 
@@ -118,12 +105,10 @@ intervals do not measure physical display latency or count distinct images.
 
 ## Preview site
 
-Every push to `main` builds the verified firmware and this package, then
-publishes them with [`deploy.mjs`](deploy.mjs) to the Firebase Hosting site
-named in the Actions variable `PREVIEW_SITE`. The
-[workflow](../.github/workflows/preview.yaml) signs in to Google without a
-stored key. Google accepts only pushes to `main` from that workflow, never pull
-requests or forks. The preview has its own address, so its saved recovery
+Every push to `main` builds the programs, the verified firmware and this
+package, then publishes the package in the same way to a site of its own
+([workflow](../.github/workflows/preview.yaml)). Pull requests and forks publish
+nothing. Search engines are asked to leave it out. The preview has its own address, so its saved recovery
 records and device permissions stay apart from the live site. It can still
 flash a real keyboard.
 

@@ -1,0 +1,115 @@
+---
+name: Programs
+
+# Builds dittoKEYS for Windows, Linux and macOS, each on its own system, and tries it there. Holds no secret.
+"on":
+  workflow_call:
+    inputs:
+      version:
+        description: The version they say they are. Only a release has one, and only its programs are kept.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  program:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # While the repository is private, Windows and macOS cost minutes that it may not have.
+        system: ${{ fromJSON((!github.event.repository.private || vars.ACTIONS_MINUTES == 'true') && '["windows-x64", "linux-x64", "macos-arm64"]' || '["linux-x64"]') }}
+    # A program made on a newer Linux does not start on an older one, so not ubuntu-latest.
+    runs-on: ${{ fromJSON('{"windows-x64":"windows-2025","linux-x64":"ubuntu-24.04","macos-arm64":"macos-latest"}')[matrix.system] }}
+    timeout-minutes: 75
+    env:
+      DITTOKEYS_VERSION: ${{ inputs.version || '0.0.0' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add thumbv7em-none-eabihf wasm32-unknown-unknown
+
+      - name: Fetch locked dependencies for the offline builds
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo fetch --locked --target thumbv7em-none-eabihf --target wasm32-unknown-unknown --target "$host"
+
+      - name: Test the updater
+        run: cargo test --locked -p release-updates
+
+      - name: Build and verify the firmware that the configurator offers
+        run: |
+          cargo run --locked --offline --manifest-path build-check/Cargo.toml
+          runs=("$PWD"/target/build-check/*/timings.csv)
+          [ "${#runs[@]}" -eq 1 ] && [ -s "${runs[0]}" ] || { echo "Expected one build-check result"; exit 1; }
+          bundle=$(dirname "${runs[0]}")
+          if [ "$RUNNER_OS" = Windows ]; then bundle=$(cygpath -w "$bundle"); fi
+          echo "DITTOKEYS_BUNDLE=$bundle" >> "$GITHUB_ENV"
+
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo run --offline --locked --manifest-path windows-package/Cargo.toml
+          cargo run --offline --locked --manifest-path windows-package/Cargo.toml -- --verify-gui
+          mkdir release
+          cp dist/windows/dittoKEYS.exe release/
+          echo "PROGRAM=release/dittoKEYS.exe" >> "$GITHUB_ENV"
+
+      - name: Build for Linux
+        if: runner.os == 'Linux'
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
+        run: |
+          cargo build --offline --locked --release -p configurator --bin dittoKEYS
+          mkdir release
+          cp target/release/dittoKEYS release/dittoKEYS-linux
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends xvfb mesa-vulkan-drivers libxkbcommon-x11-0
+          echo "PROGRAM=release/dittoKEYS-linux" >> "$GITHUB_ENV"
+
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
+        run: |
+          cargo build --offline --locked --release -p configurator --bin dittoKEYS
+          mac-package/pack.sh target/release/dittoKEYS "$DITTOKEYS_VERSION" release/dittoKEYS-mac.zip
+          ditto -xk release/dittoKEYS-mac.zip "$RUNNER_TEMP/installed"
+          echo "PROGRAM=$RUNNER_TEMP/installed/dittoKEYS.app/Contents/MacOS/dittoKEYS" >> "$GITHUB_ENV"
+
+      # As an earlier version does before it lets this one in.
+      - name: Check that it knows its version
+        timeout-minutes: 2
+        run: |
+          DITTO_UPDATE_TRIAL="$RUNNER_TEMP/answer" "$PROGRAM"
+          [ "$(cat "$RUNNER_TEMP/answer")" = "dittokeys $DITTOKEYS_VERSION" ]
+
+      - name: Check that its window opens and stays
+        timeout-minutes: 2
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then Xvfb :9 -screen 0 1600x1000x24 & export DISPLAY=:9; sleep 2; fi
+          "$PROGRAM" & run=$!
+          sleep 15
+          kill -0 $run || { wait $run; echo "It ended by itself"; exit 1; }
+          kill $run
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.version != ''
+        with:
+          name: program-${{ matrix.system }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 1
+
+...

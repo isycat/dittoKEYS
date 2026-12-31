@@ -14,17 +14,22 @@ use std::{
 pub(crate) const TRIAL: &str = "DITTO_UPDATE_TRIAL";
 const TRIAL_TAKES: Duration = Duration::from_secs(120);
 
-/// The one file a program is, under the name it has.
+/// The one file a program is, or on macOS its bundle, under the name it has.
 #[derive(Clone, Debug)]
 pub struct Place {
     pub(crate) file: PathBuf,
 }
 
 impl Place {
-    /// The file this run was started from.
+    /// What this run was started from. None on macOS outside a bundle, as
+    /// releases for it are bundles.
     pub fn of_this_run() -> Option<Self> {
         // Linux names the file the run came from, wherever that is now.
-        Some(Self::at(std::env::current_exe().ok()?))
+        let file = std::env::current_exe().ok()?;
+        if cfg!(target_os = "macos") {
+            return bundle(&file).map(|bundle| Self::at(bundle.into()));
+        }
+        Some(Self::at(file))
     }
     pub fn at(file: PathBuf) -> Self {
         Self { file }
@@ -36,6 +41,8 @@ impl Place {
             Some("windows-x64")
         } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             Some("linux-x64")
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            Some("macos-arm64")
         } else {
             None
         }
@@ -77,8 +84,45 @@ impl Place {
 
     /// Whether another copy of the program put `file` in place already.
     pub(crate) fn holds(&self, file: &ReleaseFile) -> bool {
+        if cfg!(target_os = "macos") {
+            // What was downloaded was packed, so it is told by its version.
+            return property(&self.file, "CFBundleShortVersionString")
+                .and_then(|v| Version::parse(&v))
+                == Some(file.version.clone());
+        }
         fs::metadata(&self.file).is_ok_and(|m| m.len() == file.size)
             && hash(&self.file).is_ok_and(|sha| sha == file.sha256)
+    }
+
+    /// The program that was downloaded as `new`, ready to run.
+    pub(crate) fn unpack(&self, new: PathBuf) -> Result<PathBuf, Failure> {
+        if !cfg!(target_os = "macos") {
+            runnable(&new)?;
+            return Ok(new);
+        }
+        // By the system's own tool, which keeps links, permissions and the
+        // bundle's signature.
+        let to = self.beside("unpacked");
+        remove(&to);
+        if !ran(Command::new("/usr/bin/ditto").arg("-xk").args([&new, &to])) {
+            return Err(Failure::new(Problem::Damaged, "it could not be unpacked"));
+        }
+        let mut inside = fs::read_dir(&to)?.flatten().map(|entry| entry.path());
+        let whole = inside
+            .find(|path| path.extension().is_some_and(|e| e == "app"))
+            .filter(|bundle| {
+                ran(Command::new("/usr/bin/codesign")
+                    .args(["--verify", "--deep", "--strict"])
+                    .arg(bundle))
+            });
+        whole.ok_or_else(|| Failure::new(Problem::DoesNotStart, "it holds no whole program"))
+    }
+    /// Lets go of a download.
+    pub(crate) fn clear(&self) {
+        remove(&self.beside("new"));
+        if cfg!(target_os = "macos") {
+            remove(&self.beside("unpacked"));
+        }
     }
 
     /// Runs the downloaded program once, unseen, and has it say what it is.
@@ -87,7 +131,7 @@ impl Place {
         let answer = self.beside("answer");
         let _ = fs::remove_file(&answer);
         let mut run = retried(|| {
-            Command::new(new)
+            Command::new(executable(new))
                 .env(TRIAL, &answer)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -118,7 +162,7 @@ impl Place {
     /// which is returned.
     pub(crate) fn swap(&self, new: &Path) -> io::Result<String> {
         let before = self.beside("prev");
-        let _ = fs::remove_file(&before);
+        remove(&before);
         // Windows renames a running program's file but never deletes it.
         retried(|| fs::rename(&self.file, &before))?;
         if let Err(e) = retried(|| fs::rename(new, &self.file)) {
@@ -132,7 +176,7 @@ impl Place {
     /// Puts the version kept as `before` back.
     pub(crate) fn go_back(&self, before: &str) -> io::Result<()> {
         let kept = self.file.with_file_name(before);
-        if kept.parent() != self.file.parent() || !kept.is_file() {
+        if kept.parent() != self.file.parent() || !kept.exists() {
             return Err(io::ErrorKind::NotFound.into());
         }
         let aside = self.beside("failed");
@@ -174,18 +218,18 @@ impl Place {
             let gone = match what {
                 "prev" | "failed" => true,
                 // Another copy may be at its download now.
-                "new" | "answer" | "check" | "note" => old(),
+                "new" | "unpacked" | "answer" | "check" | "note" => old(),
                 _ => false,
             };
             if gone {
                 // One that still runs from its file goes another time.
-                let _ = fs::remove_file(entry.path());
+                remove(&entry.path());
             }
         }
     }
 
     pub(crate) fn start(&self, arguments: &[OsString]) -> io::Result<()> {
-        Command::new(&self.file)
+        Command::new(executable(&self.file))
             .args(arguments)
             .env_remove(TRIAL)
             .spawn()
@@ -194,7 +238,69 @@ impl Place {
 }
 
 fn ending() -> &'static str {
-    std::env::consts::EXE_SUFFIX
+    if cfg!(target_os = "macos") {
+        ".app"
+    } else {
+        std::env::consts::EXE_SUFFIX
+    }
+}
+
+/// The directory a program is in, where it keeps what is its own. A macOS
+/// bundle is one thing, and replaced whole, so that is beside it.
+pub fn directory() -> io::Result<PathBuf> {
+    let file = std::env::current_exe()?;
+    let program = bundle(&file).unwrap_or(&file);
+    let directory = program.parent().ok_or(io::ErrorKind::NotFound)?;
+    Ok(directory.into())
+}
+
+/// The bundle that `file` is the executable of: `Contents/MacOS/<name>` in it.
+fn bundle(file: &Path) -> Option<&Path> {
+    let bundle = file.ancestors().nth(3)?;
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    let (programs, contents) = (file.parent()?, file.ancestors().nth(2)?);
+    (named(programs, "MacOS")
+        && named(contents, "Contents")
+        && bundle.extension().is_some_and(|e| e == "app"))
+    .then_some(bundle)
+}
+
+fn executable(program: &Path) -> PathBuf {
+    if !cfg!(target_os = "macos") {
+        return program.into();
+    }
+    let name = property(program, "CFBundleExecutable").unwrap_or_default();
+    program.join("Contents/MacOS").join(name)
+}
+
+/// What a bundle says of itself.
+fn property(bundle: &Path, key: &str) -> Option<String> {
+    let told = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", &format!("Print :{key}")])
+        .arg(bundle.join("Contents/Info.plist"))
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    Some(String::from_utf8(told.stdout).ok()?.trim().to_owned())
+}
+
+fn ran(command: &mut Command) -> bool {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// A file, or a bundle with all in it.
+fn remove(path: &Path) {
+    let _ = match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(_) => Ok(()),
+    };
 }
 
 /// A virus scanner holds a new file for a moment.
@@ -222,7 +328,7 @@ pub(crate) fn hash(path: &Path) -> io::Result<String> {
     }
 }
 
-pub(crate) fn runnable(path: &Path) -> io::Result<()> {
+fn runnable(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -246,9 +352,25 @@ pub(crate) fn wait_for(id: u32, most: Duration) {
     }
     #[cfg(not(windows))]
     {
-        let (since, run) = (Instant::now(), PathBuf::from(format!("/proc/{id}")));
-        while run.exists() && since.elapsed() < most {
+        #[cfg(target_os = "macos")]
+        // SAFETY: signal 0 asks whether the run is there, and sends nothing.
+        let runs = || unsafe { libc::kill(id as libc::pid_t, 0) == 0 };
+        #[cfg(not(target_os = "macos"))]
+        let runs = || Path::new(&format!("/proc/{id}")).exists();
+        let since = Instant::now();
+        while runs() && since.elapsed() < most {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+#[test]
+fn a_bundle_is_found_from_its_executable() {
+    let found = |path: &str| bundle(Path::new(path)).map(|p| p.to_str().unwrap().to_owned());
+    assert_eq!(
+        found("/Applications/dittoKEYS.app/Contents/MacOS/dittoKEYS").as_deref(),
+        Some("/Applications/dittoKEYS.app")
+    );
+    assert_eq!(found("/somewhere.app/target/release/configurator"), None);
+    assert_eq!(found("/configurator"), None);
 }
