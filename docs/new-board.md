@@ -33,7 +33,7 @@ You need Rust and the pinout of your keyboard. If QMK supports the keyboard, its
 cargo test
 ```
 
-They need no keyboard. The `[patch.crates-io]` part of `Cargo.toml` takes the dittoKEYS crates from this repository, because they aren't on crates.io yet. `src/main.rs` imports `my_board`, the name under `[lib]`. If you change one, change the other too.
+They need no keyboard. The dittoKEYS crates come from crates.io. `src/main.rs` imports `my_board`, the name under `[lib]`. If you change one, change the other too.
 
 ### 2. Describe the wiring in `board.yaml`
 
