@@ -1,10 +1,32 @@
-# dittoKEYS
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/title-dark.svg"><img alt="dittoKEYS, alpha" src="docs/readme/title-light.svg" width="838"></picture></p>
 
-[Specification](docs/spec/SPEC.md)
+<h3 align="center">Bind keys in ways QMK and VIA can't.<br>Flash from your browser. Own your firmware.</h3>
 
-Rust keyboard firmware and a shared [Compost](configurator/) desktop and WebAssembly configurator. Work on `dev` starts with the Drop CTRL v1. The [specification](docs/spec/SPEC.md) tracks design decisions and the [ARM comparison](emulator/README.md) explains how to replay the reference v12 firmware.
+<p align="center">
+  <a href="https://github.com/isycat/dittoKEYS/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/button-download-dark.svg"><img alt="Download" src="docs/readme/button-download-light.svg"></picture></a>
+</p>
+
+<p align="center"><a href="https://ditto.tools/">learn more about ditto.</a></p>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/app-dark.webp"><img alt="Lighting a Drop CTRL keyboard in dittoKEYS" src="docs/readme/app-light.webp" width="838"></picture></p>
+
+**Any key can type anything.** Put ö, an em dash or ¯\\\_(ツ)\_/¯ on a key, and on Windows the keyboard types it with no special
+layout and no helper app. Some symbols need a one-time Windows setting.
+
+**Layers fall through to where you say.** Every layer has a parent, and its unset keys use the parent's, however you
+switched to it.
+
+**Settings live on the keyboard.** They survive a new firmware. The keyboard describes itself to the app, so there is no
+definition file to load.
+
+**No gate keepers.** Anyone can publish support for a keyboard as a Rust crate, with no central list to get onto. The
+firmware is yours to change, build and flash.
+
+The firmware and the app are both written in Rust. The app runs on Windows and in the browser, and the Drop CTRL v1 is the first board.
 
 **Development builds only.** Physical enumeration, power behavior, timing, persistent writes and bootloader recovery still need hardware verification. Keep your working firmware. The update simulator works on synthetic memory. The app can write settings to compatible firmware when you explicitly apply them.
+
+[Specification](docs/spec/SPEC.md) · [Comparison with the v12 firmware](emulator/README.md) · [AGPL-3.0](LICENSE)
 
 ## Try the editor
 
