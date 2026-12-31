@@ -10,6 +10,10 @@
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/app-dark.webp"><img alt="Lighting a Drop CTRL keyboard in dittoKEYS" src="docs/readme/app-light.webp" width="838"></picture></p>
 
+**Supported boards: Drop CTRL v1.** The GMMK Pro (rev1 and rev2, ANSI and ISO) runs in an emulator but hasn't been tried on a
+real keyboard, and the AK820 Pro is in progress.<br>
+[Add your own board or microcontroller](docs/new-board.md) · [Report a newly supported board](https://github.com/isycat/dittoKEYS/issues/new?template=supported-board.yml)
+
 **Any key can type anything.** Put ö, an em dash or ¯\\\_(ツ)\_/¯ on a key, and on Windows the keyboard types it with no special
 layout and no helper app. Some symbols need a one-time Windows setting.
 
@@ -22,7 +26,7 @@ definition file to load.
 **No gate keepers.** Anyone can publish support for a keyboard as a Rust crate, with no central list to get onto. The
 firmware is yours to change, build and flash.
 
-The firmware and the app are both written in Rust. The app runs on Windows and in the browser, and the Drop CTRL v1 is the first board.
+The firmware and the app are both written in Rust. The app runs on Windows and in the browser.
 
 **Development builds only.** Physical enumeration, power behavior, timing, persistent writes and bootloader recovery still need hardware verification. Keep your working firmware. The update simulator works on synthetic memory. The app can write settings to compatible firmware when you explicitly apply them.
 
