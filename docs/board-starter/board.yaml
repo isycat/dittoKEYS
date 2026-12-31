@@ -1,0 +1,13 @@
+---
+name: My board
+id: my-board
+chip: stm32f303
+# Test ids. Use your keyboard's own before you share the firmware.
+usb: { vid: 0xffff, pid: 0x0001, release: 1.0.0 }
+matrix:
+  strobe: [PB0, PB1]
+  read: [PA0, PA1]
+  diodes: col_to_row
+  settle: 1us
+  release: 30us
+...

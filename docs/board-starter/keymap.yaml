@@ -1,0 +1,17 @@
+---
+layers:
+  base:
+    keys:
+      - [A, Enter]
+      - [Layer(fn), Layer(altgr)]
+  altgr:
+    parent: base
+    unlisted_keys: with_right_alt
+    keys:
+      a: { type: å, shift: Å }
+  fn:
+    parent: base
+    keys:
+      a: Consumer.PlayPause
+      enter: Bootloader
+...

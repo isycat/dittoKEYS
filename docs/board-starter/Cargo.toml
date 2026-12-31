@@ -1,0 +1,33 @@
+[package]
+name = "my-board"
+version = "0.1.0"
+edition = "2024"
+keywords = ["dittokeys"]
+
+# A package of its own, wherever you copy it.
+[workspace]
+
+[dependencies]
+keyboard-core = "0.1.0"
+stm32f303 = { version = "0.1.0", features = ["usb"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+# Only for its USB keyboard interfaces, which work on any board.
+gmmk-pro = { version = "0.1.0", features = ["usb"] }
+cortex-m-rt = "0.7"
+
+[build-dependencies]
+keyboard-config = "0.1.0"
+stm32f303 = { version = "0.1.0", features = ["build"] }
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+
+# The crates aren't on crates.io yet, so take them from the repository.
+[patch.crates-io]
+keyboard-core = { git = "https://github.com/isycat/dittoKEYS" }
+keyboard-config = { git = "https://github.com/isycat/dittoKEYS" }
+stm32f303 = { git = "https://github.com/isycat/dittoKEYS" }
+gmmk-pro = { git = "https://github.com/isycat/dittoKEYS" }
+aw20216s = { git = "https://github.com/isycat/dittoKEYS" }

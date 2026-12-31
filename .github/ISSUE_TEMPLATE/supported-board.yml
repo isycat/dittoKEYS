@@ -1,0 +1,52 @@
+name: Report a supported board
+description: dittoKEYS runs on a keyboard or microcontroller that isn't listed yet
+title: "Supported board: "
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Keyboard
+      description: The name, the revision, and ANSI or ISO if it comes in both.
+      placeholder: GMMK Pro rev1, ISO
+    validations:
+      required: true
+  - type: input
+    id: chip
+    attributes:
+      label: Microcontroller
+      placeholder: STM32F303CCT6
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Link to the board's crate
+      description: And the microcontroller's, if you wrote that too.
+    validations:
+      required: true
+  - type: checkboxes
+    id: tested
+    attributes:
+      label: What works on the real keyboard?
+      description: Tick only what you tried on the keyboard itself, not in an emulator.
+      options:
+        - label: Every key types
+        - label: Every layer works
+        - label: It works again after unplugging it
+        - label: The Bootloader key opens the bootloader
+        - label: I went back to the original firmware and it still worked
+        - label: Knob
+        - label: Lighting
+        - label: Settings survive unplugging it
+        - label: Bluetooth or other wireless
+  - type: textarea
+    id: flash
+    attributes:
+      label: How do you flash it?
+      description: The bootloader and the tool you used, and how to get into the bootloader if the firmware is broken.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What doesn't work yet?
