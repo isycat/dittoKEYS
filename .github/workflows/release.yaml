@@ -50,6 +50,7 @@ jobs:
     uses: ./.github/workflows/web.yaml
     permissions:
       contents: read
+      actions: read
 
   # So that no release goes out whose web configurator cannot follow.
   site:
@@ -141,40 +142,23 @@ jobs:
           for file in "${files[@]}"; do echo "$(stat -c %s "$file") ${file##*/}"; done | sort | diff - held
           gh release edit "$tag" --draft=false
 
-  live:
+  deploy:
     needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: live
+      group: deploy-web
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write # signs in to Google for a few minutes, without a stored key
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: isycat/ditto-ci/publish-site@3064bb752efbf2c3a0ec4c1c6517db488ee39ec2
         with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: web
-          path: web
-
-      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
-        id: google
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-          token_format: access_token
-          access_token_lifetime: 600s
-          create_credentials_file: false
-
-      - name: Publish
-        env:
-          ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
-          SITE: ${{ vars.HOSTING_SITE }}
-        run: node web-package/deploy.mjs web "$SITE" "$GITHUB_REF_NAME ${GITHUB_SHA::7}"
+          config: web-package/hosting.json
+          provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          site: ${{ vars.HOSTING_SITE }}
 
   publish-crates:
     needs: release
