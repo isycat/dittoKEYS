@@ -81,8 +81,8 @@ For a single protocol append `--no-default-features --features via` or `--no-def
 
 | Area | Source |
 |---|---|
-| Key processing and host reports | [keyboard-core](keyboard-core/src/) |
-| YAML validation and compile-time generation | [keyboard-config](keyboard-config/src/) |
+| Key processing and host reports | [dittokeys-core](keyboard-core/src/) |
+| YAML validation and compile-time generation | [dittokeys-config](keyboard-config/src/) |
 | PCB wiring, stock keymap and layout | [drop-ctrl-v1](drop-ctrl-v1/) |
 | Processor, lighting and USB hub drivers | [samd51j18a](samd51j18a/), [is31fl3733](is31fl3733/), [usb2422](usb2422/) |
 | Personal map, features and firmware entry point | [isycat](isycat/) |

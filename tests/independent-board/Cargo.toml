@@ -8,15 +8,15 @@ publish = false
 [workspace]
 
 [dependencies]
-keyboard-core = "0.1.0"
+keyboard-core = { package = "dittokeys-core", version = "0.1.0" }
 
 [build-dependencies]
-keyboard-config = "0.1.0"
+keyboard-config = { package = "dittokeys-config", version = "0.1.0" }
 
 [features]
 via = ["keyboard-core/via", "keyboard-config/via"]
 
 # Exercise the public versioned dependency graph offline before publication.
 [patch.crates-io]
-keyboard-core = { path = "../../keyboard-core" }
-keyboard-config = { path = "../../keyboard-config" }
+dittokeys-core = { path = "../../keyboard-core" }
+dittokeys-config = { path = "../../keyboard-config" }

@@ -13,11 +13,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
-name = "gmmk-pro"
+name = "dittokeys-core"
+version = "0.1.0"
+
+[[package]]
+name = "dittokeys-gmmk-pro"
 version = "0.1.0"
 dependencies = [
  "aw20216s",
- "keyboard-core",
+ "dittokeys-core",
  "usb-device",
 ]
 
@@ -39,10 +43,6 @@ dependencies = [
  "hash32",
  "stable_deref_trait",
 ]
-
-[[package]]
-name = "keyboard-core"
-version = "0.1.0"
 
 [[package]]
 name = "portable-atomic"

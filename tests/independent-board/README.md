@@ -1,6 +1,6 @@
 # Independent board smoke test
 
-This three-key fixture has its own Cargo workspace and lockfile. Its only runtime dependency is `keyboard-core`. The build calls `keyboard-config` to compile the board's YAML. The local Cargo patches let both crates resolve offline before publication.
+This three-key fixture has its own Cargo workspace and lockfile. Its only runtime dependency is `dittokeys-core`. The build calls `dittokeys-config` to compile the board's YAML. The local Cargo patches let both crates resolve offline before publication.
 
 Run from the repository root with the dependencies cached locally.
 

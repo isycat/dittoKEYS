@@ -19,7 +19,7 @@ rp2-matrix = { path = "../rp2", features = ["build"] }
 yaml-rust = "0.4.5"
 # Read machine-exported VIA layouts. Editable profiles stay in YAML.
 serde_json = "1"
-keyboard-core = {path="../keyboard-core"}
+keyboard-core = { package = "dittokeys-core", path="../keyboard-core"}
 compost-ui = "0.3.6"
 compost-platform = { package = "compost-ui-platform", version = "0.3.1" }
 compost-components = { package = "compost-ui-components", version = "0.3.3", default-features = false }

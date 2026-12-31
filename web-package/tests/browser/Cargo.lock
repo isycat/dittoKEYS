@@ -214,12 +214,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
-name = "drop-ctrl-v1"
+name = "dittokeys-config"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+ "yaml-rust",
+]
+
+[[package]]
+name = "dittokeys-core"
+version = "0.1.0"
+
+[[package]]
+name = "dittokeys-drop-ctrl-v1"
+version = "0.1.0"
+dependencies = [
+ "dittokeys-config",
+ "dittokeys-core",
  "is31fl3733-leds",
- "keyboard-config",
- "keyboard-core",
  "samd51j18a",
  "usb2422",
 ]
@@ -381,9 +393,9 @@ name = "isycat"
 version = "0.1.0"
 dependencies = [
  "cortex-m-rt",
- "drop-ctrl-v1",
- "keyboard-config",
- "keyboard-core",
+ "dittokeys-config",
+ "dittokeys-core",
+ "dittokeys-drop-ctrl-v1",
 ]
 
 [[package]]
@@ -402,18 +414,6 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "keyboard-config"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "yaml-rust",
-]
-
-[[package]]
-name = "keyboard-core"
-version = "0.1.0"
 
 [[package]]
 name = "libc"

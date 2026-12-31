@@ -1,6 +1,6 @@
 # AK820 Pro wireless keyboard interface
 
-This standalone `no_std` Rust library implements the keyboard side of the CH582F link. It uses the local `keyboard-core` report and typing engines without an allocator. It includes GPIO scanning, a wireless dispatcher, UART2 transport, both LCD revisions and offline VIA keymap and knob editing. Hardware validation is outstanding. Leave the CH582F firmware unchanged.
+This standalone `no_std` Rust library implements the keyboard side of the CH582F link. It uses the local `dittokeys-core` report and typing engines without an allocator. It includes GPIO scanning, a wireless dispatcher, UART2 transport, both LCD revisions and offline VIA keymap and knob editing. Hardware validation is outstanding. Leave the CH582F firmware unchanged.
 
 ## Cortex-M0 link checks
 
@@ -21,7 +21,7 @@ The [pinned system initialization](https://github.com/SonixQMK/ChibiOS-Contrib/b
 
 The generic board uses the [upstream VIA defaults](https://github.com/fpb/qmk_firmware/blob/2ba355b9727ef487d78e8096324edd858906c32c/keyboards/a_jazz/ak820pro/keymaps/via/keymap.c). The knob mutes, Caps Lock is Caps Lock, and Right Alt passes through. The [private keymap](../isycat/ak820-pro/keymap.yaml) overrides only the owner's changes. Its separate package contains the link checks and tests against the reference firmware. Use `Dispatcher::with_keymap`, `WireMap::apply_with_defaults` and `WireMap::packet_with_defaults` to retain those bindings through use and reset.
 
-[board.yaml](board.yaml), [hardware_layout.yaml](hardware_layout.yaml) and [keymap.yaml](keymap.yaml) feed the shared `keyboard-config` generator. The `board` module exposes these documents, the compiled map, pin assignments and the two LCD configurations. The layout has 82 switches on a 6 × 15 matrix. The knob push has no RGB LED. The 81 remaining switches share their columns with the LED driver. Each LED row lists the pins in red, blue, green order.
+[board.yaml](board.yaml), [hardware_layout.yaml](hardware_layout.yaml) and [keymap.yaml](keymap.yaml) feed the shared `dittokeys-config` generator. The `board` module exposes these documents, the compiled map, pin assignments and the two LCD configurations. The layout has 82 switches on a 6 × 15 matrix. The knob push has no RGB LED. The 81 remaining switches share their columns with the LED driver. Each LED row lists the pins in red, blue, green order.
 
 The two reference VIA definitions agree on all key positions and widths. The bottom three arrows start at 13.25u, 14.25u and 15.25u, a quarter unit farther right than the upstream physical layout. The reference geometry takes precedence. The RGB effect coordinates come from the upstream board definition.
 

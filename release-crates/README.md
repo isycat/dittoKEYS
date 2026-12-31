@@ -11,6 +11,8 @@ A [release tag](../release-updates/README.md#releasing) publishes the firmware c
 | Only its version is higher | The check fails. Put the version back |
 | The name is somebody else's | The check fails. Choose another package name, and keep the old one under `[lib]` |
 
+A crate that depends on a dittoKEYS library has `dittokeys-` in front of its name, and the check fails without it. The general-purpose drivers have plain names.
+
 A crate isn't published because one it depends on was. Cargo gives people the newest compatible version of that one by itself. An incompatible version has to be asked for in `Cargo.toml`, which is a change, and the check fails until it is.
 
 ## Checks

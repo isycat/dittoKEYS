@@ -63,7 +63,7 @@ td:first-child{white-space:nowrap;font-weight:600}
 <li><strong>No generator scripts, ever.</strong> The board definition is the single source. Proc macros / <code>build.rs</code> inside the crates are fine; a script the user has to run is not.</li>
 <li><strong>Firmware describes itself</strong> to the app (layout, layers, features, settings, custom keys). No definition file to load in the native path.</li>
 <li><strong>Stock Cargo and rustc only.</strong> Never fork either.</li>
-<li><strong>Plain, self-explanatory names.</strong> No invented jargon or brand-like crate names. Crate names say what they are (<code>samd51j18a</code>, <code>is31fl3733</code>, <code>drop-ctrl-v1</code>).</li>
+<li><strong>Plain, self-explanatory names.</strong> No invented jargon or brand-like crate names. Crate names say what they are (<code>samd51j18a</code>, <code>is31fl3733-leds</code>). A crate that depends on a dittoKEYS library says so with <code>dittokeys-</code> in front (<code>dittokeys-core</code>, <code>dittokeys-drop-ctrl-v1</code>). General-purpose crates don't.</li>
 <li><strong>Decentralized.</strong> A core crate on crates.io; anyone publishes their own board crate. No central repo listing every board. A release publishes only the crates of this repository that changed.</li>
 <li><strong>Works on a stock OS keyboard layout.</strong> No custom OS layouts, no helper apps on the PC for keyboard behaviour.</li>
 <li><strong>Everything configurable in the app</strong>, not hard-coded, wherever feasible (custom keycodes and settings menus where needed).</li>
@@ -84,7 +84,7 @@ td:first-child{white-space:nowrap;font-weight:600}
 <tbody>
 <tr>
 <td>Core</td>
-<td><code>keyboard-core</code> (name assumed)</td>
+<td><code>dittokeys-core</code></td>
 <td>The engine. Keymap, layers, tap dance, tap/hold (mod-tap), remaps, macros, type-text, HID (incl. NKRO, consumer, raw HID), settings storage, LED effects, config protocol(s), <code>firmware!</code>/<code>board!</code> macros. Defines traits. Hardware-agnostic, <code>no_std</code>.</td>
 </tr>
 <tr>
@@ -94,12 +94,12 @@ td:first-child{white-space:nowrap;font-weight:600}
 </tr>
 <tr>
 <td>Chip drivers</td>
-<td><code>is31fl3733</code>, <code>usb2422</code></td>
-<td>Standalone, generic, on <code>embedded-hal</code> 1.x. Know nothing about any board. Optional <code>keyboard-core</code> feature to implement core traits (e.g. a chain of LED drivers as <code>Leds</code>). Usable by any board.</td>
+<td><code>is31fl3733-leds</code>, <code>usb2422</code></td>
+<td>Standalone, generic, on <code>embedded-hal</code> 1.x. Know nothing about any board. Optional <code>dittokeys-core</code> feature to implement core traits (e.g. a chain of LED drivers as <code>Leds</code>). Usable by any board.</td>
 </tr>
 <tr>
 <td>Board</td>
-<td><code>drop-ctrl-v1</code></td>
+<td><code>dittokeys-drop-ctrl-v1</code></td>
 <td>Generic, publishable, nothing personal. A library, does not build firmware on its own. Files: <code>board.yaml</code>, <code>hardware_layout.yaml</code>, <code>keymap.yaml</code> (stock keymap), <code>features.yaml</code>, small Rust for hardware the core doesn't drive (CTRL: <code>src/power.rs</code>). Holds capabilities every owner wants (lighting zones with a real off; optional Caps/Scroll Lock LEDs, off by default; USB port/power settings).</td>
 </tr>
 <tr>
@@ -124,7 +124,7 @@ td:first-child{white-space:nowrap;font-weight:600}
 <li>Setting types used so far: toggle, range, choice, colour (HSV), keycode, duration (ms).</li>
 </ul>
 <p><span class="o">OPEN</span>: exact YAML schema names (mockup is a sketch), how macros parse YAML (proc macro vs build.rs), validation/error messages.</p>
-<h2 id="5-engine-behaviour-keyboard-core">5. Engine behaviour (keyboard-core)</h2>
+<h2 id="5-engine-behaviour-keyboard-core">5. Engine behaviour (dittokeys-core)</h2>
 <h3 id="layers-decided">Layers (<span class="d">DECIDED</span>)</h3>
 <ul>
 <li>Every layer has a configurable <strong>parent</strong>. A transparent key falls through parent → parent's parent → … → base. The firmware resolves via this chain, not via "whatever layer is active underneath", so a layer behaves the same however it was activated.</li>

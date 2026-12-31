@@ -3,22 +3,34 @@
 version = 4
 
 [[package]]
-name = "ak820-pro"
+name = "dittokeys-ak820-pro"
 version = "0.1.0"
 dependencies = [
- "keyboard-config",
- "keyboard-core",
+ "dittokeys-config",
+ "dittokeys-core",
  "sn32f290",
  "yaml-rust",
 ]
 
 [[package]]
+name = "dittokeys-config"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "yaml-rust",
+]
+
+[[package]]
+name = "dittokeys-core"
+version = "0.1.0"
+
+[[package]]
 name = "isycat-ak820-pro"
 version = "0.1.0"
 dependencies = [
- "ak820-pro",
- "keyboard-config",
- "keyboard-core",
+ "dittokeys-ak820-pro",
+ "dittokeys-config",
+ "dittokeys-core",
  "serde_json",
  "sn32f290",
  "yaml-rust",
@@ -29,18 +41,6 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
-
-[[package]]
-name = "keyboard-config"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "yaml-rust",
-]
-
-[[package]]
-name = "keyboard-core"
-version = "0.1.0"
 
 [[package]]
 name = "linked-hash-map"

@@ -27,13 +27,13 @@ You need Rust and the pinout of your keyboard. If QMK supports the keyboard, its
 
 ### 1. Copy the starter
 
-[board-starter](board-starter/) is a complete four-key keyboard for the STM32F303. Copy that folder anywhere, rename the package in `Cargo.toml` and run its tests:
+[board-starter](board-starter/) is a complete four-key keyboard for the STM32F303. Copy that folder anywhere, rename the package in `Cargo.toml` to `dittokeys-` and your keyboard's name, and run its tests:
 
 ```sh
 cargo test
 ```
 
-They need no keyboard. The `[patch.crates-io]` part of `Cargo.toml` takes the dittoKEYS crates from this repository, because they aren't on crates.io yet. `src/main.rs` imports `my_board`, so change that to your package's new name too.
+They need no keyboard. The `[patch.crates-io]` part of `Cargo.toml` takes the dittoKEYS crates from this repository, because they aren't on crates.io yet. `src/main.rs` imports `my_board`, the name under `[lib]`. If you change one, change the other too.
 
 ### 2. Describe the wiring in `board.yaml`
 

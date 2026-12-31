@@ -1177,13 +1177,13 @@ dependencies = [
  "compost-ui-components",
  "compost-ui-foundation",
  "compost-ui-platform",
+ "dittokeys-core",
  "firmware-image",
  "futures-channel",
  "hidapi",
  "image",
  "isycat",
  "js-sys",
- "keyboard-core",
  "libc",
  "pollster 0.4.0",
  "release-updates",
@@ -1487,6 +1487,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "dittokeys-config"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "yaml-rust",
+]
+
+[[package]]
+name = "dittokeys-core"
+version = "0.1.0"
+
+[[package]]
+name = "dittokeys-drop-ctrl-v1"
+version = "0.1.0"
+dependencies = [
+ "dittokeys-config",
+ "dittokeys-core",
+ "is31fl3733-leds",
+ "samd51j18a",
+ "usb2422",
+]
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1521,17 +1544,6 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
-
-[[package]]
-name = "drop-ctrl-v1"
-version = "0.1.0"
-dependencies = [
- "is31fl3733-leds",
- "keyboard-config",
- "keyboard-core",
- "samd51j18a",
- "usb2422",
-]
 
 [[package]]
 name = "dunce"
@@ -2451,9 +2463,9 @@ name = "isycat"
 version = "0.1.0"
 dependencies = [
  "cortex-m-rt",
- "drop-ctrl-v1",
- "keyboard-config",
- "keyboard-core",
+ "dittokeys-config",
+ "dittokeys-core",
+ "dittokeys-drop-ctrl-v1",
 ]
 
 [[package]]
@@ -2555,18 +2567,6 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "keyboard-config"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "yaml-rust",
-]
-
-[[package]]
-name = "keyboard-core"
-version = "0.1.0"
 
 [[package]]
 name = "khronos-egl"

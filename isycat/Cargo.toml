@@ -10,12 +10,12 @@ via = ["keyboard-core/via", "keyboard-config/via"]
 native = ["keyboard-core/native"]
 
 [dependencies]
-keyboard-core = { path = "../keyboard-core" }
-drop-ctrl-v1 = { path = "../drop-ctrl-v1" }
+keyboard-core = { package = "dittokeys-core", path = "../keyboard-core" }
+drop-ctrl-v1 = { package = "dittokeys-drop-ctrl-v1", path = "../drop-ctrl-v1" }
 
 [build-dependencies]
-keyboard-config = { path = "../keyboard-config", version = "0.1.0" }
-drop-ctrl-v1 = { path = "../drop-ctrl-v1" }
+keyboard-config = { package = "dittokeys-config", path = "../keyboard-config", version = "0.1.0" }
+drop-ctrl-v1 = { package = "dittokeys-drop-ctrl-v1", path = "../drop-ctrl-v1" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 # The entry point macro sets the Cortex-M reset handler.

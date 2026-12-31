@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 serde_json = "1"
-drop-ctrl-v1 = { path = "../drop-ctrl-v1" }
+drop-ctrl-v1 = { package = "dittokeys-drop-ctrl-v1", path = "../drop-ctrl-v1" }
 isycat = { path = "../isycat", default-features = false, features = ["native"] }
 samd51j18a = { path = "../samd51j18a" }
 usb2422 = { path = "../usb2422" }

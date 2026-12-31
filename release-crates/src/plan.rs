@@ -105,6 +105,12 @@ pub fn problems(packages: &[Package]) -> Vec<String> {
                 "{name}: needs a description, a license and a repository"
             ));
         }
+        let ours = |name: &str| name.starts_with("dittokeys-");
+        if !ours(name) && package.dependencies.iter().any(|(needed, _)| ours(needed)) {
+            problems.push(format!(
+                "{name}: builds on a dittoKEYS library, so its name has to start with dittokeys-"
+            ));
+        }
         for (dependency, wanted) in &package.dependencies {
             let Some(found) = packages.iter().find(|other| other.name == *dependency) else {
                 continue;
@@ -242,6 +248,14 @@ mod tests {
             problems(&[package("core", "0.2.0", "", &[]), board("0.1.0")]).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_crate_on_a_dittokeys_library_says_so() {
+        let on_core = |name| [package(name, "0.1.0", "", &[("dittokeys-core", "0.1")])];
+        assert_eq!(problems(&on_core("board")).len(), 1);
+        assert!(problems(&on_core("dittokeys-board")).is_empty());
+        assert!(problems(&[package("chip", "0.1.0", "", &[("rp2-matrix", "0.1")])]).is_empty());
     }
 
     #[test]

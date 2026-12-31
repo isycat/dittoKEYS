@@ -27,7 +27,7 @@ Replace QMK + VIA for the reference keyboards, and make a base anyone can publis
 3. **No generator scripts, ever.** The board definition is the single source. Proc macros / `build.rs` inside the crates are fine; a script the user has to run is not.
 4. **Firmware describes itself** to the app (layout, layers, features, settings, custom keys). No definition file to load in the native path.
 5. **Stock Cargo and rustc only.** Never fork either.
-6. **Plain, self-explanatory names.** No invented jargon or brand-like crate names. Crate names say what they are (`samd51j18a`, `is31fl3733`, `drop-ctrl-v1`).
+6. **Plain, self-explanatory names.** No invented jargon or brand-like crate names. Crate names say what they are (`samd51j18a`, `is31fl3733-leds`). A crate that depends on a dittoKEYS library says so with `dittokeys-` in front (`dittokeys-core`, `dittokeys-drop-ctrl-v1`). General-purpose crates don't.
 7. **Decentralized.** A core crate on crates.io; anyone publishes their own board crate. No central repo listing every board. A release publishes only the crates of this repository that changed.
 8. **Works on a stock OS keyboard layout.** No custom OS layouts, no helper apps on the PC for keyboard behaviour.
 9. **Everything configurable in the app**, not hard-coded, wherever feasible (custom keycodes and settings menus where needed).
@@ -41,10 +41,10 @@ Dependency chain, bottom to top:
 
 | Layer | Example | Role |
 |---|---|---|
-| Core | `keyboard-core` (name assumed) | The engine. Keymap, layers, tap dance, tap/hold (mod-tap), remaps, macros, type-text, HID (incl. NKRO, consumer, raw HID), settings storage, LED effects, config protocol(s), `firmware!`/`board!` macros. Defines traits. Hardware-agnostic, `no_std`. |
+| Core | `dittokeys-core` | The engine. Keymap, layers, tap dance, tap/hold (mod-tap), remaps, macros, type-text, HID (incl. NKRO, consumer, raw HID), settings storage, LED effects, config protocol(s), `firmware!`/`board!` macros. Defines traits. Hardware-agnostic, `no_std`. |
 | MCU support | `samd51j18a` | One crate per specific MCU. Wraps existing community HALs (e.g. `atsamd-hal`, `usb-device`, `usbd-hid`) onto core traits. **Chip-level fixes live here once**, e.g. raw HID replies are queued until the IN endpoint accepts them, never dropped (QMK's arm_atsam dropped VIA replies). Bootloader jump per bootloader via Cargo feature (`boot-massdrop`, `boot-uf2`, ...). Storage backend (SAMD51: SmartEEPROM, fallback page log in last 16 KiB; never rewrite fuses/user page from firmware). |
-| Chip drivers | `is31fl3733`, `usb2422` | Standalone, generic, on `embedded-hal` 1.x. Know nothing about any board. Optional `keyboard-core` feature to implement core traits (e.g. a chain of LED drivers as `Leds`). Usable by any board. |
-| Board | `drop-ctrl-v1` | Generic, publishable, nothing personal. A library, does not build firmware on its own. Files: `board.yaml`, `hardware_layout.yaml`, `keymap.yaml` (stock keymap), `features.yaml`, small Rust for hardware the core doesn't drive (CTRL: `src/power.rs`). Holds capabilities every owner wants (lighting zones with a real off; optional Caps/Scroll Lock LEDs, off by default; USB port/power settings). |
+| Chip drivers | `is31fl3733-leds`, `usb2422` | Standalone, generic, on `embedded-hal` 1.x. Know nothing about any board. Optional `dittokeys-core` feature to implement core traits (e.g. a chain of LED drivers as `Leds`). Usable by any board. |
+| Board | `dittokeys-drop-ctrl-v1` | Generic, publishable, nothing personal. A library, does not build firmware on its own. Files: `board.yaml`, `hardware_layout.yaml`, `keymap.yaml` (stock keymap), `features.yaml`, small Rust for hardware the core doesn't drive (CTRL: `src/power.rs`). Holds capabilities every owner wants (lighting zones with a real off; optional Caps/Scroll Lock LEDs, off by default; USB port/power settings). |
 | Personal | `isycat` | The reference keymap (replaces stock), `features.yaml` layered on the board's, custom Rust behaviours (`src/game_mode.rs`). `publish = false`. **This crate builds the firmware** (one `firmware!` call in `main.rs`). |
 
 The CTRL uses a cooperative main loop entered through `cortex-m-rt`. Poll USB, matrix, lighting, power and pending storage work in bounded steps. Advance time from the wrapping DWT cycle counter. Keep queued reports until the endpoint accepts them. This keeps scheduling visible and saves executor overhead, but any blocking peripheral operation can delay scanning. Measure worst-case latency with lighting and configuration traffic active.
@@ -70,7 +70,7 @@ Mostly YAML; Rust only for hardware the core can't describe. See `rust-mockup/dr
 
 OPEN: exact YAML schema names (mockup is a sketch), how macros parse YAML (proc macro vs build.rs), validation/error messages.
 
-## 5. Engine behaviour (keyboard-core)
+## 5. Engine behaviour (dittokeys-core)
 
 ### Layers (DECIDED)
 - Every layer has a configurable **parent**. A transparent key falls through parent → parent's parent → … → base. The firmware resolves via this chain, not via "whatever layer is active underneath", so a layer behaves the same however it was activated.

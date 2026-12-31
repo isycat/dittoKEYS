@@ -1,23 +1,27 @@
 [package]
-name = "gmmk-pro-rev2"
+name = "dittokeys-gmmk-pro-rev2"
 version = "0.1.0"
 edition = "2024"
 description = "Glorious GMMK Pro rev2 ANSI and ISO matrix, layout and lighting"
 license = "AGPL-3.0-only"
 repository = "https://github.com/isycat/dittoKEYS"
+
+[lib]
+name = "gmmk_pro_rev2"
+
 keywords = ["dittokeys", "keyboard", "firmware"]
 
 [workspace]
 
 [dependencies]
-gmmk-pro = "0.1.0"
+gmmk-pro = { package = "dittokeys-gmmk-pro", version = "0.1.0" }
 aw20216s = "0.1.0"
-keyboard-core = "0.1.0"
+keyboard-core = { package = "dittokeys-core", version = "0.1.0" }
 wb32f3g71 = "0.1.0"
 
 [build-dependencies]
-gmmk-pro = "0.1.0"
-keyboard-config = "0.1.0"
+gmmk-pro = { package = "dittokeys-gmmk-pro", version = "0.1.0" }
+keyboard-config = { package = "dittokeys-config", version = "0.1.0" }
 wb32f3g71 = { version = "0.1.0", features = ["build"] }
 
 [features]
@@ -37,8 +41,8 @@ opt-level = "s"
 panic = "abort"
 
 [patch.crates-io]
-gmmk-pro = { path = "../gmmk-pro" }
+dittokeys-gmmk-pro = { path = "../gmmk-pro" }
 aw20216s = { path = "../aw20216s" }
-keyboard-core = { path = "../keyboard-core" }
-keyboard-config = { path = "../keyboard-config" }
+dittokeys-core = { path = "../keyboard-core" }
+dittokeys-config = { path = "../keyboard-config" }
 wb32f3g71 = { path = "../wb32f3g71" }

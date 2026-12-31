@@ -13,21 +13,21 @@ firmware = ["gmmk-pro/usb", "dep:cortex-m-rt", "dep:stm32f303", "dep:wb32f3g71"]
 emdash = []
 
 [dependencies]
-keyboard-core = { path = "../../keyboard-core" }
-gmmk-pro = { path = "../../gmmk-pro" }
+keyboard-core = { package = "dittokeys-core", path = "../../keyboard-core" }
+gmmk-pro = { package = "dittokeys-gmmk-pro", path = "../../gmmk-pro" }
 aw20216s = { path = "../../aw20216s" }
 
 [build-dependencies]
-keyboard-config = { path = "../../keyboard-config" }
-gmmk-pro = { path = "../../gmmk-pro" }
+keyboard-config = { package = "dittokeys-config", path = "../../keyboard-config" }
+gmmk-pro = { package = "dittokeys-gmmk-pro", path = "../../gmmk-pro" }
 yaml-rust = "0.4.5"
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 serde_json = "1"
 
 [dev-dependencies]
-gmmk-pro-rev1 = { path = "../../gmmk-pro-rev1" }
-gmmk-pro-rev2 = { path = "../../gmmk-pro-rev2" }
+gmmk-pro-rev1 = { package = "dittokeys-gmmk-pro-rev1", path = "../../gmmk-pro-rev1" }
+gmmk-pro-rev2 = { package = "dittokeys-gmmk-pro-rev2", path = "../../gmmk-pro-rev2" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 cortex-m-rt = { version = "0.7", optional = true }
@@ -49,9 +49,9 @@ lto = true
 codegen-units = 1
 
 [patch.crates-io]
-keyboard-core = { path = "../../keyboard-core" }
+dittokeys-core = { path = "../../keyboard-core" }
 aw20216s = { path = "../../aw20216s" }
-gmmk-pro = { path = "../../gmmk-pro" }
-keyboard-config = { path = "../../keyboard-config" }
+dittokeys-gmmk-pro = { path = "../../gmmk-pro" }
+dittokeys-config = { path = "../../keyboard-config" }
 stm32f303 = { path = "../../stm32f303" }
 wb32f3g71 = { path = "../../wb32f3g71" }

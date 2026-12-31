@@ -1,7 +1,7 @@
 [workspace]
 
 [package]
-name = "ak820-pro"
+name = "dittokeys-ak820-pro"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
@@ -9,12 +9,15 @@ repository = "https://github.com/isycat/dittoKEYS"
 keywords = ["dittokeys", "keyboard", "ak820", "sonix"]
 description = "AJAZZ AK820 Pro board wiring, CH582F radio transport and GC9107 display"
 
+[lib]
+name = "ak820_pro"
+
 [dependencies]
-keyboard-core = "0.1.0"
+keyboard-core = { package = "dittokeys-core", version = "0.1.0" }
 sn32f290 = "0.1.0"
 
 [build-dependencies]
-keyboard-config = "0.1.0"
+keyboard-config = { package = "dittokeys-config", version = "0.1.0" }
 yaml-rust = "0.4.5"
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
@@ -25,6 +28,6 @@ yaml-rust = "0.4.5"
 via = ["keyboard-core/via", "keyboard-config/via"]
 
 [patch.crates-io]
-keyboard-core = { path = "../keyboard-core" }
-keyboard-config = { path = "../keyboard-config" }
+dittokeys-core = { path = "../keyboard-core" }
+dittokeys-config = { path = "../keyboard-config" }
 sn32f290 = { path = "../sn32f290" }

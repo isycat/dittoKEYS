@@ -1,16 +1,20 @@
 [package]
-name = "drop-ctrl-v1"
+name = "dittokeys-drop-ctrl-v1"
 version = "0.1.0"
 edition = "2024"
 description = "Drop CTRL v1 board: matrix, layout, lighting and USB hub"
 license = "AGPL-3.0-only"
 repository = "https://github.com/isycat/dittoKEYS"
+
+[lib]
+name = "drop_ctrl_v1"
+
 keywords = ["dittokeys", "keyboard", "firmware"]
 [dependencies]
-keyboard-core = { path = "../keyboard-core", version = "0.1.0" }
+keyboard-core = { package = "dittokeys-core", path = "../keyboard-core", version = "0.1.0" }
 
 [build-dependencies]
-keyboard-config = { path = "../keyboard-config", version = "0.1.0" }
+keyboard-config = { package = "dittokeys-config", path = "../keyboard-config", version = "0.1.0" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 samd51j18a = { path = "../samd51j18a", version = "0.1.0" }

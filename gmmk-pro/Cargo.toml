@@ -1,17 +1,21 @@
 [package]
-name = "gmmk-pro"
+name = "dittokeys-gmmk-pro"
 version = "0.1.0"
 edition = "2024"
 description = "Glorious GMMK Pro shared ANSI and ISO plate layouts and runtime"
 license = "AGPL-3.0-only"
 repository = "https://github.com/isycat/dittoKEYS"
+
+[lib]
+name = "gmmk_pro"
+
 keywords = ["dittokeys", "keyboard", "firmware"]
 
 [workspace]
 
 [dependencies]
 aw20216s = "0.1.0"
-keyboard-core = "0.1.0"
+keyboard-core = { package = "dittokeys-core", version = "0.1.0" }
 
 usb-device = { version = "0.3", optional = true, features = ["control-buffer-256"] }
 
@@ -21,4 +25,4 @@ via = ["keyboard-core/via"]
 
 [patch.crates-io]
 aw20216s = { path = "../aw20216s" }
-keyboard-core = { path = "../keyboard-core" }
+dittokeys-core = { path = "../keyboard-core" }
