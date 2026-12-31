@@ -16,8 +16,7 @@ concurrency:
 
 jobs:
   publish:
-    # A public repository's jobs run on GitHub's own machines, never on gcp-spot.
-    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted", "linux", "x64", "gcp-spot"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -33,7 +32,6 @@ jobs:
         with:
           toolchain: stable
           target: thumbv7em-none-eabihf,wasm32-unknown-unknown
-          # What is saved to GitHub's cache is billed as traffic out of Google Cloud.
           cache: false
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
