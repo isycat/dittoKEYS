@@ -10,6 +10,11 @@ name: Check
 permissions:
   contents: read
 
+# A later push is checked in place of the one before it.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   programs:
     uses: ./.github/workflows/programs.yaml
