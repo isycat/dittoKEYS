@@ -296,7 +296,7 @@ Keep the architecture open for an **optional** per-board custom UI component for
 
 Released programs for Windows, Linux and macOS update themselves from the repository's signed GitHub releases. Ask as the program starts with **Now**, **For next launch** and **Not today**. Never install anything unsigned, older or of another program. Never lose edits to a restart unasked. Keep the program that is there working whatever fails. The format, keys and steps are in [release updates](../../release-updates/README.md).
 
-The web configurator lives at [dittokeys.isy.cat](https://dittokeys.isy.cat/) on a dedicated Firebase Hosting site. Publish the [tested web package](../../web-package/README.md#publishing) over HTTPS. Keep the document cross-origin isolated and revalidate the unversioned JavaScript and WASM together on each visit.
+The web configurator lives at [ditto.tools/keys](https://ditto.tools/keys/), served from a dedicated Firebase Hosting site. Publish the [tested web package](../../web-package/README.md#publishing) over HTTPS. Keep the document cross-origin isolated and revalidate the unversioned JavaScript and WASM together on each visit.
 
 Build and test locally in the development environment. Do not dispatch, re-run or wait for Actions during development. Every job runs on GitHub's own runners. Every push to `main` builds the programs and publishes the web configurator to the preview site. A tag `release-<version>` on a commit of `main` releases the signed programs for Windows, Linux and macOS and publishes the live site. A tag on any other commit does nothing. While the repository is private, Windows and macOS jobs run only with `vars.ACTIONS_MINUTES == 'true'`.
 
